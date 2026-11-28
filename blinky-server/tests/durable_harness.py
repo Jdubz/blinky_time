@@ -69,7 +69,7 @@ class Protocol:
         if cmd == "json rhythm":  # the staging suite's beat pace: 120 bpm, counted exactly
             return json.dumps({"bpm": 120.0, "beatCount": int(2 * time.time()) % 65536})
         effect(f"{self.dev} cmd {cmd}")
-        if WORKFLOW == "hardware-checks":
+        if WORKFLOW.startswith("hardware-checks"):
             return hw_reply(self.dev, cmd)
         if kill == "drain-setup" and cmd == "restore_runtime_settings" and not setup_drain:
             setup_drain = True  # SIGTERM in the middle of the session's device setup
@@ -280,6 +280,17 @@ HW_REQ = {
     "pr": 7,
     "runner": "pr",
 }
+# The same on staging, with dev-b an informational ESP32-S3 (the box's): it passes upload,
+# lights and audio, then stops answering in the response phase, which runs again without it.
+HW_INFO_REQ = {
+    **HW_REQ,
+    "source": {"kind": "staging", "sha": "cd" * 20},
+    "pr": None,
+    "runner": "staging",
+    "informational": ["dev-b"],
+}
+if WORKFLOW == "hardware-checks-informational":
+    devices["dev-b"].device_type = "testbox_esp32"
 hw_settings: dict[str, str] = {}
 
 
@@ -341,22 +352,26 @@ async def fake_capture(devs: list[Any], wav: str | None, seconds: float) -> dict
         await asyncio.sleep(0.3)
         effect(f"play {kind} end")
         cap = hw_synth.level(t0, seconds, 0.08) if kind == "noise" else hw_synth.response(t0)
+        s3_hangs = WORKFLOW == "hardware-checks-informational" and kind == "response"
+        if s3_hangs and "dev-b" in [d.id for d in devs]:
+            raise TimeoutError("dev-b: json info: no reply in 20 s")
     one = cap["devices"]["grid"]
     cap["devices"] = {d.id: one for d in devs}
     return cap
 
 
 async def hw_info(device: Any) -> dict[str, Any]:
+    s3 = device.device_type == "testbox_esp32"
     return {
         "version": STAGING_VERSION,
-        "platform": "nrf52840",
+        "platform": "esp32s3" if s3 else "nrf52840",
         "millis": int(time.time() * 1000),
         "fps": 120.0,
         "maxFrameMs": 20,
         "audioOverruns": 0,
         "audioSamplesLost": 0,
         "device": {
-            "id": "testbox_grid",
+            "id": device.device_type,
             "width": 8,
             "height": 8,
             "leds": 64,
@@ -420,6 +435,8 @@ async def main() -> None:
             wid = await durable.submit(dev_run.dev_run, DEV_RUN_REQ)
         elif WORKFLOW == "hardware-checks":
             wid = await durable.submit(hardware_checks.hardware_checks, HW_REQ)
+        elif WORKFLOW == "hardware-checks-informational":
+            wid = await durable.submit(hardware_checks.hardware_checks, HW_INFO_REQ)
         elif WORKFLOW == "capture-nn":
             wid = await durable.submit(workflows.capture_nn, "dev-a", 1000.0, str(out / "c.jsonl"))
         else:

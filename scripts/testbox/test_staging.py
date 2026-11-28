@@ -307,7 +307,13 @@ def test_a_built_head_is_submitted_for_every_connected_configured_chip() -> None
     g, srv = GitHub(), Server([HAT, LAMP, disconnected, unconfigured], {})
     state = staging.run_once(g, srv)
     assert srv.submitted == [
-        {"sha": SHA, "device_ids": ["C04C56F9", "AAAA"], "source": "staging", "runner": "staging"}
+        {
+            "sha": SHA,
+            "device_ids": ["C04C56F9", "AAAA"],
+            "informational": [],
+            "source": "staging",
+            "runner": "staging",
+        }
     ]
     assert state["running"]["job"] == "job-1" and state["running"]["kind"] == "hw"
     assert g.statuses[-1] == ("pending", "hardware checks on 2 test device(s)")
@@ -1172,50 +1178,124 @@ S3 = {
 }
 
 
-def test_the_blocking_checks_never_include_the_esp32s3() -> None:
+def test_the_esp32s3_runs_in_the_same_run_informational() -> None:
+    """One run for both chips (one stimulus, both streams captured at once): the S3 is
+    informational, so the status and the promotion follow the nRF52840 only."""
     g, srv = GitHub(), Server([HAT, S3], {})
     staging.run_once(g, srv)
-    assert srv.submitted[0]["device_ids"] == ["C04C56F9"]
+    assert srv.submitted == [
+        {
+            "sha": SHA,
+            "device_ids": ["C04C56F9", S3["id"]],
+            "informational": [S3["id"]],
+            "source": "staging",
+            "runner": "staging",
+        }
+    ]
+    assert g.statuses[-1] == ("pending", "hardware checks on 1 test device(s)")
+    s3_checks = [
+        {"phase": "upload", "name": "version", "device": S3["id"], "result": "yes",
+         "evidence": "b216"},
+        {"phase": "audio", "name": "mic", "device": S3["id"], "result": "no",
+         "evidence": "raw 0.01 silent -> 0.01 with noise (1x)"},
+    ]  # fmt: skip
+    report = {
+        **HW_GOOD,
+        "informational": {
+            "devices": [S3["id"]],
+            "checks": s3_checks,
+            "dropped": {S3["id"]: "audio"},
+        },
+    }
+    srv.job = {"status": "complete", "result": report}
+    state = staging.run_once(g, srv)
+    assert g.statuses[-1][0] == "success"  # the S3's failure doesn't touch the status
+    assert any(c[:2] == ("pr", "merge") for c in g.calls)
+    assert state["hw_passed"] == SHA
+    text = g.comments[0][1]
+    assert staging.S3_HEADING in text
+    assert "**failed at audio: mic (raw 0.01 silent" in text and "in the same run" in text
+    # Then the quality suite (the nRF52840s'), and no separate S3 run.
+    srv.job = {"status": "running"}
+    staging._pass(g, srv)
+    assert len(srv.submitted) == 1 and len(srv.quality) == 1
 
 
-def test_after_the_quality_suite_the_esp32s3_runs_once_informational(
+def test_a_failed_nrf_with_a_passing_s3_still_fails() -> None:
+    g, srv = GitHub(), Server([HAT, S3], {})
+    staging.run_once(g, srv)
+    ok = [{"phase": "upload", "name": "version", "device": S3["id"], "result": "yes",
+           "evidence": "b216"}]  # fmt: skip
+    srv.job = {
+        "status": "complete",
+        "result": {**HW_BAD, "informational": {"devices": [S3["id"]], "checks": ok, "dropped": {}}},
+    }
+    staging.run_once(g, srv)
+    assert g.statuses[-1][0] == "failure"
+    assert not any(c[:2] == ("pr", "merge") for c in g.calls)
+    assert "stopped with the run after lights" in g.comments[0][1]
+
+
+def confirmed(g: GitHub) -> None:
+    g.trees[PR_HEAD] = g.trees[SHA]
+    g.fingerprints[PR_HEAD] = [pr_status("success", "hardware checks passed: upload, lights")]
+
+
+def test_a_head_confirmed_from_its_pr_head_runs_the_esp32s3_alone_before_its_quality_suite(
     no_proposals: list[str],
 ) -> None:
+    """The PR runner never tests the S3: a confirmed head (no run for the nRF52840) gets one
+    run on the S3s alone, reported in its comment, no status, never retried."""
     g, srv = GitHub(), Server([HAT, S3], {"status": "running"})
-    staging.save_state({"reported": SHA, "hw_passed": SHA})  # quality suite due: S3 waits
-    staging._pass(g, srv)
-    assert srv.submitted == [] and len(srv.quality) == 1
-    staging.save_state({"reported": SHA, "hw_passed": SHA, "quality_done": SHA})
+    confirmed(g)
+    staging.run_once(g, srv)  # confirmed and promoted
+    assert srv.submitted == [] and g.statuses[-1][0] == "success"
+    statuses = list(g.statuses)
     state = staging._pass(g, srv)
     assert srv.submitted == [
         {"sha": SHA, "device_ids": [S3["id"]], "source": "staging", "runner": "staging"}
     ]
-    assert state["running"]["kind"] == "esp32" and no_proposals == []
-    staging.save_state(state)
-    statuses = list(g.statuses)
-    bad = {**HW_BAD, "devices": [S3["id"]]}
-    srv.job = {"status": "complete", "result": bad}
+    assert state["running"]["gating"] is False and srv.quality == []
+    srv.job = {"status": "complete", "result": {**HW_BAD, "devices": [S3["id"]]}}
     state = staging._pass(g, srv)
-    assert state["esp32"]["sha"] == SHA and state["esp32"]["result"].startswith("failed at lights")
     assert g.statuses == statuses  # no status, ever
-    (pr, text) = g.comments[-1]
-    assert pr == "12" and text.startswith(staging.ESP32_HEADER + SHA) and "Informational" in text
-    staging.save_state(state)
-    staging._pass(g, srv)  # settled: never again for this head; the proposals go ahead
-    assert len(srv.submitted) == 1 and no_proposals == ["propose"]
+    assert state["s3"]["sha"] == SHA and state["s3"]["result"].startswith("failed at lights")
+    text = g.comments[-1][1]
+    assert "**PASSED before merge**" in text and staging.S3_HEADING in text
+    staging._pass(g, srv)  # then the quality suite; the S3 never again for this head
+    assert len(srv.submitted) == 1 and len(srv.quality) == 1
 
 
-def test_no_enrolled_esp32s3_leaves_the_pass_to_the_proposals(no_proposals: list[str]) -> None:
-    unconfigured = {**S3, "device_type": None}
-    g, srv = GitHub(), Server([HAT, unconfigured], {"status": "running"})
-    staging.save_state({"reported": SHA, "hw_passed": SHA, "quality_done": SHA})
+def test_a_confirmed_head_with_no_esp32s3_goes_straight_to_its_quality_suite() -> None:
+    g, srv = GitHub(), Server([HAT], {"status": "running"})
+    confirmed(g)
+    staging.run_once(g, srv)
     staging._pass(g, srv)
-    assert srv.submitted == [] and no_proposals == ["propose"]
+    assert srv.submitted == [] and len(srv.quality) == 1
 
 
-def test_the_esp32s3_waits_behind_any_other_runners_item(no_proposals: list[str]) -> None:
+def test_the_esp32s3_alone_waits_behind_any_other_runners_ready_item() -> None:
     g, srv = GitHub(), Server([HAT, S3], {"status": "running"})
-    srv.mode["waiting"] = [{"runner": "pr-queue", "sha": "b" * 40, "reported_at": time.time()}]
-    staging.save_state({"reported": SHA, "hw_passed": SHA, "quality_done": SHA})
+    confirmed(g)
+    staging.run_once(g, srv)
+    srv.mode["waiting"] = [
+        {"runner": "pr", "sha": "b" * 40, "ready": True, "reported_at": time.time()}
+    ]
     staging._pass(g, srv)
-    assert srv.submitted == [] and no_proposals == []
+    assert srv.submitted == [] and srv.quality == []
+
+
+def test_an_s3_run_preempted_by_dev_mode_is_run_again_later() -> None:
+    g, srv = GitHub(), Server([HAT, S3], {"status": "cancelled"})
+    confirmed(g)
+    staging.run_once(g, srv)
+    staging._pass(g, srv)
+    assert len(srv.submitted) == 1
+    srv.mode = {
+        "mode": "dev",
+        "since": 1.0,
+        "waiting": [],
+        "preempted": [{"job": "job-1", "at": 2.0}],
+    }
+    state = staging._pass(g, srv)
+    assert "running" not in state and "queued" not in state and "s3" not in state

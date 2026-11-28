@@ -37,7 +37,8 @@ One pass:
    per-commit fields fixed) as the staging commit master was last merged from, and no change
    under the list's "unfingerprinted" paths: the same image, so skip and promote as above. Its
    tree a PR head's that passed the hardware checks: confirmed, promoted. Otherwise the hardware
-   checks (POST /api/test/hardware-checks, source staging) on every connected, configured chip.
+   checks (POST /api/test/hardware-checks, source staging) in one run on every connected,
+   configured chip: the nRF52840s judged, the ESP32-S3s informational (below).
 
 The box's mode (GET /api/box/mode, docs/DEV_LOOP.md): in dev mode (or switching to it) a head
 that would be submitted is held instead, with the pending status "queued: box in dev mode since
@@ -71,14 +72,17 @@ comparison needs (the candidate's staging commit or the stable release under the
 pin, a repeat for the noise) are submitted then too, last in line: queue mode, nothing of the PR
 queue waiting, never preempting.
 
-The box's ESP32-S3 (fw#50, P3; docs/TEST_BOX.md, "ESP32-S3 flash and recovery") is informational:
-the hardware checks above run on nRF52840 chips only (``test_devices``), so it never blocks or
-slows ``Hardware test (staging)``. Once a head's quality suite is done, and before the stable
-proposals, the runner runs the hardware checks once on each enrolled (configured, connected)
-ESP32-S3 with the same staging build, last in line like the proposals, and reports them in their
-own comment ("ESP32-S3 hardware checks (informational)") on the PR that merged the head. No
-status is posted, and a failure or rig error is reported, never retried (``esp32`` in the
-state). State is in ~/.local/share/blinky-server/staging.json; the log goes to the journal
+The box's ESP32-S3 (fw#50, P3; docs/TEST_BOX.md, "ESP32-S3 flash and recovery") is checked in
+the same run as the nRF52840s, informational (owner, 2026-11-28: one set of speakers, so the
+audio can't run in parallel, but the chips' capture can, and running the chips in series wastes
+time). The run's request names it ``informational``: the server flashes it after the others and
+takes it through every phase with them (one stimulus, every chip's stream captured at once); it
+drops out at its first failing phase and never touches the verdict, so ``Hardware test
+(staging)`` and the promotion follow the nRF52840s only. Its results are a section of the head's
+report comment ("ESP32-S3 (informational ...)"). A head confirmed from its PR head has no run
+(the PR runner tests only the nRF52840), so its S3s get one run of their own after the
+confirmation and before the quality suite: queue mode, after any other runner's ready item,
+reported in the same comment, no status, never retried (``s3`` in the state). State is in ~/.local/share/blinky-server/staging.json; the log goes to the journal
 (`journalctl -u blinky-staging`). `--status` prints the state. Stdlib only.
 """
 
@@ -129,7 +133,7 @@ FIRMWARE_PATHS = "tools/firmware_paths.json"
 COMPARE_FILE_LIMIT = 300  # GitHub's compare lists at most this many files
 CORPUS = "corpus/edm"  # the blinky-corpus submodule
 REPORT_HEADER = "## Hardware test (staging) — "
-ESP32_HEADER = "## ESP32-S3 hardware checks (informational) — "
+S3_HEADING = "#### ESP32-S3 (informational: not part of `Hardware test (staging)`)"
 REVIEWS_HEADER = "Claude reviews since master (informational, not gated):"
 TERMINAL = ("complete", "error", "cancelled")  # GET /api/test/jobs/{id} status (work/jobs.py)
 RUNNER = "staging"  # this runner's name in the box's hardware queue (PUT /api/box/queue/staging)
@@ -263,7 +267,8 @@ def older_elsewhere(
 
 
 def esp32_devices(devices: list[dict[str, Any]]) -> list[str]:
-    """Connected, configured ESP32-S3s: their checks are informational, never in the status."""
+    """Connected, configured ESP32-S3s: checked in the same run as the nRF52840s, and
+    informational (never in the status)."""
     return [
         d["id"]
         for d in devices
@@ -761,25 +766,35 @@ def hw_lines(report: dict[str, Any], retried: bool = True) -> list[str]:
             ),
             "",
         ]
-    checks = report.get("checks") or []
-    if checks:
-        multi = len({c["device"] for c in checks}) > 1
-        lines += ["| phase | check | | evidence |", "|---|---|---|---|"]
-        for c in checks:
-            name = f"{c['name']} ({c['device'][:8]})" if multi else c["name"]
-            ev = str(c.get("evidence")).replace("|", "\\|").replace("\n", " ")
-            mark = HW_MARK.get(c["result"], c["result"])
-            lines.append(f"| {c['phase']} | {name} | {mark} | {ev} |")
-        lines.append("")
+    lines += check_table(report.get("checks") or [])
     for dev, meta in ((report.get("response") or {}).get("meta") or {}).items():
-        lines.append(
-            f"Response ({dev[:12]}): rig lag {meta.get('lag_ms'):.0f} ms from the "
-            f"{meta.get('lag_source')} ({meta.get('lag_matched')} hits), "
-            f"{meta.get('rows')} stream lines, {meta.get('detections')} detections."
-        )
+        lines.append(response_line(dev, meta))
     if report.get("strict"):
         lines += ["", *strict.md_lines(report["strict"])]
     return lines
+
+
+def check_table(checks: list[dict[str, Any]]) -> list[str]:
+    """The checks as a markdown table (check, yes/no, evidence), the chip named when several."""
+    if not checks:
+        return []
+    multi = len({c["device"] for c in checks}) > 1
+    lines = ["| phase | check | | evidence |", "|---|---|---|---|"]
+    for c in checks:
+        name = f"{c['name']} ({c['device'][:8]})" if multi else c["name"]
+        ev = str(c.get("evidence")).replace("|", "\\|").replace("\n", " ")
+        mark = HW_MARK.get(c["result"], c["result"])
+        lines.append(f"| {c['phase']} | {name} | {mark} | {ev} |")
+    return [*lines, ""]
+
+
+def response_line(dev: str, meta: dict[str, Any]) -> str:
+    lag = meta.get("lag_ms")
+    return (
+        f"Response ({dev[:12]}): rig lag {lag if lag is None else f'{lag:.0f}'} ms from the "
+        f"{meta.get('lag_source')} ({meta.get('lag_matched')} hits), "
+        f"{meta.get('rows')} stream lines, {meta.get('detections')} detections."
+    )
 
 
 def upsert_comment(gh_: Gh, number: str, header: str, body: str) -> str | None:
@@ -896,7 +911,10 @@ def finish_hw(gh_: Gh, state: dict[str, Any], job: dict[str, Any]) -> None:
             "rig_error": f"the hardware-checks job ended {job.get('status')}: "
             f"{job.get('error') or 'no result'}",
         }
-    hardware = "\n".join(hw_lines(report))
+    if not run.get("gating", run.get("kind") == "hw"):
+        finish_s3_only(gh_, state, sha, report)
+        return
+    hardware = "\n".join(hw_lines(report) + s3_lines(report))
     state["hw_md"] = {"sha": sha, "text": hardware}
     quality = QUALITY_PENDING if report.get("passed") else QUALITY_NOT_RUN
     url = report_comment(gh_, sha, hardware, quality)
@@ -914,6 +932,58 @@ def finish_hw(gh_: Gh, state: dict[str, Any], job: dict[str, Any]) -> None:
     log(f"{sha[:12]}: {desc} ({url or 'no PR to comment on'})")
     if report.get("passed"):
         passed(gh_, state, sha, url)
+
+
+def finish_s3_only(gh_: Gh, state: dict[str, Any], sha: str, report: dict[str, Any]) -> None:
+    """The ESP32-S3s' run on a head confirmed from its PR head: a section of the head's report,
+    no status (the status is the nRF52840s', already posted). Settled either way, never
+    retried."""
+    md = state.get("hw_md") or {}
+    confirmed = md["text"] if md.get("sha") == sha else "Passed (see the status)."
+    hardware = "\n".join([confirmed, *s3_lines(report, alone=True)])
+    state["hw_md"] = {"sha": sha, "text": hardware}
+    url = report_comment(gh_, sha, hardware, QUALITY_PENDING)
+    result = s3_result(report, alone=True)
+    state["s3"] = {"sha": sha, "result": result[:200]}
+    log(f"{sha[:12]}: ESP32-S3 checks (informational) {result} ({url or 'no PR to comment on'})")
+
+
+def s3_result(report: dict[str, Any], alone: bool = False) -> str:
+    """The informational chips' outcome in a few words. ``alone``: the run was theirs only."""
+    if alone:
+        if report.get("rig_error"):
+            return f"rig error: {report['rig_error']}"
+        return "passed" if report.get("passed") else f"failed at {hw_failed_at(report)}"
+    info = report.get("informational") or {}
+    dropped = info.get("dropped") or {}
+    if dropped:
+        bad = next((c for c in info.get("checks") or [] if c.get("result") == "no"), None)
+        at = f"{bad['phase']}: {bad['name']} ({str(bad.get('evidence'))[:60]})" if bad else ""
+        return f"failed at {at or ', '.join(sorted(set(dropped.values())))}"
+    if report.get("rig_error"):
+        return f"no result: the run had a rig error ({report['rig_error']})"
+    ran = [p["name"] for p in report.get("phases") or []]
+    if ran != list(report.get("plan") or ran) or not report.get("passed"):
+        return f"stopped with the run after {ran[-1] if ran else 'the deploy'}"
+    return "passed"
+
+
+def s3_lines(report: dict[str, Any], alone: bool = False) -> list[str]:
+    """The ESP32-S3s' part of a report as markdown, under its own heading: informational, not
+    part of the status. ``alone``: the run was theirs only (a head confirmed from its PR head),
+    else they ran in the same run as the nRF52840s (``report["informational"]``)."""
+    if alone:
+        body = hw_lines(report, retried=False)
+    else:
+        info = report.get("informational")
+        if not info:
+            return []
+        devices = ", ".join(d[:17] for d in info.get("devices") or [])
+        body = [f"**{s3_result(report)}** — on {devices}, in the same run (one stimulus).", ""]
+        body += check_table(info.get("checks") or [])
+        for dev, meta in (info.get("response") or {}).items():
+            body.append(response_line(dev, meta))
+    return ["", S3_HEADING, "", *body]
 
 
 def passed(gh_: Gh, state: dict[str, Any], sha: str, url: str | None) -> None:
@@ -1166,102 +1236,20 @@ def _poll(gh_: Gh, server: Callable[..., Any], state: dict[str, Any]) -> dict[st
         # Dev mode took the box: not a failure. Hardware checks go back in the queue (this
         # pass holds them while the box stays in dev mode); a quality suite is still due.
         sha = state.pop("running")["sha"]
-        if kind == "hw":
+        if kind == "hw" and run.get("gating", True):
             state["queued"] = {"sha": sha, "since": float(pre.get("at") or time.time())}
             state["queued"]["preempted"] = True
         save_state(state)
         log(f"{sha[:12]}: {kind} preempted by dev mode; queued again")
         return _pass(gh_, server)
-    if kind == "hw":
+    if kind in ("hw", "esp32"):  # "esp32": an S3-only run submitted by older code
         finish_hw(gh_, state, job)
-    elif kind == "esp32":
-        finish_esp32(gh_, state, job)
     elif kind == "proposal":
         finish_proposal_run(state, job)
     else:
         finish_quality(gh_, state, job, server)
     save_state(state)
     return state
-
-
-# -- the ESP32-S3, informational ---------------------------------------------------------------
-
-
-def esp32_checks(gh_: Gh, server: Callable[..., Any], state: dict[str, Any], sha: str) -> bool:
-    """The hardware checks on the enrolled ESP32-S3s, once per head that passed its own checks
-    and finished its quality suite: last in line (queue mode, no other runner's item waiting),
-    informational. False when there is nothing to do (no S3, or this head's run is done), so the
-    stable proposals go ahead; True when it ran or waits for the box."""
-    if state.get("hw_passed") != sha or state.get("quality_done") != sha:
-        return False
-    if (state.get("esp32") or {}).get("sha") == sha:
-        return False
-    try:
-        devices = esp32_devices(server("GET", "/api/devices"))
-        if not devices:
-            return False
-        mode = box_mode(server)
-        if holds(mode):
-            return True
-        now = time.time()
-        for w in mode.get("waiting") or []:
-            at = w.get("reported_at")
-            if w.get("runner") != RUNNER and at and now - float(at) < REPORT_STALE_S:
-                log(f"{sha[:12]}: ESP32-S3 checks wait behind {w.get('runner')}")
-                return True
-        job = server(
-            "POST",
-            "/api/test/hardware-checks",
-            {"sha": sha, "device_ids": devices, "source": "staging", "runner": RUNNER},
-        )
-    except urllib.error.HTTPError as e:
-        if not (400 <= e.code < 500) or e.code in RETRY_CODES:
-            log(f"{sha[:12]}: ESP32-S3 checks: server answered {e.code}; next pass")
-            return True
-        state["esp32"] = {"sha": sha, "result": f"refused ({e.code}): {_detail(e)}"}
-        log(f"{sha[:12]}: ESP32-S3 checks refused ({e.code}): {_detail(e)}")
-        return True
-    except (urllib.error.URLError, OSError) as e:
-        log(f"{sha[:12]}: ESP32-S3 checks: server not answering ({e}); next pass")
-        return True
-    state["running"] = {"sha": sha, "job": job["job_id"], "devices": devices, "kind": "esp32"}
-    log(f"{sha[:12]}: ESP32-S3 hardware checks {job['job_id']} on {devices} (informational)")
-    return True
-
-
-def finish_esp32(gh_: Gh, state: dict[str, Any], job: dict[str, Any]) -> None:
-    """Their own comment on the PR that merged the head; no status. Settled either way."""
-    run = state.pop("running")
-    sha = run["sha"]
-    report = job.get("result") if job.get("status") == "complete" else None
-    if not isinstance(report, dict) or "passed" not in report:
-        report = {
-            "sha": sha,
-            "passed": False,
-            "devices": run["devices"],
-            "rig_error": f"the hardware-checks job ended {job.get('status')}: "
-            f"{job.get('error') or 'no result'}",
-        }
-    body = "\n".join(
-        [
-            f"{ESP32_HEADER}{sha}",
-            "",
-            "Informational: not part of `Hardware test (staging)` until the owner makes the "
-            "ESP32-S3's checks count (blinky_time docs/TEST_BOX.md, \"ESP32-S3 flash and "
-            'recovery"). Run once per head, never retried.',
-            "",
-            *hw_lines(report, retried=False),
-        ]
-    )
-    pr = staging_pr(gh_, sha)
-    url = upsert_comment(gh_, str(pr), f"{ESP32_HEADER}{sha}", body) if pr is not None else None
-    result = (
-        f"rig error: {report['rig_error']}"
-        if report.get("rig_error")
-        else ("passed" if report.get("passed") else f"failed at {hw_failed_at(report)}")
-    )
-    state["esp32"] = {"sha": sha, "result": result[:200]}
-    log(f"{sha[:12]}: ESP32-S3 checks (informational) {result} ({url or 'no PR to comment on'})")
 
 
 # -- stable proposals (proposals.py) -----------------------------------------------------------
@@ -1418,9 +1406,11 @@ def _pass(gh_: Gh, server: Callable[..., Any]) -> dict[str, Any]:
         state.pop("queued", None)  # superseded or settled: nothing of this runner waits
         save_state(state)
     if state.get("reported") == sha:
-        if quality_due(state) == sha:
+        if s3_due(state, sha) and s3_only(gh_, server, state, sha):
+            pass  # submitted, or waiting for the box
+        elif quality_due(state) == sha:
             quality(gh_, server, state, sha)
-        elif not state.get("queued") and not esp32_checks(gh_, server, state, sha):
+        elif not state.get("queued"):
             propose(gh_, server, state)  # nothing of its own to run: the stable proposals
         save_state(state)
         return state
@@ -1477,7 +1467,8 @@ def _pass(gh_: Gh, server: Callable[..., Any]) -> dict[str, Any]:
         log(f"{sha[:12]}: {ahead.get('runner')} {str(ahead.get('sha'))[:12]} has waited longer")
         return state
     try:
-        devices = test_devices(server("GET", "/api/devices"))
+        listed = server("GET", "/api/devices")
+        devices, s3 = test_devices(listed), esp32_devices(listed)
         if not devices:
             if state.get("no_device") != sha:  # once per commit, not every pass
                 post_status(gh_, sha, "pending", "no test device connected to the box")
@@ -1485,10 +1476,18 @@ def _pass(gh_: Gh, server: Callable[..., Any]) -> dict[str, Any]:
                 save_state(state)
             log(f"{sha[:12]}: no test device connected")
             return state
+        # One run for every chip: the S3s informational, in the same phases (one stimulus,
+        # every chip's stream captured at once).
         job = server(
             "POST",
             "/api/test/hardware-checks",
-            {"sha": sha, "device_ids": devices, "source": "staging", "runner": RUNNER},
+            {
+                "sha": sha,
+                "device_ids": devices + s3,
+                "informational": s3,
+                "source": "staging",
+                "runner": RUNNER,
+            },
         )
     except urllib.error.HTTPError as e:
         if not (400 <= e.code < 500) or e.code in RETRY_CODES:
@@ -1508,13 +1507,72 @@ def _pass(gh_: Gh, server: Callable[..., Any]) -> dict[str, Any]:
     except (urllib.error.URLError, OSError) as e:
         log(f"server not answering ({e}); next pass")
         return state
-    state["running"] = {"sha": sha, "job": job["job_id"], "devices": devices, "kind": "hw"}
+    state["running"] = {"sha": sha, "job": job["job_id"], "devices": devices + s3, "kind": "hw"}
     state.pop("waiting", None)
     state.pop("queued", None)
     save_state(state)
     post_status(gh_, sha, "pending", f"hardware checks on {len(devices)} test device(s)")
-    log(f"{sha[:12]}: hardware checks {job['job_id']} on {devices}")
+    also = f" (+ {s3}, informational)" if s3 else ""
+    log(f"{sha[:12]}: hardware checks {job['job_id']} on {devices}{also}")
     return state
+
+
+def s3_due(state: dict[str, Any], sha: str) -> bool:
+    """A head confirmed from its PR head (no run: the nRF52840s passed on its tree) whose
+    ESP32-S3s haven't run yet: the PR runner doesn't test the S3. ("esp32": run by older code.)"""
+    done = {(state.get(k) or {}).get("sha") for k in ("s3", "esp32")}
+    return (state.get("confirmed") or {}).get("sha") == sha and sha not in done
+
+
+def s3_only(gh_: Gh, server: Callable[..., Any], state: dict[str, Any], sha: str) -> bool:
+    """The hardware checks on the enrolled ESP32-S3s alone, for a head confirmed from its PR
+    head, before its quality suite: queue mode, after any other runner's ready item. Their own
+    run, judged on its own (the server judges a run with no other chip as usual), reported in
+    the head's comment, no status. False when there is nothing to run (no S3 enrolled), so the
+    pass goes on; True when it was submitted or waits for the box."""
+    try:
+        s3 = esp32_devices(server("GET", "/api/devices"))
+        if not s3:
+            state["s3"] = {"sha": sha, "result": "no ESP32-S3 enrolled"}
+            return False
+        mode = box_mode(server)
+        if holds(mode):
+            return True
+        now = time.time()
+        for w in mode.get("waiting") or []:
+            at = w.get("reported_at")
+            if (
+                w.get("runner") != RUNNER
+                and w.get("ready")
+                and at
+                and now - float(at) < REPORT_STALE_S
+            ):
+                log(f"{sha[:12]}: ESP32-S3 checks yield to {w.get('runner')}")
+                return True
+        job = server(
+            "POST",
+            "/api/test/hardware-checks",
+            {"sha": sha, "device_ids": s3, "source": "staging", "runner": RUNNER},
+        )
+    except urllib.error.HTTPError as e:
+        if not (400 <= e.code < 500) or e.code in RETRY_CODES:
+            log(f"{sha[:12]}: ESP32-S3 checks: server answered {e.code}; next pass")
+            return True
+        state["s3"] = {"sha": sha, "result": f"refused ({e.code}): {_detail(e)}"}
+        log(f"{sha[:12]}: ESP32-S3 checks refused ({e.code}): {_detail(e)}")
+        return False
+    except (urllib.error.URLError, OSError) as e:
+        log(f"{sha[:12]}: ESP32-S3 checks: server not answering ({e}); next pass")
+        return True
+    state["running"] = {
+        "sha": sha,
+        "job": job["job_id"],
+        "devices": s3,
+        "kind": "hw",
+        "gating": False,
+    }
+    log(f"{sha[:12]}: ESP32-S3 hardware checks {job['job_id']} on {s3} (informational)")
+    return True
 
 
 def hold(gh_: Gh, state: dict[str, Any], sha: str, mode: dict[str, Any]) -> dict[str, Any]:
@@ -1544,8 +1602,9 @@ def retest(gh_: Gh = gh) -> str:
     for key in ("reported", "hw_passed", "quality_done", "waiting", "no_device"):
         if state.get(key) == sha:
             state.pop(key)
-    if (state.get("rig") or {}).get("sha") == sha:
-        state.pop("rig")
+    for key in ("rig", "s3"):
+        if (state.get(key) or {}).get("sha") == sha:
+            state.pop(key)
     save_state(state)
     return f"{sha[:12]}: forgotten; the next pass checks it again"
 

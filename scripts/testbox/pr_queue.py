@@ -16,6 +16,16 @@ staging.py, whose helpers it shares. One pass:
      hardware-tested before merge; ...", so a required status can't block it forever;
    - no change under the firmware's paths (tools/firmware_paths.json at the head) since its
      merge-base with staging: ``success``, "no firmware change: hardware test skipped";
+   - the same nRF52840 image as its merge base, whose image already passed: ``success``, "nRF52840
+     image identical to merge base <sha12>, which passed: hardware test skipped". The firmware
+     repo's PR check posts IDENTICAL or CHANGED against the merge base as the status
+     ``nRF52840 image vs base`` (its nrf-identical.yml, a byte-for-byte fingerprint build of both).
+     The base passed when its newest ``Hardware test (staging)`` is a success or master was last
+     merged from it. Not when a change is under the list's "unfingerprinted" paths (the
+     bootloader, the OTA signing tools), which the image doesn't show. That status comes a few
+     minutes after the push, usually after the head is queued, so a queued head is looked at
+     again each pass, and a running one too (its checks cancelled when it turns up IDENTICAL).
+     Only the nRF52840: the PR runner doesn't test the ESP32-S3;
    - anything else is queued: the newest head of each PR, oldest PR first. A head superseded
      while it waits drops out (its successor carries its changes, and its place); one this
      runner had posted on is marked superseded.
@@ -53,6 +63,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -64,6 +75,7 @@ from typing import Any, Protocol
 from dev import BuildService, DevError, Untrusted, build_config
 from staging import (
     GH_REPO,
+    HARDWARE_CONTEXT,
     RETRY_CODES,
     TERMINAL,
     Gh,
@@ -71,6 +83,7 @@ from staging import (
     box_mode,
     firmware_change,
     gh,
+    gh_json,
     holds,
     http,
     hw_lines,
@@ -98,6 +111,10 @@ STATE = (
 )
 FORK = "fork PR: not hardware-tested before merge; the staging suite tests it after merge"
 NO_CHANGE = "no firmware change: hardware test skipped"
+# blinky-firmware's nrf-identical.yml posts this on each PR head: "IDENTICAL: same as merge base
+# <sha12> (...)", "IDENTICAL: no firmware path changed since merge base <sha12>", or CHANGED.
+IMAGE_CONTEXT = "nRF52840 image vs base"
+IDENTICAL_RE = re.compile(r"IDENTICAL: .*\bmerge base ([0-9a-f]{12})\b")
 # A 403 from the build service for a head that is on a branch here is most likely its mirror
 # fetch failing for a moment: tried this many passes before it is a failure.
 REFUSED_MAX = 3
@@ -207,6 +224,50 @@ def superseded(gh_: Gh, old: str, new: str) -> None:
     log(f"{old[:12]}: superseded by {new[:12]}")
 
 
+def identical_image(gh_: Gh, sha: str) -> tuple[str | None, bool]:
+    """(skip description or None, seen): whether ``sha``'s nRF52840 image is byte-identical to
+    its merge base's (IMAGE_CONTEXT, the newest one a success saying IDENTICAL) and that base's
+    image already passed: its newest HARDWARE_CONTEXT a success, or master last merged from it.
+    ``seen``: the status is there, so the answer won't change (no need to ask again). Anything
+    unreadable is no skip."""
+    try:
+        statuses = gh_json(gh_, "api", f"repos/{GH_REPO}/commits/{sha}/statuses?per_page=100")
+        st = next((x for x in statuses or [] if x.get("context") == IMAGE_CONTEXT), None)
+        if st is None:
+            return None, False
+        m = IDENTICAL_RE.match(str(st.get("description") or ""))
+        if st.get("state") != "success" or m is None:
+            return None, True
+        base = m.group(1)
+        got = gh_json(gh_, "api", f"repos/{GH_REPO}/commits/{base}/statuses?per_page=100")
+        hw = next((x for x in got or [] if x.get("context") == HARDWARE_CONTEXT), None)
+        if hw is not None and hw.get("state") == "success":
+            why = "whose staging hardware test passed"
+        else:
+            parents = gh_json(gh_, "api", f"repos/{GH_REPO}/commits/master")["parents"]
+            if len(parents) != 2 or not str(parents[1]["sha"]).startswith(base):
+                return None, True
+            why = "which master was merged from"
+    except (RuntimeError, KeyError, ValueError, TypeError, IndexError):
+        return None, False
+    return f"nRF52840 image identical to merge base {base}, {why}: hardware test skipped", True
+
+
+def skip_identical(gh_: Gh, state: dict[str, Any], number: str, item: dict[str, Any]) -> bool:
+    """Settle ``item``'s head (queued or running) with a passing status if its nRF52840 image is
+    its merge base's and that passed (identical_image). Asked until the status is there."""
+    if item.get("blind", True) or item.get("image_seen"):  # older state: no "blind", no skip
+        return False
+    why, seen = identical_image(gh_, item["sha"])
+    item["image_seen"] = seen
+    if why is None:
+        return False
+    status(gh_, item["sha"], "success", why)
+    log(f"{item['sha'][:12]} (#{number}): {why}")
+    settled(state, number, item["sha"])
+    return True
+
+
 def settled(state: dict[str, Any], number: str, sha: str) -> None:
     state.setdefault("reported", {})[number] = sha
     state.setdefault("queue", {}).pop(number, None)
@@ -257,6 +318,8 @@ def finish(gh_: Gh, state: dict[str, Any], job: dict[str, Any]) -> None:
             "rig_errors": n,
             "retry_at": retry,
             "posted": desc,
+            "blind": run.get("blind"),
+            "image_seen": run.get("image_seen"),
         }
         status(gh_, sha, st, desc, url)
         # "rig error N in a row" is matched by the LGTM alert BlinkyHardwareCheckRigError (N >= 6).
@@ -288,6 +351,18 @@ def poll_running(
             state.setdefault("inherit", {})[number] = run["since"]
         state.pop("running")
         return
+    if not run.get("blind", True) and not run.get("image_seen"):
+        why, seen = identical_image(gh_, sha)
+        run["image_seen"] = seen
+        if why is not None:
+            # Its status came after the submit: the checks would only repeat what passed.
+            if not cancel(server, run["job"]):
+                return
+            status(gh_, sha, "success", why)
+            log(f"{sha[:12]} (#{number}): {why}; hardware checks {run['job']} cancelled")
+            state.pop("running")
+            settled(state, number, sha)
+            return
     try:
         job = server("GET", f"/api/test/jobs/{run['job']}")
     except urllib.error.HTTPError as e:
@@ -315,6 +390,8 @@ def poll_running(
                 "build": run.get("build"),
                 "ready": bool(run.get("build")),
                 "preempted": True,
+                "blind": run.get("blind"),
+                "image_seen": run.get("image_seen"),
             }
             log(f"{sha[:12]} (#{number}): hardware checks preempted by dev mode; queued again")
             return
@@ -333,7 +410,10 @@ def judge(gh_: Gh, state: dict[str, Any], number: str, pr: dict[str, Any]) -> No
         since = item["since"]  # the successor keeps its place
         del queue[number]
     run = state.get("running") or {}
-    if pr.get("draft") or reported.get(number) == sha or number in queue:
+    if pr.get("draft") or reported.get(number) == sha:
+        return
+    if number in queue:
+        skip_identical(gh_, state, number, queue[number])  # its status may have come since
         return
     if run.get("pr") == number and run.get("sha") == sha:
         return
@@ -342,13 +422,16 @@ def judge(gh_: Gh, state: dict[str, Any], number: str, pr: dict[str, Any]) -> No
         log(f"{sha[:12]} (#{number}): {FORK}")
         settled(state, number, sha)
         return
-    changed, why, _ = firmware_change(gh_, sha, base=BASE)
+    changed, why, blind = firmware_change(gh_, sha, base=BASE)
     if not changed:
         status(gh_, sha, "success", NO_CHANGE)
         log(f"{sha[:12]} (#{number}): {why}")
         settled(state, number, sha)
         return
-    queue[number] = {"sha": sha, "since": float(since) if since else time.time()}
+    item = {"sha": sha, "since": float(since) if since else time.time(), "blind": blind}
+    if skip_identical(gh_, state, number, item):
+        return
+    queue[number] = item
     log(f"{sha[:12]} (#{number}): {why}: queued")
 
 
@@ -471,6 +554,8 @@ def submit(gh_: Gh, server: Server, state: dict[str, Any], mode: dict[str, Any])
         "devices": devices,
         "since": item["since"],
         "rig_errors": item.get("rig_errors") or 0,
+        "blind": item.get("blind"),
+        "image_seen": item.get("image_seen"),
     }
     del queue[number]
     # Saved before anything is posted: a status that fails to post (GitHub flaking) must not
