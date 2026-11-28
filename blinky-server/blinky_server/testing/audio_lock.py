@@ -13,7 +13,9 @@ import errno
 import json
 import logging
 import os
+import re
 import signal
+import time
 from types import FrameType
 from typing import Any
 
@@ -21,6 +23,70 @@ log = logging.getLogger(__name__)
 
 LOCK_PATH = "/tmp/blinky-audio.lock"
 _lock_held = False
+# The players audio_player runs (kill_orphan_audio names them the same way).
+_PLAYER = re.compile(r"ffplay|alsa_play\.py")
+# An unreadable lock this young may be one being written (O_EXCL create, then write): held.
+UNREADABLE_GRACE_S = 5.0
+
+
+def _read_holder() -> dict[str, Any]:
+    """The lock's holder info. FileNotFoundError: no lock. ValueError: a lock file that names
+    no holder (empty, partly written, not JSON, no integer pid)."""
+    with open(LOCK_PATH) as f:
+        text = f.read()
+    try:
+        info = json.loads(text)
+        pid = info["pid"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"{len(text)} bytes, {type(e).__name__}") from e
+    if not isinstance(pid, int):
+        raise ValueError(f"pid {pid!r} is not an integer")
+    return dict(info)
+
+
+def _player_running() -> bool:
+    """Any audio player process running (any user's: a lock may be someone else's)."""
+    me = str(os.getpid())
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit() and p != me]
+    except OSError:
+        return True  # can't tell: treat the lock as held
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue  # exited meanwhile, or not ours to read
+        if _PLAYER.search(cmd):
+            return True
+    return False
+
+
+def _clear_unreadable(why: ValueError) -> bool:
+    """An unreadable lock names no holder to check (a job that died mid-write, e.g. on a full
+    disk, leaves it empty). Like a lock whose holder is dead, it is stale when nothing is
+    playing: no player process runs and it isn't being written right now. Removes it then and
+    returns True; returns False (held) otherwise."""
+    try:
+        age = time.time() - os.stat(LOCK_PATH).st_mtime
+    except FileNotFoundError:
+        return True
+    if age < UNREADABLE_GRACE_S:
+        log.warning("Audio lock at %s is unreadable (%s) but %.1f s old: held", LOCK_PATH, why, age)
+        return False
+    if _player_running():
+        log.warning(
+            "Audio lock at %s is unreadable (%s) and a player is running: held", LOCK_PATH, why
+        )
+        return False
+    log.warning(
+        "Audio lock at %s is unreadable (%s) and no player is running: stale, removing",
+        LOCK_PATH,
+        why,
+    )
+    with contextlib.suppress(OSError):
+        os.unlink(LOCK_PATH)
+    return True
 
 
 def acquire_audio_lock(device_ids: list[str] | None = None) -> bool:
@@ -40,8 +106,14 @@ def acquire_audio_lock(device_ids: list[str] | None = None) -> bool:
     except FileExistsError:
         # Lock file exists — check if holder is alive
         try:
-            with open(LOCK_PATH) as f:
-                info = json.load(f)
+            try:
+                info = _read_holder()
+            except FileNotFoundError:
+                return acquire_audio_lock(device_ids)  # released meanwhile
+            except ValueError as e:
+                if _clear_unreadable(e):
+                    return acquire_audio_lock(device_ids)
+                return False
             try:
                 os.kill(info["pid"], 0)  # Check existence
             except OSError as e:
@@ -75,10 +147,15 @@ def release_audio_lock() -> None:
 
 
 def is_audio_locked() -> tuple[bool, dict[str, Any] | None]:
-    """Check if the audio lock is held. Cleans up stale locks."""
+    """Check if the audio lock is held. Cleans up stale locks: a dead holder, or an unreadable
+    lock file with no player running (_clear_unreadable)."""
     try:
-        with open(LOCK_PATH) as f:
-            info = json.load(f)
+        try:
+            info = _read_holder()
+        except ValueError as e:
+            if _clear_unreadable(e):
+                return False, None
+            return True, {"unreadable": str(e)}
         try:
             os.kill(info["pid"], 0)
         except OSError as e:
@@ -89,7 +166,7 @@ def is_audio_locked() -> tuple[bool, dict[str, Any] | None]:
                 return False, None
             # EPERM = process exists, lock is valid
         return True, info
-    except (FileNotFoundError, json.JSONDecodeError, KeyError):
+    except FileNotFoundError:
         return False, None
 
 

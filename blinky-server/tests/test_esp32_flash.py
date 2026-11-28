@@ -419,15 +419,24 @@ async def test_recovery_flash_erases_the_whole_chip(
 
 # -- the hardware checks' board ------------------------------------------------------------------
 
+# The S3's `ble` as blinky-firmware staging prints it (Esp32BleNus::printDiagnostics).
+S3_BLE = (
+    "[BLE] NUS connected=no mtu=20 rx=0 tx_pending=0 cmd_dropped=0\n"
+    "[BLE] subscribed=no lines_tx=0 tx_dropped=0 notify_failed=0 rx_truncated_bytes=0"
+)
+
 
 @pytest.mark.parametrize(
     ("board", "report", "result"),
     [
-        ("testbox_esp32", "[BLE] role=advertiser state=ready\n[BLE] packets_tx=12 errors=0", "yes"),
-        ("testbox_esp32", "[BLE] role=advertiser state=not_initialized", "no"),
+        # Since blinky-firmware#110 the S3's `ble` prints its NUS state only.
+        ("testbox_esp32", S3_BLE, "yes"),
+        ("testbox_esp32", "[BLE] NUS not initialized", "no"),
+        ("testbox_esp32", "[BLE] role=advertiser state=ready", "no"),
         ("testbox_esp32", "[BLE] Not available on this platform", "no"),
         ("testbox_grid", "[BLE] advertising=yes\n[BLE] role=scanner state=active", "yes"),
         ("testbox_grid", "[BLE] role=advertiser state=ready", "no"),
+        ("testbox_grid", S3_BLE, "no"),
     ],
 )
 async def test_ble_stack_is_judged_by_the_boards_own_report(
