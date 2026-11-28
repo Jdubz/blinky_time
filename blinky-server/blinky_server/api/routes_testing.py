@@ -7,15 +7,13 @@ for progress and results. While the server is restarting, submissions answer 503
 
 from __future__ import annotations
 
-import contextlib
-import os
 from typing import Any, Literal
 
 from blinky_scoring.track_discovery import discover_tracks
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
-from ..testing.audio_lock import LOCK_PATH, is_audio_locked, release_audio_lock
+from ..testing.audio_lock import is_audio_locked, release_audio_lock
 from ..work import durable, jobs
 from .deps import assert_test_box_rules, get_fleet, require_api_key
 
@@ -444,42 +442,19 @@ async def check_audio_lock() -> dict[str, Any]:
 
 @router.delete("/audio-lock")
 async def force_release_audio_lock() -> dict[str, Any]:
-    """Force-release a stuck audio lock.
+    """Release a stuck audio lock.
 
-    Checks if the holding process is still alive before removing.
-    If the holder is alive, returns a warning instead of force-removing
+    Removes it when it is stale, judged as ``is_audio_locked`` judges it: its holder process
+    is dead, or the file is empty or unparsable (a job that died mid-write) and no player is
+    running. A live holder, or an unreadable lock while a player runs, gets a warning instead,
     to avoid corrupting an in-progress audio playback.
     """
-    import errno
-
     release_audio_lock()  # Release if this process holds it
-
-    # Check if another process holds the lock
-    locked, info = is_audio_locked()
+    locked, info = is_audio_locked()  # removes a stale lock
     if not locked:
         return {"status": "released"}
-
-    # Lock exists — check if holder is alive
-    holder_pid = info.get("pid") if info else None
-    if holder_pid:
-        try:
-            os.kill(holder_pid, 0)
-            # Process is alive — warn instead of force-removing
-            return {
-                "status": "warning",
-                "message": f"Lock held by live process PID {holder_pid}",
-                "holder": info,
-            }
-        except OSError as e:
-            if e.errno != errno.ESRCH:
-                # EPERM = process exists but owned by another user
-                return {
-                    "status": "warning",
-                    "message": f"Lock held by PID {holder_pid} (permission denied)",
-                    "holder": info,
-                }
-
-    # Stale lock (dead process or no PID) — safe to remove
-    with contextlib.suppress(OSError):
-        os.unlink(LOCK_PATH)
-    return {"status": "released", "was_stale": True}
+    if info and "unreadable" in info:
+        message = f"Lock file unreadable ({info['unreadable']}) and a player is running"
+    else:
+        message = f"Lock held by live process PID {info.get('pid') if info else '?'}"
+    return {"status": "warning", "message": message, "holder": info}

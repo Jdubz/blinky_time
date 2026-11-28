@@ -813,6 +813,34 @@ def find_port_by_id_path(serial_number):
     return None
 
 
+def touch_target(port, serial_number, board=None):
+    """The path to send the 1200-baud touch to, or None: refuse to touch.
+
+    A 1200-baud open with a DTR toggle resets whatever is on the port. With two chips on USB
+    (the test box's nRF52840 and ESP32-S3) ttyACM numbers swap or re-enumerate, so a bare
+    /dev/ttyACMn can name the other chip by the time the touch runs. The touch goes only to
+    a port that is this board's app mode (USB VID:PID) with the device's USB serial, opened
+    by its /dev/serial/by-id/ path when it has one (it follows the device, never another).
+    """
+    profile = board or _active_board
+    if not serial_number:
+        print(f"  REFUSED 1200 baud touch on {port}: no USB serial to verify it by")
+        return None
+    real_port = str(Path(port).resolve())
+    for p in serial.tools.list_ports.comports():
+        if p.device not in (port, real_port):
+            continue
+        if (p.vid == profile["normal_vid"] and p.pid in profile["normal_pids"]
+                and p.serial_number == serial_number):
+            return _resolve_by_id_path(p.device)
+        vid_pid = f"{p.vid:#06x}:{p.pid:#06x}" if p.vid is not None else "None:None"
+        print(f"  REFUSED 1200 baud touch on {port}: it is {vid_pid} serial "
+              f"{p.serial_number}, not {profile['name']} {serial_number}")
+        return None
+    print(f"  REFUSED 1200 baud touch on {port}: the port is gone")
+    return None
+
+
 MAX_BOOTLOADER_RETRIES = 15
 
 
@@ -1204,12 +1232,13 @@ def trigger_bootloader(port, verbose=False):
         # only triggers a soft reboot and the device re-enumerates to the same
         # port. If the serial command also fails, the caller should re-discover
         # ports rather than blindly retrying on a potentially stale path.
-        if attempt == 1:
+        touch_port = touch_target(current_port, device_serial) if attempt == 1 else None
+        if touch_port:
             pre_existing_blocks = _get_usb_block_devices()
-            print(f"  Trying 1200 baud touch on {current_port}...")
+            print(f"  Trying 1200 baud touch on {touch_port}...")
             ser = None
             try:
-                ser = _serial_open_with_timeout(current_port, 1200, timeout=1)
+                ser = _serial_open_with_timeout(touch_port, 1200, timeout=1)
                 ser.dtr = True
                 time.sleep(0.1)
                 try:
@@ -2461,12 +2490,14 @@ def upload_parallel(ports, uf2_path, verbose=False):
                         continue
 
                     # 1200-baud touch first-attempt only (see single-device path comment)
-                    if attempt == 1:
+                    touch_port = (touch_target(current_port, mount_map[port]["serial"])
+                                  if attempt == 1 else None)
+                    if touch_port:
                         pre_blocks = _get_usb_block_devices()
                         print(f"    Trying 1200 baud touch...")
                         try:
                             ser = serial.Serial()
-                            ser.port = current_port
+                            ser.port = touch_port
                             ser.baudrate = 1200
                             ser.dtr = True
                             ser.open()

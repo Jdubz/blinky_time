@@ -108,7 +108,9 @@ class Board:
     regions: str | None
     # The chip's `ble` report must show each of these (empty: no BLE stack check). Per
     # platform, from blinky-firmware's SerialConsole::handleBleCommand: the nRF52840 prints
-    # its NUS advertising and its fleet scanner, the ESP32-S3 its fleet advertiser.
+    # its NUS advertising and its fleet scanner; the ESP32-S3 prints only its NUS state
+    # (Esp32BleNus::printDiagnostics, "[BLE] NUS connected=..."; "[BLE] NUS not initialized"
+    # without it). It has no fleet advertiser since blinky-firmware#110.
     ble_report: tuple[tuple[str, str], ...] = ()
 
     @property
@@ -133,7 +135,7 @@ BOARDS: dict[str, Board] = {
         platform="esp32s3",
         leds=64,
         regions=None,
-        ble_report=(("advertiser", r"role=advertiser state=ready"),),
+        ble_report=(("nus", r"\[BLE\] NUS connected=(?:yes|no) "),),
     ),
 }
 
