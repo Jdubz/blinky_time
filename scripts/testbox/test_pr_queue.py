@@ -48,6 +48,11 @@ class GitHub:
         self.comments: dict[str, list[dict[str, Any]]] = {}
         self.next_comment = 100
         self.fail_list = False
+        # Statuses others post, by commit (newest first): the firmware repo's image check on PR
+        # heads, the staging runner's on staging commits. Master's merge parents.
+        self.posted: dict[str, list[dict[str, Any]]] = {}
+        self.master_parents = ["p" * 40, "t" * 40]
+        self.fail_statuses = False
 
     def __call__(self, *args: str, stdin: str | None = None) -> str:
         a = " ".join(args)
@@ -65,6 +70,15 @@ class GitHub:
                     "files": [{"filename": f} for f in self.changed],
                 }
             )
+        if "/statuses?per_page=" in a:
+            if self.fail_statuses:
+                raise RuntimeError("gh api -> 1: HTTP 502")
+            ref = a.split("/commits/", 1)[1].split("/", 1)[0]
+            return json.dumps(
+                [s for sha, ss in self.posted.items() if sha.startswith(ref) for s in ss]
+            )
+        if a.endswith(f"repos/{REPO}/commits/master"):
+            return json.dumps({"parents": [{"sha": p} for p in self.master_parents]})
         if f"repos/{REPO}/statuses/" in a:
             st = dict(x.split("=", 1) for x in args if "=" in x and not x.startswith("repos"))
             sha = a.split("/statuses/", 1)[1].split()[0]
@@ -718,3 +732,121 @@ def test_a_status_that_fails_after_the_submit_keeps_the_running_job() -> None:
     run(g, srv, b)
     assert len(srv.submitted) == 1
     assert g.on(A1)[-1][0] == "success"
+
+
+# -- the same nRF52840 image as an already-passed merge base -----------------------------------
+
+BASE = "e" * 40  # the PR's merge base with staging
+
+
+def image(verdict: str, state: str = "success") -> dict[str, Any]:
+    """blinky-firmware's nrf-identical.yml status on a PR head."""
+    desc = {
+        "IDENTICAL": f"IDENTICAL: same as merge base {BASE[:12]} (sha256:ec3118a28f375648)",
+        "NO_PATHS": f"IDENTICAL: no firmware path changed since merge base {BASE[:12]}",
+        "CHANGED": f"CHANGED: differs from merge base {BASE[:12]} (sha256:aaaa -> bbbb)",
+    }[verdict]
+    return {"context": prq.IMAGE_CONTEXT, "state": state, "description": desc}
+
+
+def staging_hw(state: str, desc: str = "hardware checks passed: upload") -> dict[str, Any]:
+    return {"context": "Hardware test (staging)", "state": state, "description": desc}
+
+
+SKIPPED = f"nRF52840 image identical to merge base {BASE[:12]}, "
+
+
+@pytest.mark.parametrize("verdict", ["IDENTICAL", "NO_PATHS"])
+def test_an_identical_image_on_a_passed_base_skips_the_hardware_test(verdict: str) -> None:
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    g.posted = {A1: [image(verdict)], BASE: [staging_hw("success")]}
+    run(g, srv, b)
+    run(g, srv, b)
+    assert g.on(A1) == [
+        ("success", SKIPPED + "whose staging hardware test passed: hardware test skipped")
+    ]
+    assert b.submitted == [] and srv.submitted == []
+
+
+def test_a_base_master_was_merged_from_counts_as_passed() -> None:
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    g.posted = {A1: [image("IDENTICAL")]}  # no staging status on the base
+    g.master_parents = ["p" * 40, BASE]
+    run(g, srv, b)
+    assert g.on(A1) == [
+        ("success", SKIPPED + "which master was merged from: hardware test skipped")
+    ]
+
+
+@pytest.mark.parametrize(
+    "posted",
+    [
+        {A1: [image("CHANGED")], BASE: [staging_hw("success")]},
+        {A1: [image("IDENTICAL", "failure")], BASE: [staging_hw("success")]},  # labelled, failed
+        {A1: [image("CHANGED"), image("IDENTICAL")], BASE: [staging_hw("success")]},  # newest
+        {A1: [image("IDENTICAL")], BASE: [staging_hw("failure", "hardware checks FAILED")]},
+        {A1: [image("IDENTICAL")], BASE: [staging_hw("pending", "waiting for the staging build")]},
+        {A1: [image("IDENTICAL")]},  # the base never passed, and master wasn't merged from it
+        {},  # no image status (yet)
+    ],
+)
+def test_anything_short_of_an_identical_image_on_a_passed_base_is_tested(
+    posted: dict[str, list[dict[str, Any]]],
+) -> None:
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    g.posted = posted
+    run(g, srv, b)
+    assert len(srv.submitted) == 1
+
+
+def test_unreadable_statuses_are_no_skip() -> None:
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    g.posted = {A1: [image("IDENTICAL")], BASE: [staging_hw("success")]}
+    g.fail_statuses = True
+    run(g, srv, b)
+    assert len(srv.submitted) == 1
+
+
+def test_a_bootloader_change_is_tested_whatever_the_image() -> None:
+    g, srv, b = GitHub([pr(5, A1)], changed=["bootloader/x.c"]), Server(), Builds()
+    g.posted = {A1: [image("IDENTICAL")], BASE: [staging_hw("success")]}
+    orig = g.__call__
+
+    def call(*args: str, stdin: str | None = None) -> str:
+        if "contents/tools/firmware_paths.json" in " ".join(args):
+            spec = {"paths": ["blinky-things/", "bootloader/"], "unfingerprinted": ["bootloader/"]}
+            return json.dumps({"content": base64.b64encode(json.dumps(spec).encode()).decode()})
+        return orig(*args, stdin=stdin)
+
+    prq.run_once(call, srv, lambda: b)
+    assert len(srv.submitted) == 1
+
+
+def test_a_queued_head_whose_status_comes_later_is_skipped_then() -> None:
+    g, srv, b = GitHub([pr(5, A1), pr(6, B1)]), Server(), Builds()
+    srv.mode["waiting"] = [{"runner": "staging", "sha": "s" * 40, "since": 0.0, "ready": True,
+                            "reported_at": time.time()}]  # fmt: skip
+    state = run(g, srv, b)  # both queued behind the staging runner's older head
+    assert set(state["queue"]) == {"5", "6"} and srv.submitted == []
+    g.posted = {A1: [image("IDENTICAL")], BASE: [staging_hw("success")]}
+    state = run(g, srv, b)
+    assert set(state["queue"]) == {"6"} and state["reported"]["5"] == A1
+    assert g.on(A1)[-1][1].startswith(SKIPPED)
+
+
+def test_a_running_head_whose_status_comes_later_is_cancelled_and_skipped() -> None:
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    assert run(g, srv, b)["running"]["sha"] == A1
+    g.posted = {A1: [image("IDENTICAL")], BASE: [staging_hw("success")]}
+    state = run(g, srv, b)
+    assert srv.cancelled == ["job-1"] and "running" not in state
+    assert state["reported"]["5"] == A1 and g.on(A1)[-1][1].startswith(SKIPPED)
+
+
+def test_a_seen_changed_image_is_not_asked_again() -> None:
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    g.posted = {A1: [image("CHANGED")]}
+    run(g, srv, b)
+    g.posted = {A1: [image("IDENTICAL")], BASE: [staging_hw("success")]}  # can't happen; ignored
+    run(g, srv, b)
+    assert srv.cancelled == [] and len(srv.submitted) == 1

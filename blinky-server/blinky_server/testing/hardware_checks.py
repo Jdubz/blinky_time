@@ -21,6 +21,12 @@ depends on the earlier ones (no lights, and the camera can't judge anything late
 
 Which checks a chip gets is its board's list (BOARDS, by device type).
 
+**Every chip of a run at once** (owner, 2026-11-28): one set of speakers, so each stimulus plays
+once while every chip's stream is captured; the per-chip work (clock syncs, stream starts, the
+stability wait, the interface checks but the host BLE scan) runs concurrently, each chip within
+its own timeouts. Flashing stays one chip at a time. Some chips can be **informational** (the
+box's ESP32-S3): checked in the same phases, never part of the verdict (hardware_checks below).
+
 **The strict rules** (testing/strict_rules.py): every ``json info`` read the phases make is kept
 as a loop window (upload's stability wait, audio's before and after the noise, interfaces' first
 read after the response stream and its last), and the rules are judged over them at the end:
@@ -54,10 +60,10 @@ import re
 import shutil
 import statistics
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ..device.device import alerts_since
 from ..firmware import deploy_pipeline
@@ -69,6 +75,7 @@ from .test_runner import _configure_device, _start_streaming, _stop_streaming, _
 from .workflows import _connected, _fleet, lit, reserve
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 YES, NO, NA = "yes", "no", "not applicable"
 PHASES = ("upload", "lights", "audio", "response", "interfaces")
@@ -247,6 +254,17 @@ async def _reply(device: Any, command: str) -> str:
 # -- preflight ---------------------------------------------------------------------------------
 
 
+async def _each(devices: list[Any], fn: Callable[[Any], Awaitable[T]]) -> list[T]:
+    """``fn`` on every chip at once (each on its own USB port), results in the chips' order.
+    All of them finish (each within its own timeouts) before the first exception, if any, is
+    raised: no chip's work is left running behind the phase."""
+    got = await asyncio.gather(*(fn(d) for d in devices), return_exceptions=True)
+    for g in got:
+        if isinstance(g, BaseException):
+            raise g
+    return [g for g in got if not isinstance(g, BaseException)]
+
+
 def ffplay() -> str | None:
     return shutil.which("ffplay")
 
@@ -322,98 +340,107 @@ async def _upload_checks(
 ) -> dict[str, Any]:
     """Version, configured, stable past the window, json info sane. Waits until every chip has
     run STABLE_UPTIME_S, polling for a reboot meanwhile (a crash loop after the flash shows as
-    an uptime that falls back)."""
+    an uptime that falls back). Every chip at once: each waits out its own window."""
     t0 = time.monotonic()
-    out: list[dict[str, Any]] = []
-    loop: dict[str, list[dict[str, Any]]] = {}
-    for d in await _chips(device_ids):
-        board = BOARDS.get(board_of.get(d.id) or "")
-        ws = loop.setdefault(d.id, [])
-        try:
-            info = await _info(d)
-        except Exception as e:
-            for name in ("version", "configured", "stable", "info"):
-                out.append(check("upload", name, d.id, NO, "json info answers", f"no reply: {e}"))
-            continue
-        ws.append(strict_rules.window(info, time.time(), "upload"))
-        version = info.get("version")
-        if expected:
-            out.append(
-                check(
-                    "upload",
-                    "version",
-                    d.id,
-                    YES if version == expected else NO,
-                    "json info version is the build's",
-                    f"{version}" + ("" if version == expected else f", expected {expected}"),
-                )
-            )
-        else:
-            out.append(
-                check("upload", "version", d.id, YES, "json info reports a version", f"{version}")
-            )
-        dev = info.get("device") or {}
-        configured = bool(dev.get("configured")) and not dev.get("safeMode")
-        want_type = board_of.get(d.id)
-        out.append(
-            check(
-                "upload",
-                "configured",
-                d.id,
-                YES if configured and (not want_type or dev.get("id") == want_type) else NO,
-                "configured as its board, not safe mode",
-                f"device {dev.get('id')!r}" if configured else f"unconfigured: {dev}",
-            )
-        )
-        # Up past the stability window, no reboot meanwhile.
-        rebooted, last = False, int(info.get("millis", 0))
-        start_ms, start_t = last, time.time()
-        while last < STABLE_UPTIME_S * 1000:
-            await asyncio.sleep(min(5.0, max(0.5, STABLE_UPTIME_S - last / 1000)))
-            try:
-                got = await _info(d)
-            except Exception as e:
-                rebooted, last = True, 0
-                log.warning("hardware checks: %s stopped answering while stabilising: %s", d.id, e)
-                break
-            ws.append(strict_rules.window(got, time.time(), "upload"))
-            ms = int(got.get("millis", 0))
-            if ms < last:
-                rebooted = True
-            last = ms
-        info2 = await _info(d) if not rebooted else info
-        if not rebooted:
-            ws.append(strict_rules.window(info2, time.time(), "upload"))
-        reason = info2.get("resetReason")
-        out.append(
-            check(
-                "upload",
-                "stable",
-                d.id,
-                NO if rebooted else YES,
-                f"up {STABLE_UPTIME_S:.0f} s (past markStable) with no reboot",
-                f"rebooted (uptime {last // 1000} s)"
-                if rebooted
-                else f"uptime {int(info2.get('millis', 0)) // 1000} s, no reboot "
-                f"(watched from {start_ms // 1000} s for {time.time() - start_t:.0f} s)"
-                + (f", resetReason {reason}" if reason is not None else ""),
-            )
-        )
-        problems = sane(info2, d.id, board)
-        out.append(
-            check(
-                "upload",
-                "info",
-                d.id,
-                NO if problems else YES,
-                f"json info complete, fps >= {MIN_FPS:.0f}, no ISR allocations",
-                "; ".join(problems)
-                if problems
-                else f"fps {info2.get('fps')}, maxFrameMs {info2.get('maxFrameMs')}, "
-                f"heap {info2.get('heapUsed')}/{info2.get('heapTotal')}",
-            )
-        )
+    devices = await _chips(device_ids)
+    got = await _each(devices, lambda d: _upload_one(d, expected, board_of))
+    out = [c for checks, _ in got for c in checks]
+    loop = {d.id: ws for d, (_, ws) in zip(devices, got, strict=True)}
     return {"checks": out, "seconds": round(time.monotonic() - t0, 1), "loop": loop}
+
+
+async def _upload_one(
+    d: Any, expected: str | None, board_of: dict[str, str | None]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """One chip's upload checks and its loop windows."""
+    out: list[dict[str, Any]] = []
+    ws: list[dict[str, Any]] = []
+    board = BOARDS.get(board_of.get(d.id) or "")
+    try:
+        info = await _info(d)
+    except Exception as e:
+        for name in ("version", "configured", "stable", "info"):
+            out.append(check("upload", name, d.id, NO, "json info answers", f"no reply: {e}"))
+        return out, ws
+    ws.append(strict_rules.window(info, time.time(), "upload"))
+    version = info.get("version")
+    if expected:
+        out.append(
+            check(
+                "upload",
+                "version",
+                d.id,
+                YES if version == expected else NO,
+                "json info version is the build's",
+                f"{version}" + ("" if version == expected else f", expected {expected}"),
+            )
+        )
+    else:
+        out.append(
+            check("upload", "version", d.id, YES, "json info reports a version", f"{version}")
+        )
+    dev = info.get("device") or {}
+    configured = bool(dev.get("configured")) and not dev.get("safeMode")
+    want_type = board_of.get(d.id)
+    out.append(
+        check(
+            "upload",
+            "configured",
+            d.id,
+            YES if configured and (not want_type or dev.get("id") == want_type) else NO,
+            "configured as its board, not safe mode",
+            f"device {dev.get('id')!r}" if configured else f"unconfigured: {dev}",
+        )
+    )
+    # Up past the stability window, no reboot meanwhile.
+    rebooted, last = False, int(info.get("millis", 0))
+    start_ms, start_t = last, time.time()
+    while last < STABLE_UPTIME_S * 1000:
+        await asyncio.sleep(min(5.0, max(0.5, STABLE_UPTIME_S - last / 1000)))
+        try:
+            got = await _info(d)
+        except Exception as e:
+            rebooted, last = True, 0
+            log.warning("hardware checks: %s stopped answering while stabilising: %s", d.id, e)
+            break
+        ws.append(strict_rules.window(got, time.time(), "upload"))
+        ms = int(got.get("millis", 0))
+        if ms < last:
+            rebooted = True
+        last = ms
+    info2 = await _info(d) if not rebooted else info
+    if not rebooted:
+        ws.append(strict_rules.window(info2, time.time(), "upload"))
+    reason = info2.get("resetReason")
+    out.append(
+        check(
+            "upload",
+            "stable",
+            d.id,
+            NO if rebooted else YES,
+            f"up {STABLE_UPTIME_S:.0f} s (past markStable) with no reboot",
+            f"rebooted (uptime {last // 1000} s)"
+            if rebooted
+            else f"uptime {int(info2.get('millis', 0)) // 1000} s, no reboot "
+            f"(watched from {start_ms // 1000} s for {time.time() - start_t:.0f} s)"
+            + (f", resetReason {reason}" if reason is not None else ""),
+        )
+    )
+    problems = sane(info2, d.id, board)
+    out.append(
+        check(
+            "upload",
+            "info",
+            d.id,
+            NO if problems else YES,
+            f"json info complete, fps >= {MIN_FPS:.0f}, no ISR allocations",
+            "; ".join(problems)
+            if problems
+            else f"fps {info2.get('fps')}, maxFrameMs {info2.get('maxFrameMs')}, "
+            f"heap {info2.get('heapUsed')}/{info2.get('heapTotal')}",
+        )
+    )
+    return out, ws
 
 
 INFO_KEYS = ("version", "millis", "audioOverruns", "audioSamplesLost", "fps", "maxFrameMs")
@@ -612,10 +639,11 @@ async def capture(devices: list[Any], wav: str | None, seconds: float) -> dict[s
     """Each chip's stream while ``wav`` plays (or ``seconds`` of silence with None): rows on the
     host clock (epoch ms, through the firmware clock: _sync_clock), detections likewise, and
     when the playback started. Streaming (debug, fast, detections) only for the capture."""
-    offsets: dict[str, float] = {}
-    for d in devices:
-        sync = await _sync_clock(d)
-        offsets[d.id] = float(sync["offset_ms"]) if sync else math.nan
+    syncs = await _each(devices, _sync_clock)
+    offsets = {
+        d.id: float(sync["offset_ms"]) if sync else math.nan
+        for d, sync in zip(devices, syncs, strict=True)
+    }
     queues = {d.id: d.subscribe_stream() for d in devices}
     got: dict[str, dict[str, list[Any]]] = {d.id: {"rows": [], "onsets": []} for d in devices}
 
@@ -641,7 +669,7 @@ async def capture(devices: list[Any], wav: str | None, seconds: float) -> dict[s
     result: dict[str, Any] = {"offsets": offsets}
     try:
         await kill_orphan_audio()
-        await _start_streaming(devices)
+        await _each(devices, lambda d: _start_streaming([d]))
         await asyncio.sleep(1.0)
         if wav is None:
             result["start_ms"] = time.time() * 1000
@@ -746,9 +774,9 @@ def judge_audio(
 async def _audio(device_ids: list[str]) -> dict[str, Any]:
     t0 = time.monotonic()
     devices = await _chips(device_ids)
-    for d in devices:
-        await _configure_device(d, None)  # runtime defaults, as a test session (never saved)
-    before = {d.id: await _info(d) for d in devices}
+    # Runtime defaults, as a test session (never saved).
+    await _each(devices, lambda d: _configure_device(d, None))
+    before = dict(zip([d.id for d in devices], await _each(devices, _info), strict=True))
     loop = {i: [strict_rules.window(v, time.time(), "audio")] for i, v in before.items()}
     silence = await capture(devices, None, SILENCE_S)
     wav = await asyncio.to_thread(stimulus.ensure, "noise", data_dir() / "stimuli")
@@ -759,7 +787,7 @@ async def _audio(device_ids: list[str]) -> dict[str, Any]:
             "rig_error": f"speaker: {noise.get('play_error') or 'playback failed'}",
             "seconds": round(time.monotonic() - t0, 1),
         }
-    after = {d.id: await _info(d) for d in devices}
+    after = dict(zip([d.id for d in devices], await _each(devices, _info), strict=True))
     for i, v in after.items():
         loop[i].append(strict_rules.window(v, time.time(), "audio, streaming"))
     out: list[dict[str, Any]] = []
@@ -1235,28 +1263,34 @@ def _settings_value(reply: str, name: str) -> float | None:
 async def _interfaces(
     device_ids: list[str], board_of: dict[str, str | None], start: dict[str, Any]
 ) -> dict[str, Any]:
+    """Every chip's serial, stream, settings and BLE stack at once; the host BLE scans one at a
+    time (one adapter); then each chip's no-reboot and alerts."""
     t0 = time.monotonic()
-    out: list[dict[str, Any]] = []
-    loop: dict[str, list[dict[str, Any]]] = {}
     adapter = host_bluetooth()
-    alerts = alerts_since(device_ids, float(start["alert_t"]))
-    for d in await _chips(device_ids):
+    devices = await _chips(device_ids)
+    # Each chip's alerts since its own flash (start["alert_ts"]; the run's flash otherwise).
+    alert_ts = start.get("alert_ts") or {}
+    alerts = {
+        d.id: alerts_since([d.id], float(alert_ts.get(d.id, start["alert_t"]))).get(d.id, [])
+        for d in devices
+    }
+
+    async def first(d: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         board = BOARDS.get(board_of.get(d.id) or "")
         # The window the response phase's stream just loaded (blinky-firmware#23).
-        first = await _info(d)
-        loop[d.id] = [strict_rules.window(first, time.time(), "after the response stream")]
-        out.append(await _serial(d))
-        out.append(await _stream(d))
-        out.append(await _settings(d))
+        info = await _info(d)
+        ws = [strict_rules.window(info, time.time(), "after the response stream")]
+        out = [await _serial(d), await _stream(d), await _settings(d)]
         if board is not None and board.ble_stack:
             out.append(await _ble_stack(d, board))
-        out.append(await _ble_scan(d, adapter))
+        return out, ws
+
+    async def last(d: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         info = await _info(d)
-        loop[d.id].append(strict_rules.window(info, time.time(), "interfaces"))
         ms = int(info.get("millis", 0))
         want = start["ms"].get(d.id, 0) + (time.time() - start["t"]) * 1000 - REBOOT_SLACK_MS
-        lines = alerts.get(d.id, [])
-        out.append(
+        lines = alerts[d.id]
+        out = [
             check(
                 "interfaces",
                 "no reboot",
@@ -1264,9 +1298,7 @@ async def _interfaces(
                 YES if ms >= want else NO,
                 "no reset across the checks",
                 f"uptime {ms // 1000} s",
-            )
-        )
-        out.append(
+            ),
             check(
                 "interfaces",
                 "alerts",
@@ -1275,8 +1307,18 @@ async def _interfaces(
                 "no firmware [ASSERT]/[FALLBACK] line since the flash",
                 f"{len(lines)}: {lines[0][:100]}" if lines else "none",
                 lines=lines[:20],
-            )
-        )
+            ),
+        ]
+        return out, strict_rules.window(info, time.time(), "interfaces")
+
+    firsts = await _each(devices, first)
+    scans = [await _ble_scan(d, adapter) for d in devices]
+    lasts = await _each(devices, last)
+    out: list[dict[str, Any]] = []
+    loop: dict[str, list[dict[str, Any]]] = {}
+    for d, (a, ws), scan, (b, w) in zip(devices, firsts, scans, lasts, strict=True):
+        out += [*a, scan, *b]
+        loop[d.id] = [*ws, w]
     return {"checks": out, "seconds": round(time.monotonic() - t0, 1), "loop": loop}
 
 
@@ -1482,6 +1524,7 @@ async def _guard(phase: str, device_ids: list[str], body: Any) -> dict[str, Any]
         return {
             "checks": [check(phase, "chip answers", i, NO, rule, ev) for i in device_ids],
             "rig_error": None,
+            "chip_error": ev,  # which chip can't be told: the run may try again without some
             "seconds": round(time.monotonic() - t0, 1),
         }
     res["seconds"] = round(time.monotonic() - t0, 1)
@@ -1529,12 +1572,15 @@ async def run_start() -> float:
 
 
 @durable.step
-async def baseline(device_ids: list[str], alert_t: float) -> dict[str, Any]:
-    """Each chip's uptime now (the run's no-reboot baseline) and when alerts start counting."""
+async def baseline(
+    device_ids: list[str], alert_t: float, alert_ts: dict[str, float] | None = None
+) -> dict[str, Any]:
+    """Each chip's uptime now (the run's no-reboot baseline) and when alerts start counting:
+    ``alert_t``, or the chip's own time in ``alert_ts`` (a chip flashed by a deploy of its own)."""
     ms = {}
     for d in await _connected(device_ids):
         ms[d.id] = int((await _info(d)).get("millis", 0))
-    return {"t": time.time(), "ms": ms, "alert_t": alert_t}
+    return {"t": time.time(), "ms": ms, "alert_t": alert_t, "alert_ts": dict(alert_ts or {})}
 
 
 @durable.step
@@ -1629,8 +1675,21 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
     "sha"} | {"kind": "none"}: the chip as it is, dev mode), optional sha, pr, expected_version
     (kind none), phases (a prefix-ordered subset of PHASES; default all), regions (a region map
     path for every chip, overriding its board's), lights_brightness (default the test
-    brightness; 0 proves the lights check fails)."""
+    brightness; 0 proves the lights check fails), informational (some of device_ids: checked
+    in the same run, at the same time as the others, but never part of the verdict).
+
+    An informational chip (the box's ESP32-S3) is flashed by a deploy of its own after the
+    others' (a failed one fails only it), then takes every phase with them: one stimulus, every
+    chip's stream captured at once. It drops out of the run at its first failing phase, and a
+    phase where a chip stopped answering (which one can't be told) runs again without the
+    informational chips, so none of them can fail the verdict. Their checks are in
+    ``report["informational"]``; ``checks``, ``phases``, the strict rules and ``passed`` are the
+    other chips' only. With no other chip, they are judged as usual."""
     device_ids = list(req["device_ids"])
+    informational = [i for i in req.get("informational") or [] if i in device_ids]
+    judged = [i for i in device_ids if i not in informational]
+    if not judged:  # nothing else to judge: a run of their own, judged as usual
+        judged, informational = device_ids, []
     source = dict(req.get("source") or {"kind": "none"})
     plan = [p for p in PHASES if p in (req.get("phases") or PHASES)]
     brightness = int(req.get("lights_brightness", leds.TEST_BRIGHTNESS))
@@ -1639,13 +1698,18 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
         "sha": req.get("sha") or source.get("sha"),
         "pr": req.get("pr"),
         "source": source,
-        "devices": device_ids,
+        "devices": judged,
         "plan": plan,
         "phases": [],
         "checks": [],
         "rig_error": None,
         "runner": req.get("runner"),
     }
+    info: dict[str, Any] = {"devices": informational, "checks": [], "dropped": {}}
+    if informational:
+        report["informational"] = info
+    dropped: dict[str, str] = info["dropped"]  # chip -> the phase it dropped out at
+    flash_rule = "flashed and verified through the deploy pipeline"
     loops: dict[str, list[dict[str, Any]]] = {}
     async with reserve(device_ids):
         t_start = await run_start()
@@ -1670,12 +1734,13 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
             return await _done(report)
         expected = req.get("expected_version")
         flash_t: float | None = None
+        alert_ts: dict[str, float] = {}
         deployed = source["kind"] in ("dev_build", "staging")
         if deployed:
             jobs.report(2, "upload: deploying")
-            before = await versions_before(device_ids)
+            before = await versions_before(judged)
             t_dep = await run_start()
-            dep = await _deploy(source, device_ids)
+            dep = await _deploy(source, judged)
             report["deploy_s"] = round(await run_start() - t_dep, 1)
             result, ev = judge_deploy(dep, before)
             report["deploy"] = {
@@ -1687,17 +1752,8 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
                     {"name": "upload", "result": "rig error", "seconds": report["deploy_s"]}
                 )
                 return await _done(report)
-            for i in device_ids:
-                report["checks"].append(
-                    check(
-                        "upload",
-                        "flash",
-                        i,
-                        result,
-                        "flashed and verified through the deploy pipeline",
-                        ev,
-                    )
-                )
+            for i in judged:
+                report["checks"].append(check("upload", "flash", i, result, flash_rule, ev))
             if result == NO:
                 report["phases"].append(
                     {"name": "upload", "result": NO, "seconds": report["deploy_s"]}
@@ -1705,42 +1761,98 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
                 return await _done(report)
             expected = dep["version"]
             flash_t = float(dep["steps"]["store"]["flash_t"])
+            if informational:
+                jobs.report(3, "upload: deploying (informational chips)")
+                before_i = await versions_before(informational)
+                t_dep = await run_start()
+                dep_i = await _deploy(source, informational)
+                info["deploy_s"] = round(await run_start() - t_dep, 1)
+                result_i, ev_i = judge_deploy(dep_i, before_i)
+                ok = result_i == YES
+                for i in informational:
+                    info["checks"].append(
+                        check("upload", "flash", i, YES if ok else NO, flash_rule, ev_i)
+                    )
+                    if ok:
+                        alert_ts[i] = float(dep_i["steps"]["store"]["flash_t"])
+                    else:
+                        dropped[i] = "upload"
         else:
             for i in device_ids:
-                report["checks"].append(
+                (report["checks"] if i in judged else info["checks"]).append(
                     check(
                         "upload",
                         "flash",
                         i,
                         NA,
-                        "flashed and verified through the deploy pipeline",
+                        flash_rule,
                         "dev run: the chip as flashed (dev.py flash)",
                     )
                 )
         report["version"] = expected
-        start = await baseline(device_ids, flash_t if flash_t is not None else t_start)
+        active = [i for i in device_ids if i not in dropped]
+        start = await baseline(active, flash_t if flash_t is not None else t_start, alert_ts)
+
+        async def phase(name: str, ids: list[str]) -> dict[str, Any]:
+            if name == "upload":
+                res = await upload_checks(ids, expected, board_of)
+                # The phase's time includes the flash (every deploy of the run).
+                deploy_s = report.get("deploy_s", 0.0) + info.get("deploy_s", 0.0)
+                res["seconds"] = round(res["seconds"] + deploy_s, 1)
+                return res
+            if name == "lights":
+                return await lights(ids, board_of, req.get("regions"), brightness)
+            if name == "audio":
+                return await audio(ids)
+            if name == "response":
+                return await response(ids)
+            return await interfaces(ids, board_of, start)
+
         async with lit(device_ids, needs_light=False, purpose="the hardware checks"):
             for n, name in enumerate(plan):
                 jobs.report(5 + 90 * n // len(plan), f"{name}")
-                if name == "upload":
-                    res = await upload_checks(device_ids, expected, board_of)
-                    # The phase's time includes the flash.
-                    res["seconds"] = round(res["seconds"] + report.get("deploy_s", 0.0), 1)
-                elif name == "lights":
-                    res = await lights(device_ids, board_of, req.get("regions"), brightness)
-                elif name == "audio":
-                    res = await audio(device_ids)
-                elif name == "response":
-                    res = await response(device_ids)
-                    report["response"] = {"meta": res.get("meta"), "capture": res.get("capture")}
-                else:
-                    res = await interfaces(device_ids, board_of, start)
+                res = await phase(name, active)
+                extra = [i for i in active if i in informational]
+                if res.get("chip_error") and extra:
+                    # A chip stopped answering, and which can't be told: the phase again
+                    # without the informational chips, so none of them fails the verdict.
+                    for i in extra:
+                        info["checks"].append(
+                            check(
+                                name,
+                                "chip answers",
+                                i,
+                                NO,
+                                "every chip answers throughout the phase",
+                                f"{res['chip_error']} (the phase ran again without it)",
+                            )
+                        )
+                        dropped[i] = name
+                    active = list(judged)
+                    res = await phase(name, active)
                 for i, ws in (res.get("loop") or {}).items():
-                    loops.setdefault(i, []).extend(ws)
-                if not _record_phase(report, name, res):
+                    if i in judged:  # the strict rules judge the verdict's chips only
+                        loops.setdefault(i, []).extend(ws)
+                checks = list(res.get("checks") or [])
+                theirs = [c for c in checks if c.get("device") in informational]
+                info["checks"] += theirs
+                for c in theirs:
+                    if c["result"] == NO:
+                        dropped.setdefault(c["device"], name)
+                active = [i for i in active if i not in dropped]
+                mine = {**res, "checks": [c for c in checks if c.get("device") in judged]}
+                if name == "response":
+                    meta = res.get("meta") or {}
+                    report["response"] = {
+                        "meta": {i: m for i, m in meta.items() if i in judged},
+                        "capture": res.get("capture"),
+                    }
+                    if informational:
+                        info["response"] = {i: m for i, m in meta.items() if i in informational}
+                if not _record_phase(report, name, mine):
                     break
         if not report["rig_error"] and loops:
-            report["strict"] = await strict(device_ids, loops)
+            report["strict"] = await strict(judged, loops)
             report["checks"] += strict_checks(report["strict"])
     return await _done(report)
 
