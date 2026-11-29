@@ -11,6 +11,7 @@ import {
 } from './flashFlow';
 import { ACCEPTED_BOOTLOADER_PREFIXES, REQUIRED_BOARD_ID } from './flashLayout';
 import type { VerifiedRelease } from './releases';
+import { matchesFilter, NRF52840_APP } from './usbIds';
 
 /**
  * USB pieces the updater shares: finding the device's serial port again
@@ -26,10 +27,11 @@ import type { VerifiedRelease } from './releases';
  * be pinned to the chip before writing as deploy_local.py does. Instead the
  * drive's INFO_UF2.TXT must be the fleet bootloader on a XIAO nRF52840 Sense,
  * and the device that comes back must run the release.
+ *
+ * An ESP32-S3 has no drive: the recovery prompt also offers its USB port,
+ * and the caller recovers it over its ROM bootloader (esp32Usb.ts).
  */
 
-const VID = 0x2886;
-const APP_PID = 0x8045;
 const UF2_NAME = 'blinky-things.uf2';
 /** deploy_local.py WRITE_TIMEOUT_S + REENUM_TIMEOUT_S */
 const RETURN_TIMEOUT_MS = 135_000;
@@ -145,9 +147,23 @@ function downloadUf2(release: VerifiedRelease): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** Exported for tests. */
-export async function deliverUf2(release: VerifiedRelease, ui: FlashUi): Promise<void> {
-  type Choice = 'written' | 'manual';
+/** A further recovery route offered beside the drive: a device that shows no drive. */
+export interface PortRoute {
+  label: string;
+  /** Runs inside the click (it opens the port picker). */
+  pick: () => Promise<SerialPort>;
+}
+
+/**
+ * Exported for tests. Resolves once the UF2 is on its way, or with the port
+ * the operator chose through `portRoute` (nothing was written then).
+ */
+export async function deliverUf2(
+  release: VerifiedRelease,
+  ui: FlashUi,
+  portRoute?: PortRoute
+): Promise<SerialPort | void> {
+  type Choice = 'written' | 'manual' | { port: SerialPort };
   for (;;) {
     const options: { label: string; action: () => Promise<Choice> }[] = [];
     if (drivePickerSupported()) {
@@ -174,12 +190,21 @@ export async function deliverUf2(release: VerifiedRelease, ui: FlashUi): Promise
         return 'manual';
       },
     });
+    if (portRoute) {
+      options.push({
+        label: portRoute.label,
+        action: async () => ({ port: await portRoute.pick() }),
+      });
+    }
     let choice: Choice;
     try {
       choice = await ui.ask(
         'A drive named XIAO-SENSE should appear (the device LED pulses). Choose it so the page can ' +
           'write the update — or copy the file yourself (the page first asks for INFO_UF2.TXT from ' +
-          'that drive, to check the bootloader).',
+          'that drive, to check the bootloader).' +
+          (portRoute
+            ? " No drive at all? ESP32-S3 devices never show one: choose the device's USB port instead."
+            : ''),
         options
       );
     } catch (err) {
@@ -188,6 +213,7 @@ export async function deliverUf2(release: VerifiedRelease, ui: FlashUi): Promise
       continue;
     }
     if (choice === 'written') return;
+    if (typeof choice === 'object') return choice.port;
     await ui.ask(
       `Save blinky-things-${release.entry.tag}.uf2, then drag it onto the XIAO-SENSE drive. The drive ` +
         'disappears when the device has taken it.',
@@ -205,13 +231,17 @@ export async function deliverUf2(release: VerifiedRelease, ui: FlashUi): Promise
   }
 }
 
-/** Find the device on USB again after the bootloader hands back to the app. Exported for tests. */
+/**
+ * Find the device on USB again after the bootloader hands back to the app
+ * (`app`: its app-mode USB identity). Exported for tests.
+ */
 export async function reconnectApp(
   expectSn: string | null,
-  ui: FlashUi
+  ui: FlashUi,
+  app: SerialPortFilter = NRF52840_APP
 ): Promise<{ transport: WebSerialTransport; link: DeviceLink }> {
   const tryPort = async (port?: SerialPort) => {
-    const transport = new WebSerialTransport(115200, [{ usbVendorId: VID, usbProductId: APP_PID }]);
+    const transport = new WebSerialTransport(115200, [app]);
     await openUnlessCancelled(
       () => transport.connect(port),
       () => transport.disconnect(),
@@ -241,10 +271,7 @@ export async function reconnectApp(
   const deadline = Date.now() + RETURN_TIMEOUT_MS;
   while (Date.now() < deadline) {
     await sleep(3000);
-    const ports = (await navigator.serial.getPorts()).filter(p => {
-      const i = p.getInfo();
-      return i.usbVendorId === VID && i.usbProductId === APP_PID;
-    });
+    const ports = (await navigator.serial.getPorts()).filter(p => matchesFilter(p.getInfo(), app));
     for (const port of ports) {
       try {
         return await tryPort(port);
@@ -262,9 +289,18 @@ export async function reconnectApp(
   ]);
 }
 
-/** A device already showing its XIAO-SENSE drive (deploy_local.py --already-in-bootloader). */
-export async function recoverOverUsb(release: VerifiedRelease, ui: FlashUi): Promise<FlashInfo> {
-  await deliverUf2(release, ui);
+/**
+ * A device already showing its XIAO-SENSE drive (deploy_local.py
+ * --already-in-bootloader). With `portRoute`, a device that shows no drive
+ * can be chosen by its USB port instead, and `portRoute.recover` recovers it.
+ */
+export async function recoverOverUsb(
+  release: VerifiedRelease,
+  ui: FlashUi,
+  portRoute?: PortRoute & { recover: (port: SerialPort) => Promise<FlashInfo> }
+): Promise<FlashInfo> {
+  const port = await deliverUf2(release, ui, portRoute);
+  if (port) return portRoute!.recover(port);
   const back = await reconnectApp(null, ui);
   return finishAfterFlash(back.link, null, release.entry.version, ui, () =>
     back.transport.disconnect()

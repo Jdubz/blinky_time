@@ -349,6 +349,12 @@ def mirror_entry(tag, manifest, published_at, url):
         if kind in ("bin", "otam") and name not in files:
             continue  # released before signed OTA: not installable from the web updater
         entry["files"][kind] = {"path": f"{tag}/{name}", "sha256": files[name]}
+    # [blinky_time: the ESP32-S3's merged image, when the release has one (download() fetched,
+    # verified and structure-checked it). The web flasher writes it over USB with esptool-js,
+    # as hosttools/esp32_flash.py does; without it the release isn't offered for an ESP32-S3.]
+    s3 = esp32s3_name(n)
+    if s3 in files:
+        entry["files"]["esp32s3"] = {"path": f"{tag}/{s3}", "sha256": files[s3]}
     return entry
 
 
@@ -383,7 +389,7 @@ def mirror(out_dir, keep):
         # (marker deleted, made a pre-release) aborts the mirror instead of being served.]
         if not got["stable"]:
             raise ReleaseError(f"{tag} stopped being stable during the mirror; run it again")
-        # download() leaves only this release's three assets in the directory.
+        # download() leaves only this release's own assets in the directory.
         releases.append(mirror_entry(tag, got["manifest"], r["publishedAt"], release_info(tag)["url"]))
     if latest and latest[0] not in [e["tag"] for e in releases]:
         raise ReleaseError(f"latest stable {latest[0]} is older than the newest {keep} stable "

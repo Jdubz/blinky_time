@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import golden from './__fixtures__/golden.json';
+import esp32 from './__fixtures__/esp32_vectors.json';
 import ota from './__fixtures__/ota_vectors.json';
 import {
   buildOf,
   fetchReleaseIndex,
+  hasEsp32Image,
+  loadEsp32Release,
   loadOtaRelease,
   loadVerifiedRelease,
   sha256Hex,
@@ -195,5 +198,67 @@ describe('loadOtaRelease', () => {
 
   it('refuses a release published before signed updates', async () => {
     await expect(loadOtaRelease(await entry(), BASE)).rejects.toThrow(/before signed updates/);
+  });
+});
+
+describe('the ESP32-S3 image in the index', () => {
+  const s3Image = () => {
+    const img = new Uint8Array(esp32.size).fill(0xff);
+    for (const c of esp32.chunks) {
+      img.set(
+        Uint8Array.from(c.hex.match(/../g)!, h => parseInt(h, 16)),
+        c.offset
+      );
+    }
+    return img;
+  };
+
+  async function s3Entry(img = s3Image()): Promise<ReleaseEntry> {
+    const e = await entry({ tag: 'b241', build: 241 });
+    e.files.esp32s3 = { path: 'b241/blinky-things-b241-esp32s3.bin', sha256: await sha256Hex(img) };
+    return e;
+  }
+
+  it('parses an index whose release carries it, and one whose release does not', async () => {
+    const withS3 = await s3Entry();
+    const without = await entry();
+    serve({
+      [BASE + 'index.json']: {
+        body: JSON.stringify({ schema: 1, latest: 'b241', releases: [withS3, without] }),
+        type: 'application/json',
+      },
+    });
+    const idx = await fetchReleaseIndex(BASE);
+    expect(idx.releases.map(hasEsp32Image)).toEqual([true, false]);
+    expect(idx.releases[0].files.esp32s3?.sha256).toBe(withS3.files.esp32s3!.sha256);
+  });
+
+  it('downloads and checks the merged image', async () => {
+    const e = await s3Entry();
+    serve({ [BASE + e.files.esp32s3!.path]: { body: s3Image() } });
+    const rel = await loadEsp32Release(e, BASE);
+    expect(await sha256Hex(rel.image)).toBe(esp32.sha256);
+  });
+
+  it('refuses an image whose sha256 does not match the index', async () => {
+    const e = await s3Entry();
+    const tampered = s3Image();
+    tampered[0x10010] ^= 1;
+    serve({ [BASE + e.files.esp32s3!.path]: { body: tampered } });
+    await expect(loadEsp32Release(e, BASE)).rejects.toThrow(/integrity check/);
+  });
+
+  it('refuses an image that passes sha256 but is not a merged ESP32-S3 image', async () => {
+    const appOnly = s3Image();
+    appOnly.fill(0xff, 0x8000, 0x9000);
+    const e = await s3Entry(appOnly);
+    serve({ [BASE + e.files.esp32s3!.path]: { body: appOnly } });
+    await expect(loadEsp32Release(e, BASE)).rejects.toThrow(/app-only image/);
+  });
+
+  it("says a release without it isn't available for this chip", async () => {
+    await expect(loadEsp32Release(await entry(), BASE)).rejects.toThrow(
+      /no ESP32-S3 image, so it isn't available for this chip/
+    );
   });
 });
