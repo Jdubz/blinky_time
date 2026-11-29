@@ -349,17 +349,26 @@ def missing_devices(devices: list[dict[str, Any]]) -> list[str]:
 
 
 def missing_check(
-    holder: dict[str, Any], missing: list[str], now: float | None = None
+    holder: dict[str, Any], missing: list[str], busy: bool = False, now: float | None = None
 ) -> tuple[str, str] | None:
     """A head's run with test chips missing: None when none is; ("pending", why) while it
     waits for them (MISSING_WAIT_S from the first pass that saw them missing, kept in
     ``holder``); then ("failure", why), the verdict: a run on the other chips alone would
-    pass without testing these."""
+    pass without testing these. While the box is ``busy`` (GET /api/box/mode: a job that
+    flashes the chips runs, and a chip mid-flash isn't connected): ("busy", why), nothing
+    counted, nothing submitted, the next pass looks again. A wait whose last look is more than
+    a pass ago starts over, so a missing chip always gets its MISSING_WAIT_S."""
     now = time.time() if now is None else now
     if not missing:
         holder.pop("missing_since", None)
+        holder.pop("missing_at", None)
         return None
-    since = float(holder.setdefault("missing_since", now))
+    if busy:
+        return "busy", f"box busy, {', '.join(missing)} not connected: next pass"
+    if now - float(holder.get("missing_at") or 0.0) > MISSING_WAIT_S + 60:
+        holder["missing_since"] = now
+    holder["missing_at"] = now
+    since = float(holder["missing_since"])
     names = ", ".join(missing)
     if now - since < MISSING_WAIT_S:
         return "pending", f"waiting for {names} to connect"
@@ -1496,7 +1505,10 @@ def _pass(gh_: Gh, server: Callable[..., Any]) -> dict[str, Any]:
         devices, missing = test_devices(listed), missing_devices(listed)
         m = state.get("missing") if (state.get("missing") or {}).get("sha") == sha else None
         m = m or {"sha": sha}
-        verdict = missing_check(m, missing)
+        verdict = missing_check(m, missing, bool(mode.get("busy")))
+        if verdict is not None and verdict[0] == "busy":
+            log(f"{sha[:12]}: {verdict[1]}")
+            return state
         if verdict is not None:
             return missing_chips(gh_, state, sha, m, verdict)
         state.pop("missing", None)

@@ -1229,6 +1229,24 @@ def test_a_test_chip_not_connected_holds_the_run_then_fails_it() -> None:
     assert "missing" not in staging.load_state()
 
 
+def test_a_chip_missing_while_the_box_is_busy_is_not_counted() -> None:
+    """Mid-flash (the other runner's job on the box) a chip isn't connected: no verdict from
+    that, the submit just meets the busy box. And a wait last looked at long ago starts over."""
+    m: dict = {}
+    gone = ["testbox_esp32 (esp32s3, disconnected)"]
+    assert staging.missing_check(m, gone, busy=True, now=1000.0)[0] == "busy" and m == {}
+    assert staging.missing_check(m, gone, now=1000.0)[0] == "pending"
+    assert staging.missing_check(m, gone, now=1100.0)[0] == "pending"
+    assert staging.missing_check(m, gone, now=1250.0)[0] == "failure"
+    # Not looked at for an hour (yielding, a dev-mode hold): the wait starts again.
+    assert staging.missing_check(m, gone, now=5000.0)[0] == "pending"
+    assert staging.missing_check(m, [], now=5100.0) is None and m == {}
+    g, srv = GitHub(), Server([HAT, {**S3, "state": "disconnected"}], {})
+    srv.mode["busy"] = True
+    state = staging.run_once(g, srv)
+    assert "missing" not in state and "reported" not in state and srv.submitted == []
+
+
 def test_a_test_chip_back_within_the_wait_runs_with_the_others(chips_file: Path) -> None:
     """An enrolled chip the server doesn't list (unplugged, re-enumerating) is waited for; back
     within the wait, the run takes both."""

@@ -524,7 +524,10 @@ def submit(gh_: Gh, server: Server, state: dict[str, Any], mode: dict[str, Any])
     try:
         listed = server("GET", "/api/devices")
         devices = test_devices(listed)
-        verdict = missing_check(item, missing_devices(listed))
+        verdict = missing_check(item, missing_devices(listed), bool(mode.get("busy")))
+        if verdict is not None and verdict[0] == "busy":
+            log(f"{item['sha'][:12]} (#{number}): {verdict[1]}")
+            return
         if verdict is not None and verdict[0] == "pending":
             post_once(gh_, item, *verdict)
             return

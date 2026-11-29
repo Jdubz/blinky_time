@@ -176,9 +176,14 @@ def default_track_dir() -> Path:
 @router.get("/box/mode")
 async def get_mode() -> dict[str, Any]:
     """The box's mode (``dev`` or ``queue``), since when, its note, a pending switch, the work
-    waiting (oldest first) and the hardware tests dev mode preempted."""
+    waiting (oldest first), the hardware tests dev mode preempted, and ``busy``: a job that
+    flashes the chips is running (a chip mid-flash isn't connected: the runners don't count it
+    missing then)."""
+    from . import routes_firmware
+
     st = await box_mode.current()
-    return {**st, "summary": box_mode.describe(st)}
+    busy = await routes_firmware._deploy_active()
+    return {**st, "busy": busy, "summary": box_mode.describe(st)}
 
 
 @router.put("/box/mode", dependencies=[Depends(require_api_key)])

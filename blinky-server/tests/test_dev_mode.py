@@ -434,6 +434,7 @@ async def test_mode_routes(box: tuple[AsyncClient, FakeFleet]) -> None:
     c, fleet = box
     r = await c.get("/api/box/mode")
     assert r.json()["mode"] == "queue" and r.json()["summary"] == "box in queue mode (0 waiting)"
+    assert r.json()["busy"] is False
     r = await c.put("/api/box/mode", json={"mode": "dev", "note": "acf"})
     assert r.status_code == 200 and r.json()["mode"] == "dev"
     assert r.json()["summary"].startswith("box in dev mode since")
