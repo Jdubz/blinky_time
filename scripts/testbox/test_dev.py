@@ -643,3 +643,15 @@ def test_every_configured_test_chip_is_a_target_the_esp32s3_included() -> None:
         {"id": "X", "state": "connected", "platform": "other", "device_type": "t"},
     ]
     assert dev.chips(lambda method, path, body=None: listed, None) == ["N", "S"]
+
+
+def test_flash_otam_sends_the_signed_manifest(tmp_path: Path) -> None:
+    box = Box("dev")
+    otam = tmp_path / "b9-esp32s3.otam"
+    otam.write_bytes(b"\x01" * 152)
+    assert dev.flash(box, "b1", [DEV], otam)["status"] == "ok"
+    deploy = next(c for c in box.calls if c[1] == "/api/dev/deploy")
+    assert deploy[2] == {"build_id": "b1", "device_ids": [DEV], "ota_manifest": "01" * 152}
+    otam.write_bytes(b"short")
+    with pytest.raises(dev.DevError, match="not a 152-byte OTA manifest"):
+        dev.flash(box, "b1", [DEV], otam)

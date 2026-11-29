@@ -88,6 +88,7 @@ Code reads the location from config and never has a default address.
 ### 3. Dev flash and targeted tests (dev mode only)
 
 - **`POST /api/dev/deploy {build_id, device_ids}`:** the staging deploy pipeline unchanged, with a build-service package in place of the staging artifact. Test chips only, a verified package, the post-deploy version assertion, and an image stored as non-stable, so auto-recovery stays on the stable image (#251). The server fetches the package itself and checks it as `download_staging` checks a staging artifact (`verify_dev_package`, the same function: manifest `channel: dev`, `git_sha`, `version == b<N>-dev-<sha8>`, the sha256 of every file, nothing unlisted), and unpacks only flat regular files, size- and count-capped. It is a durable job (`fleet.deploy-dev`) holding the audio lock, and the box's relaxed path like `deploy-staging`: the API key and box chips only, never the `X-Deploy-Tool` header.
+  - **`ota_manifest`** (optional, hex): the signed manifest of the build's ESP32-S3 app. The package's app and this manifest are stored as the S3 image's OTA pair, and each ESP32-S3 target takes the app by signed OTA over its app link (`FlashTransport.SERIAL_OTA` on USB, `BLE_OTA` on NUS) instead of esptool: the same orchestrator path and checks as a BLE-only S3's update. For the signed-OTA bench test (a bench-key build signed with the bench key: blinky-firmware `docs/ESP32S3_OTA.md`, "Bench test"); `dev.py flash BUILD_ID --otam FILE`.
 - **`POST /api/dev/run {checks}`:** any of the following, run in order inside one test session:
   - `info`: the `json info` timers, frame time and heap;
   - `health --minutes N`;
@@ -102,7 +103,7 @@ Code reads the location from config and never has a default address.
   - `status`: the mode, what waits behind it, the chips;
   - `build [REF] [--wip] [--ota-bench-key]` (`--ota-bench-key`: firmware that trusts the bench OTA key, for signed-OTA bench tests; also on `try`);
   - `fetch BUILD_ID [--out DIR]`: the build's package files (e.g. the ESP32-S3 app, to sign with the bench key);
-  - `flash BUILD_ID`;
+  - `flash BUILD_ID [--otam FILE]` (`--otam`: ESP32-S3s take the build's app by signed OTA with that manifest);
   - `test <checks>`: `info`, `health[=MIN]`, `validate=a,b`, `pace`, `cmd=c1;c2`; `test --hw`: the hardware checks on the chip as it is (`POST /api/dev/hardware-checks`);
   - `try [REF] [--hw] [--tracks a,b] [--health MIN] [--pace] [--camera] [--wip]`: the one command (`--hw`: the hardware checks after the flash). It enters dev mode itself if needed and says so, builds, flashes, runs the info check plus the ones asked for, and prints a short report (version, flash result, each check, the info timers). The box stays in dev mode afterwards.
 - **No push needed.** `dev.py` sends an unpushed commit as a git bundle of `<base>..<sha>`, where base is the merge-base with a fetched `origin/staging` (or `origin/master`). If the service answers 409 (it lacks the base), it tries the merge-base with the other branch, then says what to push. A commit already on a branch goes by sha.

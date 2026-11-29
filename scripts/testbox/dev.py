@@ -12,7 +12,7 @@ CI. Run it on the box from inside a blinky-firmware checkout (or with --repo PAT
   dev.py status                       the mode, the queue, the chips, each strict rule's streak
   dev.py build [REF] [--wip] [--ota-bench-key]   prints the build id
   dev.py fetch BUILD_ID [--out DIR]   the build's package files (default ./dev-firmware-<id>)
-  dev.py flash BUILD_ID
+  dev.py flash BUILD_ID [--otam FILE]   --otam: ESP32-S3s take the build's app by signed OTA
   dev.py test CHECK...                info | health[=MIN] | validate=a,b | pace[=a,b] | cmd=c1;c2
   dev.py test --hw [--phases P,..] [--expect VERSION] [--regions MAP] [--lights-brightness N]
       the hardware checks (upload, lights, audio, response, interfaces) on the chip as it is
@@ -560,8 +560,18 @@ def poll_job(server: Server, path: str, wait_s: float, what: str) -> dict[str, A
         time.sleep(POLL_S)
 
 
-def flash(server: Server, build_id: str, devices: list[str]) -> dict[str, Any]:
-    body = {"build_id": build_id, "device_ids": devices}
+def flash(
+    server: Server, build_id: str, devices: list[str], otam: Path | None = None
+) -> dict[str, Any]:
+    """``otam``: the signed manifest of the build's ESP32-S3 app; each ESP32-S3 then takes the
+    app by signed OTA over its app link instead of esptool (the bench test)."""
+    body: dict[str, Any] = {"build_id": build_id, "device_ids": devices}
+    if otam is not None:
+        raw = otam.read_bytes()
+        if len(raw) != 152:
+            raise DevError(f"{otam} is {len(raw)} bytes, not a 152-byte OTA manifest")
+        body["ota_manifest"] = raw.hex()
+        say(f"ESP32-S3 targets take the build by signed OTA ({otam.name})")
     try:
         sub = server("POST", "/api/dev/deploy", body)
     except ServerError as e:
@@ -896,6 +906,9 @@ def main(argv: list[str] | None = None, server: Server = http) -> int:
     f = sub.add_parser("flash", help="flash a build to the box's test chips (dev mode)")
     f.add_argument("build_id")
     f.add_argument("--device", action="append")
+    f.add_argument(
+        "--otam", type=Path, help="the S3 app's signed manifest: ESP32-S3s take it by OTA"
+    )
     t = sub.add_parser("test", help="run checks on the test chips (dev mode)")
     t.add_argument(
         "checks", nargs="*", help="info | health[=MIN] | validate=a,b | pace | cmd=c1;c2"
@@ -938,7 +951,7 @@ def main(argv: list[str] | None = None, server: Server = http) -> int:
         if args.cmd == "status":
             return cmd_status(server)
         if args.cmd == "flash":
-            res = flash(server, args.build_id, chips(server, args.device))
+            res = flash(server, args.build_id, chips(server, args.device), args.otam)
             for line in report_flash(res):
                 say(line)
             return 0 if res.get("status") == "ok" else 1
