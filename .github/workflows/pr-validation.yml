@@ -423,15 +423,16 @@ jobs:
     # GitHub-hosted only: nothing here may run on the owner's machines.
     name: Build service
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     # Heavy: skipped on a draft PR (see `on:`). Otherwise skipped unless build-service changed
     # (job `changes`); runs if that job failed, so a broken diff can never skip it silently.
     needs: changes
     if: ${{ always() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.build_service == 'true') }}
     env:
-      # A recent blinky-firmware staging commit (b211): the worker image bakes in its toolchain,
-      # and it is the commit built end to end. Move it when the toolchain pin moves.
-      FIRMWARE_SHA: c28e0a29331e6163cd590bb4c506402e2aa84545
+      # A recent blinky-firmware staging commit: the worker image bakes in its toolchains (every
+      # build target's, the ESP32-S3's included), and it is the commit built end to end. Move it
+      # when a toolchain pin moves.
+      FIRMWARE_SHA: 122220a26411d8c1353ede58ff7bca1eef2b78b2
       BLINKY_BUILD_BIND: 127.0.0.1
       BLINKY_BUILD_PORT: "18080"
       BLINKY_BUILD_API_IMAGE: blinky-build-api:ci
@@ -509,6 +510,7 @@ jobs:
         check "api cap_drop" "$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$a")" '["ALL"]'
         # The toolchain is root-owned: a build can't change it for the next one.
         docker exec "$w" sh -c 'touch /opt/blinky/src/.arduino/x 2>/dev/null && exit 1 || echo "toolchain: not writable"'
+        docker exec "$w" sh -c 'touch /opt/blinky/src/.arduino-esp32s3/x 2>/dev/null && exit 1 || echo "ESP32-S3 toolchain: not writable"'
         # ...and the checkout directory is root's, group 10001, sticky: the build can't rename or
         # replace .arduino with its own (it would be every later build's toolchain).
         check "checkout directory owner and mode" "$(docker exec "$w" stat -c '%u:%g %a' /opt/blinky/src)" "0:10001 1775"

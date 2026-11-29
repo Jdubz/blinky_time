@@ -1,12 +1,15 @@
 """The build worker: no network, non-root, the pinned toolchain baked into its image.
 
 It takes queued jobs from the shared volume one at a time and runs the firmware's own
-steps exactly as blinky-firmware's .github/workflows/staging-build.yml does:
-  scripts/build.sh --dev
-  tools/firmware_release.py package --dev  (the same toolchain JSON, build number and sha)
+steps exactly as blinky-firmware's .github/workflows/staging-build.yml does, for every build
+target of the commit (tools/build_targets.py list: the nRF52840 and the ESP32-S3):
+  scripts/build.sh --target <id> --dev --output-dir <out>/<id>   (each writes build.json:
+                                           the stamped version and the manifest's toolchain)
+  tools/firmware_release.py package --dev --target <id>=<out>/<id> ...
   the Version.h check
-and writes package/ (manifest.json, blinky-things-b<N>.hex, .uf2), build.log and
-status.json back into the job.
+and writes package/ (manifest.json and every target's artifacts: blinky-things-b<N>.hex, .uf2,
+-esp32s3.bin, -esp32s3.app.bin), build.log, compile-<id>.log and status.json back into the
+job.
 
 A check job (kind ``check:<job>``, checks.py) runs one heavy job of the commit's own
 .github/workflows/pr-validation.yml instead, step for step, in the same persistent checkout
@@ -18,9 +21,10 @@ The checkout it builds in is one persistent tree at a fixed path (BLINKY_BUILD_S
 between commits with `git checkout`, so arduino-cli's sketch build directory (keyed by the
 sketch path) stays warm and unchanged files keep their mtimes: an incremental build
 recompiles only what changed. The build cache itself is on the cache volume. The pinned
-toolchain sits at <src>/.arduino, root-owned and read-only to the build: arduino-cli
+toolchains sit at <src>/.arduino (the nRF52840's) and <src>/.arduino-<target> (each other
+target's arduino_dir), root-owned and read-only to the build: arduino-cli
 canonicalizes library paths and the firmware's tools/check_build_libs.py requires them
-under <checkout>/.arduino, so it can't be a symlink.
+under <checkout>/<arduino_dir>, so they can't be symlinks.
 
 Configuration (environment):
   BLINKY_BUILD_JOBS       the shared job volume (default /jobs)
@@ -28,13 +32,15 @@ Configuration (environment):
                           arduino-cli's build cache ($XDG_CACHE_HOME) and TMPDIR
   BLINKY_BUILD_SRC        the persistent checkout, holding .arduino (default /opt/blinky/src)
   BLINKY_BUILD_TOOLCHAIN  the image's toolchain fingerprint (default /opt/blinky/toolchain.json)
-  BLINKY_BUILD_OUTPUT     where scripts/build.sh writes the hex (default /tmp/blinky-build)
+  BLINKY_BUILD_OUTPUT     where scripts/build.sh writes, one directory per target
+                          (default /tmp/blinky-build)
   BLINKY_BUILD_TIMEOUT    seconds per step (default 1800)
 """
 
 import importlib.metadata
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -48,6 +54,7 @@ from .gitutil import SAFE_CONFIG, safe_env
 from .jobs import JobStore
 
 HEARTBEAT_S = 10
+TARGET_ID_RE = re.compile(r"^[a-z0-9]+$")  # tools/build_targets.py's ID_RE
 
 
 def log(msg):
@@ -353,8 +360,9 @@ class Worker:
         if got != sha:
             raise BuildFailed(f"job checkout is at {got}, not {sha}")
         self._git(logf, "checkout", "--quiet", "--force", "--detach", sha)
-        # .arduino (the baked toolchain) is ignored by the repo and must survive -x.
-        self._git(logf, "clean", "-ffdxq", "-e", "/.arduino")
+        # .arduino and .arduino-<target> (the baked toolchains) are ignored by the repo and
+        # must survive -x.
+        self._git(logf, "clean", "-ffdxq", "-e", "/.arduino", "-e", "/.arduino-*")
         if self._git(logf, "rev-parse", "HEAD") != sha:
             raise BuildFailed("checkout did not land on the job's commit")
 
@@ -398,17 +406,11 @@ class Worker:
 
         tc_cache = self.cfg.cache / f"tc-{tc_id}"
         tmp = tc_cache / "tmp"
-        xdg = tc_cache / "xdg-cache"
         tmp.mkdir(parents=True, exist_ok=True)
-        xdg.mkdir(parents=True, exist_ok=True)
         self.cfg.home.mkdir(parents=True, exist_ok=True)
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": str(self.cfg.home),
-            # arduino-cli 1.3.1 keeps its sketch build directories and core cache in
-            # build_cache.path, which defaults to os.UserCacheDir()/arduino, i.e.
-            # $XDG_CACHE_HOME/arduino: on the cache volume, one tree per toolchain.
-            "XDG_CACHE_HOME": str(xdg),
             "TMPDIR": str(tmp),
             "LANG": "C.UTF-8",
             "PYTHON": sys.executable,
@@ -417,48 +419,46 @@ class Worker:
             "GIT_CONFIG_GLOBAL": "/dev/null",
             **self.safe_directory(),
         }
-        out = self.cfg.output
-        shutil.rmtree(out, ignore_errors=True)
-        try:
-            self._run(logf, ["bash", "scripts/build.sh", "--dev"], env, "scripts/build.sh --dev")
-        except BuildFailed:
-            # build.sh shows only `grep error | head -40` of its compile log, which the
-            # compiler's -Werror flags can fill: the log's own tail has the real error.
-            self._keep_compile_log(out, d, logf, tail=True)
-            raise
-        self._keep_compile_log(out, d, logf, tail=False)
+        # staging-build.yml, step for step: every target of the commit (tools/targets/,
+        # `build_targets.py list`, the nRF52840 first) built by scripts/build.sh --target <id>
+        # --dev into its own directory, then one `package --dev` of all of them.
+        targets = self._targets(env)
+        logf.write(f"=== targets: {' '.join(targets)}\n")
+        out_root = self.cfg.output
+        shutil.rmtree(out_root, ignore_errors=True)
+        dirs = {}
+        for t in targets:
+            out = out_root / t
+            # arduino-cli 1.3.1 keeps its sketch build directories and core cache in
+            # build_cache.path, which defaults to os.UserCacheDir()/arduino, i.e.
+            # $XDG_CACHE_HOME/arduino: on the cache volume, one tree per toolchain and target,
+            # so the two targets' builds of the one sketch never share a build directory.
+            xdg = tc_cache / f"xdg-cache-{t}"
+            xdg.mkdir(parents=True, exist_ok=True)
+            what = f"scripts/build.sh --target {t} --dev"
+            try:
+                self._run(logf, ["bash", "scripts/build.sh", "--target", t, "--dev",
+                                 "--output-dir", out], {**env, "XDG_CACHE_HOME": str(xdg)}, what)
+            except BuildFailed:
+                # build.sh shows only a summary of its compile log, which the compiler's
+                # -Werror flags can fill: the log's own tail has the real error.
+                self._keep_compile_log(out, d, t, logf, tail=True)
+                raise
+            self._keep_compile_log(out, d, t, logf, tail=False)
+            dirs[t] = out
 
-        # staging-build.yml "Package and validate", step for step.
         n = (src / "blinky-things/BUILD_NUMBER").read_text(encoding="utf-8").strip()
         if not n.isdigit():
             raise BuildFailed(f"BUILD_NUMBER is not a number: {n!r}")
-        tcj = toolchain.toolchain_json(src)
-        cli = subprocess.run(["arduino-cli", "version"], env=env, capture_output=True, text=True,
-                             timeout=60)
-        cli_line = (cli.stdout.splitlines() or [""])[0]
-        tc = json.dumps(
-            {
-                "core": tcj.get("core"),
-                "libraries": tcj.get("libraries"),
-                "fqbn": tcj.get("fqbn"),
-                "tflite_ref": toolchain.tflite_ref(src),
-                "arduino_cli": cli_line,
-            },
-            separators=(",", ":"),
-        )
         partial = d / "package.partial"
         shutil.rmtree(partial, ignore_errors=True)
-        self._run(
-            logf,
-            [sys.executable, "tools/firmware_release.py", "package", "--dev",
-             "--hex", out / "blinky-things.ino.hex", "--build", n, "--sha", sha,
-             "--out", partial, "--toolchain-json", tc,
-             "--libraries-json", out / "libraries.json"],
-            env,
-            "firmware_release.py package --dev",
-        )
+        cmd = [sys.executable, "tools/firmware_release.py", "package", "--dev", "--build", n,
+               "--sha", sha, "--out", partial]
+        for t, out in dirs.items():
+            cmd += ["--target", f"{t}={out}"]
+        self._run(logf, cmd, env, "firmware_release.py package --dev")
         version = f"b{n}-dev-{sha[:8]}"
-        self._check_package(partial, sha, int(n), version)
+        self._check_package(partial, sha, int(n), version, self._artifacts(targets, int(n)))
         version_h = (src / "blinky-things/types/Version.h").read_text(encoding="utf-8")
         if f'"{version}"' not in version_h:
             raise BuildFailed(f"Version.h does not carry {version}")
@@ -466,19 +466,43 @@ class Worker:
         os.replace(partial, d / "package")
         return version
 
+    def _targets(self, env):
+        """The commit's build targets, as its own tools/build_targets.py lists them."""
+        if not (self.cfg.src / "tools/build_targets.py").is_file():
+            raise BuildFailed("this commit has no tools/build_targets.py (from before the build "
+                              "targets): build it with the tooling of its own time")
+        r = subprocess.run([sys.executable, "tools/build_targets.py", "list"], cwd=self.cfg.src,
+                           env=env, capture_output=True, text=True, timeout=60)
+        ids = r.stdout.split()
+        if r.returncode != 0 or not ids or not all(TARGET_ID_RE.match(t) for t in ids):
+            raise BuildFailed(f"build_targets.py list failed (exit {r.returncode}): "
+                              f"{(r.stderr or r.stdout).strip()[:300]}")
+        return ids
+
+    def _artifacts(self, targets, n):
+        """The file names the package must hold: each target's "artifacts" for build n."""
+        names = set()
+        for t in targets:
+            try:
+                spec = json.loads((self.cfg.src / f"tools/targets/{t}.json").read_text("utf-8"))
+                names |= {a["name"].replace("{N}", str(n)) for a in spec["artifacts"]}
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                raise BuildFailed(f"tools/targets/{t}.json: no artifact list ({e})") from None
+        return names
+
     @staticmethod
-    def _keep_compile_log(out, d, logf, tail):
+    def _keep_compile_log(out, d, target, logf, tail):
         log_path = out / "compile.log"
         if not log_path.is_file():
             return
-        shutil.copyfile(log_path, d / "compile.log")
+        shutil.copyfile(log_path, d / f"compile-{target}.log")
         if tail:
             lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            logf.write(f"\n=== compile.log, last {min(len(lines), 40)} lines:\n")
+            logf.write(f"\n=== {target} compile.log, last {min(len(lines), 40)} lines:\n")
             logf.write("\n".join(line[:400] for line in lines[-40:]) + "\n")
 
     @staticmethod
-    def _check_package(pkg, sha, n, version):
+    def _check_package(pkg, sha, n, version, names):
         import hashlib
 
         m = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
@@ -486,7 +510,6 @@ class Worker:
             "dev", sha, version, n
         ):
             raise BuildFailed(f"package manifest is not the dev build of {sha[:12]}: {m}")
-        names = {f"blinky-things-b{n}.hex", f"blinky-things-b{n}.uf2"}
         files = m.get("files") or {}
         if set(files) != names or {p.name for p in pkg.iterdir()} != names | {"manifest.json"}:
             raise BuildFailed(f"package files are not {sorted(names)} + manifest.json")
