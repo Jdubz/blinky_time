@@ -1481,13 +1481,14 @@ async def _ble_scan(d: Any, adapter: str | None) -> dict[str, Any]:
             "interfaces", "ble scan", d.id, NA, rule, f"no usable adapter ({adapter}): {e}"
         )
     seen = addr in out.decode(errors="replace").upper()
+    # The evidence goes in public PR comments: the chip's BLE address is private, never named.
     return check(
         "interfaces",
         "ble scan",
         d.id,
         YES if seen else NO,
         rule,
-        f"{addr} {'seen' if seen else 'not seen'} in 10 s on {adapter}",
+        f"its BLE address {'seen' if seen else 'not seen'} in 10 s on {adapter}",
     )
 
 
@@ -1579,10 +1580,26 @@ async def baseline(
 ) -> dict[str, Any]:
     """Each chip's uptime now (the run's no-reboot baseline) and when alerts start counting:
     ``alert_t``, or the chip's own time in ``alert_ts`` (a chip flashed by a deploy of its own)."""
-    ms = {}
-    for d in await _connected(device_ids):
-        ms[d.id] = int((await _info(d)).get("millis", 0))
-    return {"t": time.time(), "ms": ms, "alert_t": alert_t, "alert_ts": dict(alert_ts or {})}
+    return {
+        "t": time.time(),
+        "ms": await _uptimes(await _connected(device_ids)),
+        "alert_t": alert_t,
+        "alert_ts": dict(alert_ts or {}),
+    }
+
+
+async def _uptimes(devices: list[Any]) -> dict[str, int]:
+    """Each chip's uptime (ms) for the no-reboot baseline. A chip that doesn't answer is left
+    out (logged), never raised: the upload phase reads it next and judges it ("json info
+    answers"), and an informational chip drops out there, so neither a crashing judged chip
+    (a rig error, retried for good) nor an informational one can end the run here."""
+    ms: dict[str, int] = {}
+    for d in devices:
+        try:
+            ms[d.id] = int((await _info(d)).get("millis", 0))
+        except Exception as e:
+            log.warning("hardware checks: %s: no uptime for the baseline: %s", d.id[:12], e)
+    return ms
 
 
 @durable.step
@@ -1767,7 +1784,7 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
                 jobs.report(3, "upload: deploying (informational chips)")
                 before_i = await versions_before(informational)
                 t_dep = await run_start()
-                dep_i = await _deploy(source, informational)
+                dep_i = await _deploy_informational(source, informational)
                 info["deploy_s"] = round(await run_start() - t_dep, 1)
                 result_i, ev_i = judge_deploy(dep_i, before_i)
                 ok = result_i == YES
@@ -1892,6 +1909,18 @@ async def _deploy(source: dict[str, Any], device_ids: list[str]) -> dict[str, An
         flash=flash_devices,
         staging_sha=source["sha"],
     )
+
+
+async def _deploy_informational(source: dict[str, Any], device_ids: list[str]) -> dict[str, Any]:
+    """The informational chips' deploy: whatever it raises fails only them (judged as a failed
+    deploy, so they drop out at upload), never the run and the other chips' verdict. Not a step,
+    as the other chips' _deploy isn't: its own steps record it. Cancel and drain are
+    BaseExceptions and pass through."""
+    try:
+        return await _deploy(source, device_ids)
+    except Exception as e:
+        log.warning("hardware checks: the informational chips' deploy raised: %r", e)
+        return {"status": "error", "failed_step": "deploy", "message": f"{type(e).__name__}: {e}"}
 
 
 async def _done(report: dict[str, Any]) -> dict[str, Any]:
