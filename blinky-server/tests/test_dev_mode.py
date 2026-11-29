@@ -293,6 +293,40 @@ async def test_a_bad_package_stops_the_deploy_before_anything_is_stored(
     assert result["failed_step"] == "release" and "sha256 mismatch" in result["message"]
 
 
+def test_an_ota_manifest_pairs_with_the_packages_esp32s3_app(tmp_path: Path) -> None:
+    """``ota_manifest``: the package's own S3 app (verified with it) and the signed manifest
+    become the pair the store attaches to the S3 image."""
+    (tmp_path / "blinky-things-b220-esp32s3.app.bin").write_bytes(b"\xe9app")
+    rel = {"tag": "dev-x", "esp32s3": str(tmp_path / "blinky-things-b220-esp32s3.bin")}
+    out = dp._with_ota_pair(rel, b"M" * 152)
+    assert Path(out["esp32s3_app"]).read_bytes() == b"\xe9app"
+    assert Path(out["esp32s3_otam"]).name == "blinky-things-b220-esp32s3.otam"
+    assert Path(out["esp32s3_otam"]).read_bytes() == b"M" * 152
+    with pytest.raises(dp.DeployError, match="no ESP32-S3 image"):
+        dp._with_ota_pair({"tag": "dev-x", "esp32s3": None}, b"M" * 152)
+    (tmp_path / "blinky-things-b220-esp32s3.app.bin").unlink()
+    with pytest.raises(dp.DeployError, match="no ESP32-S3 app"):
+        dp._with_ota_pair(rel, b"M" * 152)
+
+
+async def test_an_ota_dev_deploy_of_a_package_without_an_s3_image_stops_at_release(
+    service: FakeBuildService, tmp_path: Path
+) -> None:
+    service.add("b1", tar_gz(good_files()))
+    result = await dp.run_deploy(
+        FakeFleet([FakeDevice("grid")]),
+        FakeJob(),
+        release_tag=None,
+        device_ids=["grid"],
+        download_dir=tmp_path,
+        store_firmware=lambda p, v: pytest.fail("stored"),  # type: ignore[arg-type,return-value]
+        flash=None,  # type: ignore[arg-type]
+        dev_build="b1",
+        ota_manifest="ab" * 152,
+    )
+    assert result["failed_step"] == "release" and "send by OTA" in result["message"]
+
+
 # -- the box's mode ----------------------------------------------------------------------------
 
 
@@ -526,6 +560,7 @@ async def test_a_dev_deploy_in_dev_mode(
     r = await c.post("/api/dev/deploy", json={"build_id": "b1", "device_ids": ["grid"]})
     assert r.status_code == 200 and r.json()["job_id"] == "job-1"
     assert submitted[0][:3] == ("fleet_deploy_dev", "b1", ["grid"])
+    assert submitted[0][4] is None
     assert (
         await c.post("/api/dev/deploy", json={"build_id": "../x", "device_ids": ["grid"]})
     ).status_code == 422
@@ -539,6 +574,20 @@ async def test_a_dev_deploy_in_dev_mode(
     monkeypatch.setattr(build_service, "ENV_FILE", tmp_path / "none.env")
     r = await c.post("/api/dev/deploy", json={"build_id": "b1", "device_ids": ["grid"]})
     assert r.status_code == 503 and "BLINKY_BUILD_URL" in r.json()["detail"]
+    assert len(submitted) == 1
+
+
+async def test_a_dev_deploy_with_an_ota_manifest(
+    box: tuple[AsyncClient, FakeFleet], service: FakeBuildService, submitted: list[Any]
+) -> None:
+    c, _ = box
+    await c.put("/api/box/mode", json={"mode": "dev"})
+    body = {"build_id": "b1", "device_ids": ["grid"], "ota_manifest": "ab" * 152}
+    assert (await c.post("/api/dev/deploy", json=body)).status_code == 200
+    assert submitted[0][4] == "ab" * 152
+    for bad in ("ab" * 151, "AB" * 152, "zz" * 152):
+        r = await c.post("/api/dev/deploy", json={**body, "ota_manifest": bad})
+        assert r.status_code == 422
     assert len(submitted) == 1
 
 
