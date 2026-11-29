@@ -18,14 +18,20 @@ def test_build_produces_a_staging_style_package(client, service, remote, worker_
     assert view["version"] == f"b211-dev-{remote.tip[:8]}"
     assert view["error"] is None and "done in" in view["log_tail"]
     pkg = service.cfg.jobs / b["id"] / "package"
+    # Every target's artifacts, the ESP32-S3's included, as the staging build packages them.
     assert sorted(p.name for p in pkg.iterdir()) == [
+        "blinky-things-b211-esp32s3.app.bin", "blinky-things-b211-esp32s3.bin",
         "blinky-things-b211.hex", "blinky-things-b211.uf2", "manifest.json"]
     m = json.loads((pkg / "manifest.json").read_text())
     assert m["channel"] == "dev" and m["git_sha"] == remote.tip
-    # The toolchain JSON is the staging build's: these keys, in this order.
-    assert list(m["toolchain"]) == ["core", "libraries", "fqbn", "tflite_ref", "arduino_cli"]
-    assert m["toolchain"]["arduino_cli"].startswith("arduino-cli  Version: 1.3.1")
-    assert m["toolchain"]["tflite_ref"] == "48a62b6e75862ceca82924e48618f197750b1299"
+    # Each target built in its own directory, packaged from its build.json.
+    assert m["platforms"] == {"nrf52840": {"core": "nrf52840"}, "esp32s3": {"core": "esp32s3"}}
+    assert (pkg / "blinky-things-b211-esp32s3.bin").read_bytes().startswith(b"merged:")
+    build_log = (service.cfg.jobs / b["id"] / "build.log").read_text()
+    assert "scripts/build.sh --target nrf52840 --dev" in build_log
+    assert "scripts/build.sh --target esp32s3 --dev" in build_log
+    for t in ("nrf52840", "esp32s3"):
+        assert (service.cfg.jobs / b["id"] / f"compile-{t}.log").is_file()
     for name, digest in m["files"].items():
         assert hashlib.sha256((pkg / name).read_bytes()).hexdigest() == digest
     assert not (service.cfg.jobs / b["id"] / "src").exists()  # removed after the build
@@ -45,6 +51,35 @@ def test_toolchain_mismatch_fails_clearly(client, service, remote, worker_env):
     assert not (service.cfg.jobs / b["id"] / "package").exists()
 
 
+def test_toolchain_mismatch_on_a_target_pin(client, service, remote, worker_env):
+    """The image installs every target's toolchain: a commit asking for another ESP32-S3 core
+    (or a target the image lacks) is a mismatch; a target's build-only fields are not."""
+    fp = toolchain.fingerprint(remote.work)
+    other = json.loads(json.dumps(fp))
+    other["targets"]["esp32s3"]["core"] = "esp32:esp32@3.3.11"
+    assert toolchain.differences(fp, other) == [
+        "esp32s3 core: commit 'esp32:esp32@3.3.12', image 'esp32:esp32@3.3.11'"]
+    del other["targets"]["esp32s3"]
+    assert toolchain.differences(fp, other) == ["target esp32s3: in the commit, not in the image"]
+    spec = json.loads((remote.work / "tools/targets/esp32s3.json").read_text())
+    spec["defines"] = {"BLINKY_CORE_RENDER": 0}
+    (remote.work / "tools/targets/esp32s3.json").write_text(json.dumps(spec))
+    assert toolchain.differences(toolchain.fingerprint(remote.work), fp) == []
+
+
+def test_one_target_failing_fails_the_build(client, service, remote, worker_env):
+    new = remote.commit_file("FAIL_BUILD_esp32s3", "1\n", "broken S3")
+    remote.push()
+    w = worker_env()
+    _, b = client.post_sha(new)
+    w.run_once()
+    view = client.req("GET", f"/v1/builds/{b['id']}")[1]
+    assert view["state"] == "failed"
+    assert "scripts/build.sh --target esp32s3 --dev failed" in view["error"]
+    assert "esp32s3 compile.log, last" in view["log_tail"]
+    assert not (service.cfg.jobs / b["id"] / "package").exists()
+
+
 def test_toolchain_mismatch_on_patch_or_tflite(remote):
     fp = toolchain.fingerprint(remote.work)
     changed = json.loads(json.dumps(fp))
@@ -60,16 +95,17 @@ def test_toolchain_mismatch_on_patch_or_tflite(remote):
 
 
 def test_build_failure_reports_log(client, service, remote, worker_env):
-    new = remote.commit_file("FAIL_BUILD", "1\n", "broken")
+    new = remote.commit_file("FAIL_BUILD_nrf52840", "1\n", "broken")
     remote.push()
     w = worker_env()
     _, b = client.post_sha(new)
     w.run_once()
     view = client.req("GET", f"/v1/builds/{b['id']}")[1]
-    assert view["state"] == "failed" and "scripts/build.sh --dev failed" in view["error"]
+    assert view["state"] == "failed"
+    assert "scripts/build.sh --target nrf52840 --dev failed" in view["error"]
     assert "build broken on purpose" in view["log_tail"]
     assert "x.cpp:1: the real error" in view["log_tail"]  # compile.log's tail, not build.sh's grep
-    assert (service.cfg.jobs / b["id"] / "compile.log").is_file()
+    assert (service.cfg.jobs / b["id"] / "compile-nrf52840.log").is_file()
 
 
 def test_incremental_tree_keeps_unchanged_mtimes(client, service, remote, worker_env, tmp_path):
@@ -112,9 +148,11 @@ def test_build_cache_is_per_toolchain_and_stale_ones_pruned(client, remote, work
     w.run_once()
     mine = f"tc-{toolchain.fingerprint_id(w.baked)}"
     assert (tmp_path / "cache" / mine / "tmp").is_dir()
-    # arduino-cli's build cache ($XDG_CACHE_HOME/arduino) is on the cache volume, not in HOME.
-    marker = tmp_path / "cache" / mine / "xdg-cache" / "arduino" / "last-build"
-    assert marker.read_text().strip() == remote.tip[:8]
+    # arduino-cli's build cache ($XDG_CACHE_HOME/arduino) is on the cache volume, not in HOME,
+    # one per target.
+    for t in ("nrf52840", "esp32s3"):
+        marker = tmp_path / "cache" / mine / f"xdg-cache-{t}" / "arduino" / "last-build"
+        assert marker.read_text().strip() == remote.tip[:8]
     (tmp_path / "cache" / "tc-0123456789abcdef").mkdir()
     w.prune_caches()
     assert sorted(p.name for p in (tmp_path / "cache").iterdir()) == [mine]

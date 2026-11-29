@@ -147,6 +147,7 @@ def main():
     cold = v["duration_s"]
     names = api.package(b["id"], work / "sha")
     r = fr.verify_dev_package(work / "sha", args.sha)
+    assert r["esp32s3"], f"no ESP32-S3 image in the package: {names}"  # every target is built
     say(f"  verified {r['manifest']['version']}: {names} ({cold}s)")
     summary += [f"- SHA path: `{r['manifest']['version']}`, verified, **{cold}s** (cold cache)"]
 
@@ -177,6 +178,7 @@ def main():
     warm = v2["duration_s"]
     api.package(bb["id"], work / "bundle")
     r2 = fr.verify_dev_package(work / "bundle", new)
+    assert r2["esp32s3"], "no ESP32-S3 image in the bundle build's package"
     say(f"  verified {r2['manifest']['version']} ({warm}s)")
     summary += [f"- bundle path: `{r2['manifest']['version']}` (a comment added to `{changed}`), "
                 f"verified, **{warm}s** (warm cache)"]

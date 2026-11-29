@@ -41,7 +41,8 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # A package is a few hundred KB (hex + UF2 of a 1 MB flash image). Anything near this is wrong.
 MAX_PACKAGE_BYTES = 32 * 1024 * 1024
 MAX_PACKAGE_FILES = 16  # manifest, hex, UF2, and room for the signed release's bin/otam
-PACKAGE_FILE_RE = re.compile(r"^(manifest\.json|[A-Za-z0-9._-]+\.(hex|uf2))$")
+# The nRF52840's hex and UF2 and the ESP32-S3's images (-esp32s3.bin, -esp32s3.app.bin).
+PACKAGE_FILE_RE = re.compile(r"^(manifest\.json|[A-Za-z0-9._-]+\.(hex|uf2|bin))$")
 HTTP_TIMEOUT_S = 60.0
 VERIFY_TIMEOUT_S = 60.0
 
@@ -126,7 +127,8 @@ def build(build_id: str) -> dict[str, Any]:
 
 def unpack(data: bytes, out_dir: Path) -> list[str]:
     """Unpack a package into ``out_dir`` (emptied first): flat regular files whose names are a
-    manifest, hex or UF2 only; a ``./`` prefix is allowed. Anything else refuses the package."""
+    manifest, hex, UF2 or bin (the ESP32-S3's) only; a ``./`` prefix is allowed. Anything else
+    refuses the package."""
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)

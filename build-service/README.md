@@ -1,6 +1,6 @@
 # Build service
 
-Builds commits of [blinky-firmware](https://github.com/Jdubz/blinky-firmware) into the same dev package a staging build makes: `blinky-things-b<N>.hex`, `blinky-things-b<N>.uf2` and `manifest.json` (sha256s, `channel: dev`, `git_sha`, version `b<N>-dev-<sha8>`). The box verifies it the way it verifies a staging artifact: `blinky-server/hosttools/firmware_release.py`, `verify_dev_package` (or `firmware_release.py verify-dev-package --sha SHA --dir DIR`). The design and its trust rules are in [docs/DEV_LOOP.md](../docs/DEV_LOOP.md).
+Builds commits of [blinky-firmware](https://github.com/Jdubz/blinky-firmware) into the same dev package a staging build makes, for every build target of the commit (`tools/build_targets.py list`): `blinky-things-b<N>.hex`, `blinky-things-b<N>.uf2` (nRF52840), `blinky-things-b<N>-esp32s3.bin`, `blinky-things-b<N>-esp32s3.app.bin` (ESP32-S3) and `manifest.json` (sha256s, `channel: dev`, `git_sha`, version `b<N>-dev-<sha8>`). The box verifies it the way it verifies a staging artifact: `blinky-server/hosttools/firmware_release.py`, `verify_dev_package` (or `firmware_release.py verify-dev-package --sha SHA --dir DIR`). The design and its trust rules are in [docs/DEV_LOOP.md](../docs/DEV_LOOP.md).
 
 This directory is the public code and image definitions. Its deployment is `deploy/build-host/build/` (RUNBOOK there), run by the build host's pull deployer for gated master commits. Where it runs (address, port, CPU set, token reference) is private: a gitignored `build.env` on the build host, and the token in 1Password. Nothing here has a default address.
 
@@ -14,10 +14,10 @@ Two containers share one job volume. Neither has a docker socket.
   - **Bundles** (unpushed commits from the box): every prerequisite must be a commit on a branch. The bundle is fetched into `refs/dev/<id>/*`, never `refs/heads/*`.
   - It writes the job (a checkout with history) into the job volume.
 - **`worker`** (`blinky_build/worker.py`): `network_mode: none`, uid 10001, all capabilities dropped, `no-new-privileges`.
-  - It runs the firmware's own steps exactly as `staging-build.yml` does: `scripts/build.sh --dev`, `tools/firmware_release.py package --dev`, the `Version.h` check.
-  - The toolchain is baked in at image build time by the firmware's `scripts/setup_toolchain.sh` at `FIRMWARE_TOOLCHAIN_REF`. It's root-owned, so a build can't change it or swap it: the checkout directory around it is root's, group 10001, sticky (`1775`), so the build creates and removes its own files there but can't rename or replace `.arduino` (`verify.sh` and CI probe both).
-  - A commit whose pin differs fails with `toolchain mismatch: rebuild the worker image`. The pin is `tools/firmware_toolchain.json` (minus comments), `TFLITE_REF` and the `patches/*.patch` hashes (`blinky_build/toolchain.py`).
-  - **Incremental builds:** the build tree is one persistent checkout at a fixed path, moved between commits with `git checkout`, and arduino-cli's build directory is on the cache volume (one per toolchain). Only changed files recompile.
+  - It runs the firmware's own steps exactly as `staging-build.yml` does: `scripts/build.sh --target <id> --dev` for each target, one `tools/firmware_release.py package --dev --target <id>=<dir> ...`, the `Version.h` check. One target failing fails the build.
+  - The toolchains are baked in at image build time by the firmware's `scripts/setup_toolchain.sh --target <id>` at `FIRMWARE_TOOLCHAIN_REF`, one per target (`.arduino`, `.arduino-esp32s3`). They're root-owned, so a build can't change or swap them: the checkout directory around them is root's, group 10001, sticky (`1775`), so the build creates and removes its own files there but can't rename or replace `.arduino*` (`verify.sh` and CI probe it).
+  - A commit whose pin differs fails with `toolchain mismatch: rebuild the worker image`. The pin is `tools/firmware_toolchain.json` (minus comments), each target's install pins in `tools/targets/<id>.json` (`toolchain.TARGET_PIN_KEYS`: not its defines or board options), `TFLITE_REF` and the `patches/*.patch` hashes (`blinky_build/toolchain.py`).
+  - **Incremental builds:** the build tree is one persistent checkout at a fixed path, moved between commits with `git checkout`, and arduino-cli's build directory is on the cache volume (one per toolchain and target). Only changed files recompile.
   - **Why the rootfs isn't read-only:** arduino-cli resolves library symlinks and the firmware's `check_build_libs.py` wants the libraries under `<checkout>/.arduino`. So the tree lives in the container layer next to the baked toolchain.
 
 ## API
@@ -28,7 +28,7 @@ Two containers share one job volume. Neither has a docker socket.
 | `POST /v1/builds`, JSON `{"repo": "Jdubz/blinky-firmware", "sha": "<40 hex>"}` | 202 `{"id", "state": "queued", "sha"}` |
 | `POST /v1/builds`, multipart `bundle` (file) + `sha` | the same |
 | `GET /v1/builds/{id}` | `{"id", "state": "queued\|building\|done\|failed", "sha", "version", "error", "log_tail", ...}` |
-| `GET /v1/builds/{id}/package` | `.tar.gz` of `manifest.json`, `*.hex`, `*.uf2` (the `staging-firmware-<sha>` artifact's files); 409 until done |
+| `GET /v1/builds/{id}/package` | `.tar.gz` of `manifest.json`, `*.hex`, `*.uf2`, `*.bin` (the `staging-firmware-<sha>` artifact's files); 409 until done |
 | `POST /v1/checks`, JSON `{"repo": "Jdubz/blinky-firmware", "sha": "<40 hex>", "check": "tracker-harness" \| "tracker-harness-nn"}` | 202 `{"id", "state": "queued", "sha", "check"}` |
 | `GET /v1/checks/{id}` | `{"id", "state", "sha", "check", "corpus", "conclusion": "success\|failure" (once done), "steps": [{"name", "outcome", "seconds"}], "error", "log_tail", ...}` |
 

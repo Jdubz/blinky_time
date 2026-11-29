@@ -145,6 +145,26 @@ def test_a_good_package_is_fetched_and_verified(service: FakeBuildService, tmp_p
     assert set(service.auth) == {"Bearer tok"}
 
 
+def test_a_package_with_the_esp32s3_images_is_fetched_whole(
+    service: FakeBuildService, tmp_path: Path
+) -> None:
+    """The build service packages every target (its worker): the S3's merged image and its app
+    image unpack and verify with the rest, and the record names the S3 image."""
+    s3 = {
+        "blinky-things-b220-esp32s3.bin": b"\xe9merged",
+        "blinky-things-b220-esp32s3.app.bin": b"\xe9app",
+    }
+    base = good_files()
+    manifest = json.loads(base["manifest.json"])
+    manifest["files"].update({n: hashlib.sha256(b).hexdigest() for n, b in s3.items()})
+    service.add("b1", tar_gz({**base, **s3, "manifest.json": json.dumps(manifest).encode()}))
+    rel = build_service.fetch("b1", tmp_path / "dl")
+    assert rel["esp32s3"] and Path(rel["esp32s3"]).name == "blinky-things-b220-esp32s3.bin"
+    assert (
+        tmp_path / "dl" / "b1" / "blinky-things-b220-esp32s3.app.bin"
+    ).read_bytes() == b"\xe9app"
+
+
 def test_a_package_with_a_dot_slash_prefix_is_fine(
     service: FakeBuildService, tmp_path: Path
 ) -> None:
