@@ -289,7 +289,7 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
                 if c["device"] == "dev-b"
             ]
             assert ("upload", "flash", "yes") in s3 and ("audio", "mic", "yes") in s3, s3
-            assert ("lights", "walk", "not applicable") in s3, s3
+            assert ("lights", "walk", "yes") in s3, s3  # its own region map since 2026-11-29
             assert ("interfaces", "ble stack", "yes") in s3, s3
             assert set(res["response"]["meta"]) == {"dev-a", "dev-b"}
         if workflow in (

@@ -456,11 +456,12 @@ async def test_ble_stack_is_judged_by_the_boards_own_report(
     assert got["result"] == result, got
 
 
-def test_the_s3_board_gets_every_check_but_the_walk() -> None:
+def test_the_s3_board_gets_every_check_the_walk_included() -> None:
     from blinky_server.testing import hardware_checks as hc
 
     b = hc.BOARDS["testbox_esp32"]
-    assert (b.platform, b.leds, b.regions, b.ble_stack) == ("esp32s3", 64, None, True)
+    assert (b.platform, b.leds, b.ble_stack) == ("esp32s3", 64, True)
+    assert b.regions and b.regions != hc.BOARDS["testbox_grid"].regions  # its own grid's map
     # A MAC id is never compared with json info's 16-hex `sn` (that's the nRF52840's FICR id).
     info = {"version": "b230", "millis": 1, "audioOverruns": 0, "audioSamplesLost": 0,
             "fps": 120, "maxFrameMs": 9, "platform": "esp32s3", "device": {"leds": 64},
@@ -472,7 +473,7 @@ def test_the_s3_board_gets_every_check_but_the_walk() -> None:
 async def test_a_board_without_a_region_map_still_checks_the_leds_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No camera view of the ESP32-S3's grid: the walk is not applicable, but `leds 40` must
+    """A board with no camera view of its LEDs: the walk is not applicable, but `leds 40` must
     still apply (the runtime override that lights and darkens the box's chips)."""
     from types import SimpleNamespace
 
@@ -491,7 +492,9 @@ async def test_a_board_without_a_region_map_still_checks_the_leds_override(
         return [d]
 
     monkeypatch.setattr(hc, "_chips", chips)
-    out = await hc._lights([MAC], {MAC: "testbox_esp32"}, None, 40)
+    unseen = hc.Board(platform="esp32s3", leds=64, regions=None)
+    monkeypatch.setitem(hc.BOARDS, "unseen_board", unseen)
+    out = await hc._lights([MAC], {MAC: "unseen_board"}, None, 40)
     assert [(c["name"], c["result"]) for c in out["checks"]] == [
         ("leds", "yes"),
         ("walk", "not applicable"),

@@ -128,13 +128,13 @@ BOARDS: dict[str, Board] = {
     ),
     # The XIAO ESP32-S3 Sense (PDM mic board and antenna fitted, owner 2026-11-27) with its own
     # 8x8 grid on D0 (fw#50, P3). Its checks count like the nRF52840's (docs/TEST_BOX.md,
-    # "ESP32-S3 flash and recovery"). No camera region map of its grid yet, so the lights walk
-    # is not applicable; every other check applies, audio included: no mic or no audio on it
-    # is a fault, not "no mic fitted".
+    # "ESP32-S3 flash and recovery"). The camera sees its grid too (its own region map, surveyed
+    # 2026-11-29), so it gets the lights walk like the nRF52840; every check applies, audio
+    # included: no mic or no audio on it is a fault, not "no mic fitted".
     "testbox_esp32": Board(
         platform="esp32s3",
         leds=64,
-        regions=None,
+        regions="~/.local/share/blinky-camera/regions-esp32-1000us.npz",
         ble_report=(("nus", r"\[BLE\] NUS connected=(?:yes|no) "),),
     ),
 }
