@@ -340,11 +340,11 @@ def missing_devices(devices: list[dict[str, Any]]) -> list[str]:
         if d["id"] not in ready and d.get("platform") in TEST_PLATFORMS and d.get("device_type")
     ]
     for cid, entry in chip_names().items():
-        d = by_id.get(cid)
-        if d is None:
+        chip = by_id.get(cid)
+        if chip is None:
             out.append(f"{entry} (not seen by the server)")
-        elif d["id"] not in ready and not d.get("device_type"):
-            out.append(f"{entry} ({d.get('platform')}, {d.get('state')}, unconfigured)")
+        elif chip["id"] not in ready and not chip.get("device_type"):
+            out.append(f"{entry} ({chip.get('platform')}, {chip.get('state')}, unconfigured)")
     return out
 
 
