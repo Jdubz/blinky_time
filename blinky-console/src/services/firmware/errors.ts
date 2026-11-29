@@ -12,9 +12,9 @@ export class FirmwareError extends Error {
 }
 
 /**
- * A stop that isn't a fault: the request can't be served for this device yet
- * (an ESP32-S3 over Bluetooth). Nothing was sent to the device; the page
- * shows it as information, not as an error.
+ * A stop that isn't a fault: the request can't be served for this device yet.
+ * Nothing was sent to the device; the page shows it as information, not as
+ * an error.
  */
 export class FirmwareNotice extends FirmwareError {
   constructor(message: string) {

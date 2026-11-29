@@ -2,7 +2,7 @@ import { WebBluetoothTransport } from '../transport/WebBluetoothTransport';
 import { WebSerialTransport } from '../transport/WebSerialTransport';
 import type { FlashInfo } from './deviceGates';
 import { DeviceLink } from './deviceLink';
-import { FirmwareError, FirmwareNotice } from './errors';
+import { FirmwareError } from './errors';
 import {
   checkAborted,
   finishAfterFlash,
@@ -12,6 +12,7 @@ import {
   type FlashUi,
 } from './flashFlow';
 import { CHUNK, OtaClient, type OtaStatus } from './otaClient';
+import type { OtaPlatform } from './otaManifest';
 import type { OtaRelease, ReleaseIndex } from './releases';
 import { reconnectApp } from './usbFlash';
 import { NRF52840_APP } from './usbIds';
@@ -30,24 +31,22 @@ import { NRF52840_APP } from './usbIds';
  * Desktop Chrome/Edge: USB or Bluetooth. Android Chrome: Bluetooth. iPhone:
  * a Web Bluetooth browser such as Bluefy (blinky-firmware's docs/WEB_FLASHER.md).
  *
- * nRF52840 only. Over USB the page has already told the chips apart
- * (usbUpdate.ts) and an ESP32-S3 goes to esp32Usb.ts; over Bluetooth an
- * ESP32-S3 is turned away with a notice (its Bluetooth update is not built
- * yet).
+ * The nRF52840 over USB or Bluetooth; the ESP32-S3 over Bluetooth (its own
+ * signed pair, written into its other app slot: blinky-firmware's
+ * docs/ESP32S3_OTA.md). Over USB the page has already told the chips apart
+ * (usbUpdate.ts) and an ESP32-S3 goes to esp32Usb.ts.
  */
 
 export type UpdateMethod = 'usb' | 'ble';
 
-export const BLE_S3_NOTICE = "Bluetooth update isn't available for this chip yet";
-
 /**
- * Signed OTA is the nRF52840's. Runs on the first `json info`, before any
- * confirmation, wait or download.
+ * Which chip's signed pair this update sends. Runs on the first `json info`,
+ * before any confirmation, wait or download.
  */
-export function otaPlatformGate(info: FlashInfo, method: UpdateMethod): void {
-  if (info.platform === 'nrf52840') return;
+export function otaPlatformGate(info: FlashInfo, method: UpdateMethod): OtaPlatform {
+  if (info.platform === 'nrf52840') return 'nrf52840';
   if (info.platform === 'esp32s3') {
-    if (method === 'ble') throw new FirmwareNotice(BLE_S3_NOTICE);
+    if (method === 'ble') return 'esp32s3';
     throw new FirmwareError('An ESP32-S3 is updated over USB with esptool, not through signed OTA');
   }
   throw new FirmwareError(
@@ -174,14 +173,14 @@ async function reopenAfterApply(
 }
 
 /**
- * `load` downloads and checks the release; it runs once the device has
- * answered as an nRF52840, before anything is sent to it. `usb`: a port the
+ * `load` downloads and checks the release's signed pair for the chip that
+ * answered (`json info` platform), before anything is sent to it. `usb`: a port the
  * page already opened and identified (usbUpdate.ts); without it the page
  * opens one here. The session is closed however this ends.
  */
 export async function updateDevice(
   method: UpdateMethod,
-  load: () => Promise<OtaRelease>,
+  load: (platform: OtaPlatform) => Promise<OtaRelease>,
   index: ReleaseIndex,
   ui: FlashUi,
   usb?: WebSerialTransport
@@ -190,8 +189,7 @@ export async function updateDevice(
     method === 'usb' ? (usb ? usbSession(usb) : await openUsb(ui)) : await openBle(ui);
   let closed = false;
   try {
-    otaPlatformGate(await session.link.info(), method);
-    const release = await load();
+    const release = await load(otaPlatformGate(await session.link.info(), method));
     checkAborted(ui);
     const before = await preflight(session.link, release, index, ui);
     let status = await session.client.status();
