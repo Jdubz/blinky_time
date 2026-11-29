@@ -265,7 +265,13 @@ class Cam:
         dead = [k for k, v in self.lit.items() if not v]
         if self.bleed and not dead:  # pixel 0,0 also lit its neighbour's region
             amb = [{"pixel": "0,0", "regions": [0, 1]}]
-            return {"ok": False, "dead": [], "unseen": [], "ambiguous": amb, "shared": {"1": ["0,0", "1,0"]}}
+            return {
+                "ok": False,
+                "dead": [],
+                "unseen": [],
+                "ambiguous": amb,
+                "shared": {"1": ["0,0", "1,0"]},
+            }
         return {"ok": not dead, "dead": dead, "unseen": [], "ambiguous": [], "shared": {}}
 
     async def close(self) -> None:
