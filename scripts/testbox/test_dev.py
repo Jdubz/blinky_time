@@ -568,7 +568,8 @@ def test_status_shows_what_waits_behind_dev_mode(capsys: pytest.CaptureFixture[s
     out = capsys.readouterr().out
     assert "box: DEV mode since" in out and "waiting behind dev mode: 1" in out
     assert "staging: ssssssssssss" in out and "preempted" in out and "dev.py mode queue" in out
-    assert "chip 0123456789AB testbox_grid: connected, b211" in out
+    assert "chip 0123456789ABCDEF testbox_grid (nrf52840): connected, b211" in out
+    assert "chip ESP unconfigured (esp32s3, informational): connected" in out
     assert "  frame_time: warn, streak 5/5: READY to block" in out
     assert "  fps: warn, streak 0/5, last warning b220-dev-abcdef01" in out
 
