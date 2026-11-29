@@ -365,7 +365,8 @@ def missing_check(
         return None
     if busy:
         return "busy", f"box busy, {', '.join(missing)} not connected: next pass"
-    if now - float(holder.get("missing_at") or 0.0) > MISSING_WAIT_S + 60:
+    stale = now - float(holder.get("missing_at") or 0.0) > MISSING_WAIT_S + 60
+    if stale or "missing_since" not in holder:
         holder["missing_since"] = now
     holder["missing_at"] = now
     since = float(holder["missing_since"])

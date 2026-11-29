@@ -1241,6 +1241,8 @@ def test_a_chip_missing_while_the_box_is_busy_is_not_counted() -> None:
     # Not looked at for an hour (yielding, a dev-mode hold): the wait starts again.
     assert staging.missing_check(m, gone, now=5000.0)[0] == "pending"
     assert staging.missing_check(m, [], now=5100.0) is None and m == {}
+    # A record with its last look but no start (a --retest dropped it): a new wait, no crash.
+    assert staging.missing_check({"missing_at": 5100.0}, gone, now=5150.0)[0] == "pending"
     g, srv = GitHub(), Server([HAT, {**S3, "state": "disconnected"}], {})
     srv.mode["busy"] = True
     state = staging.run_once(g, srv)

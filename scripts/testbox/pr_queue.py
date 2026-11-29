@@ -690,6 +690,7 @@ def retest(number: str) -> str:
     if item:
         item.pop("retry_at", None)
         item.pop("missing_since", None)
+        item.pop("missing_at", None)
         item["rig_errors"] = 0
     save_state(state)
     if had:
