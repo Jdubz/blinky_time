@@ -756,9 +756,13 @@ def cmd_status(server: Server) -> int:
     for line in report_mode(server("GET", "/api/box/mode")):
         say(line)
     for d in server("GET", "/api/devices"):
-        if d.get("platform") == "nrf52840":
+        # Every chip on the box is a test chip; the ESP32-S3s are checked with the nRF52840s but
+        # are informational, never in the verdict (staging.py, "the box's ESP32-S3").
+        if d.get("platform") in ("nrf52840", "esp32s3"):
+            info = ", informational" if d["platform"] == "esp32s3" else ""
             say(
-                f"chip {d['id'][:12]} {d.get('device_type') or 'unconfigured'}: {d.get('state')}, {d.get('version')}"
+                f"chip {d['id']} {d.get('device_type') or 'unconfigured'} ({d['platform']}{info}): "
+                f"{d.get('state')}, {d.get('version')}"
             )
     for s in (server("GET", "/api/work") or {}).get("in_flight") or []:
         say(
