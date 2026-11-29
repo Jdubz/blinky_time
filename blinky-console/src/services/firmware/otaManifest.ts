@@ -17,6 +17,18 @@ export const OTA_MANIFEST_LEN = 152;
 const MAGIC = 0x544f4c42; // "BLOT"
 const FORMAT = 1;
 export const BOARD_XIAO_NRF52840_SENSE = 1;
+/** blinky-firmware docs/ESP32S3_OTA.md: same manifest and key, its own board and load address. */
+export const BOARD_XIAO_ESP32S3_SENSE = 2;
+export const ESP32S3_APP_LOAD_ADDR = 0x10000;
+
+/** The chips signed OTA installs on (`json info` "platform"). */
+export type OtaPlatform = 'nrf52840' | 'esp32s3';
+
+/** Board id and load address a manifest for `platform` must carry (ota::loadAddrFor). */
+export const OTA_TARGETS: Record<OtaPlatform, { board: number; loadAddr: number }> = {
+  nrf52840: { board: BOARD_XIAO_NRF52840_SENSE, loadAddr: APP_START },
+  esp32s3: { board: BOARD_XIAO_ESP32S3_SENSE, loadAddr: ESP32S3_APP_LOAD_ADDR },
+};
 
 export interface OtaManifestFields {
   flags: number;
@@ -51,22 +63,23 @@ export function parseOtaManifest(bytes: Uint8Array): OtaManifestFields {
   };
 }
 
-/** Check the downloaded image against the manifest and the release it was listed under. */
+/** Check the downloaded image against the manifest, the release it was listed under, and the chip. */
 export async function checkImageAgainstManifest(
   image: Uint8Array<ArrayBuffer>,
   m: OtaManifestFields,
-  expectedBuild: number
+  expectedBuild: number,
+  platform: OtaPlatform = 'nrf52840'
 ): Promise<void> {
+  const target = OTA_TARGETS[platform];
   if (m.build !== expectedBuild) {
     throw new FirmwareError(
       `The update manifest is for build ${m.build}, but the release is b${expectedBuild}`
     );
   }
-  if (m.board !== BOARD_XIAO_NRF52840_SENSE)
-    throw new FirmwareError(`The update is for board ${m.board}`);
-  if (m.loadAddr !== APP_START) {
+  if (m.board !== target.board) throw new FirmwareError(`The update is for board ${m.board}`);
+  if (m.loadAddr !== target.loadAddr) {
     throw new FirmwareError(
-      `The update loads at ${hex32(m.loadAddr)}, not the application start ${hex32(APP_START)}`
+      `The update loads at ${hex32(m.loadAddr)}, not the application start ${hex32(target.loadAddr)}`
     );
   }
   if (m.size !== image.length) {
