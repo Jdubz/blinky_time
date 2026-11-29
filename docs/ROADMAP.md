@@ -91,9 +91,12 @@ Umbrella: [blinky-firmware#8](https://github.com/Jdubz/blinky-firmware/issues/8)
 ## P3: ESP32-S3
 
 Umbrella: [blinky-firmware#50](https://github.com/Jdubz/blinky-firmware/issues/50). Design: blinky-firmware `docs/NEXTGEN_ESP32S3_PLAN.md`. A XIAO ESP32-S3 Sense (mic board and antenna fitted) is on the test box since 2026-11-24 (`TEST_BOX.md`): connected, unconfigured, old firmware. The box's flash path and recovery for it are built (esptool over USB Serial/JTAG, through the single flash entry point; a crashing S3 is recovered by a full re-flash: `TEST_BOX.md`, "ESP32-S3 flash and recovery"). Since 2026-11-28 its image is in staging builds and candidates, the build service builds it for PR heads and the dev loop, and its hardware checks count toward `Hardware test (PR)` and `(staging)` like the nRF52840's.
-- Bring the build back.
-- Split the work across the two cores: the renderer never waits on audio.
+- Bring the build back. Done (2026-11-27).
+- Split the work across the two cores: the renderer never waits on audio. Built (blinky-firmware#156) and on (#158, 2026-11-29). Signed OTA built (#149). Next: a full signed OTA bench test with the bench key, then **render isolation** (core 0's load still slows the renderer on core 1: blinky-firmware `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: bench results").
 - Answer whether a frame-level onset NN fits the audio core *and beats SuperFlux on accuracy*.
+- **Low priority:**
+  - **Wi-Fi (owner, 2026-11-29).** Every S3 has an antenna, and we should use it as well as we can. Research and planning come first, no code until a plan is agreed: blinky-firmware `docs/NEXTGEN_ESP32S3_PLAN.md`, "Wi-Fi (roadmap)".
+  - **Frames dropping during an OTA update.** Accepted for now (owner, 2026-11-29); investigate later (the "flash writes stall both cores" risk in the same plan).
 
 Training as a Spark gpu_task (#305) and the mel front end (blinky-firmware#21) belong here. Don't change deployed-fleet code for it.
 
