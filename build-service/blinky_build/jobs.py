@@ -9,9 +9,11 @@
   <jobs>/<id>/build.log    the build's output                            (worker)
   <jobs>/<id>/package/     manifest.json, *.hex, *.uf2, *.bin            (worker, renamed in)
 
-``kind`` is ``build`` (a firmware build: the package) or ``check:<job>`` (one heavy CI job of
-the commit's workflow, checks.py: status.json carries its ``conclusion`` and ``steps``). A job
-recorded before kinds existed is a build.
+``kind`` is ``build`` (a firmware build: the package), ``build:bench`` (the same, every target
+built with ``--ota-bench-key``: firmware that trusts the bench OTA key, for signed-OTA bench
+tests on a test chip; blinky-firmware docs/ESP32S3_OTA.md) or ``check:<job>`` (one heavy CI job
+of the commit's workflow, checks.py: status.json carries its ``conclusion`` and ``steps``). A
+job recorded before kinds existed is a build.
 
 No status.json means queued; an unreadable one means failed.
 
@@ -34,6 +36,7 @@ from pathlib import Path
 
 ID_RE = re.compile(r"^[0-9a-z][0-9a-z-]{0,63}$")
 STATES = ("queued", "building", "done", "failed")
+BUILD_BENCH = "build:bench"
 LOG_TAIL_BYTES = 6000
 LOG_TAIL_LINES = 60
 MAX_JSON = 1 << 20
@@ -197,6 +200,8 @@ class JobStore:
             "duration_s": st.get("duration_s"),
         }
         kind = self.kind(meta)
+        if kind == BUILD_BENCH:
+            out["ota_bench_key"] = True
         if kind.startswith("check:"):
             out.pop("version")
             out["check"] = kind.split(":", 1)[1]
