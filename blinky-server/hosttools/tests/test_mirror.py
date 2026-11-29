@@ -182,3 +182,37 @@ def test_a_release_withdrawn_mid_mirror_aborts(world: dict[str, Any], tmp_path: 
     monkeypatch.setattr(fr, "tag_exists", tag_exists)
     with pytest.raises(fr.ReleaseError, match="b217 stopped being stable"):
         fr.mirror(tmp_path / "fw", keep=5)
+
+
+def with_s3_ota(rel: dict[str, Any], n: int, block_otam: str | None = None) -> dict[str, Any]:
+    """The ESP32-S3's signed OTA pair as blinky-firmware's signer adds it (docs/ESP32S3_OTA.md)."""
+    app, otam = f"blinky-things-b{n}-esp32s3.app.bin", f"blinky-things-b{n}-esp32s3.otam"
+    rel["assets"][app] = f"APP-{n}".encode()
+    rel["assets"][otam] = f"S3OTAM-{n}".encode()
+    for name in (app, otam):
+        rel["manifest"]["files"][name] = hashlib.sha256(rel["assets"][name]).hexdigest()
+    rel["manifest"]["esp32s3"] = {"app": app, "app_offset": 0x10000,
+                                  "otam": otam if block_otam is None else block_otam}
+    return rel
+
+
+def test_the_s3_signed_pair_is_downloaded_and_mirrored(world: dict[str, Any], tmp_path: Path) -> None:
+    with_s3_ota(world["rels"]["b217"], 217)
+    got = fr.download("b217", tmp_path / "dl")
+    assert got["esp32s3_app"].read_bytes() == b"APP-217"
+    assert got["esp32s3_otam"].read_bytes() == b"S3OTAM-217"
+    index = fr.mirror(tmp_path / "fw", keep=2)
+    files = index["releases"][0]["files"]
+    assert files["esp32s3_app"]["path"] == "b217/blinky-things-b217-esp32s3.app.bin"
+    assert files["esp32s3_otam"]["path"] == "b217/blinky-things-b217-esp32s3.otam"
+    for kind in ("esp32s3_app", "esp32s3_otam"):
+        assert hashlib.sha256((tmp_path / "fw" / files[kind]["path"]).read_bytes()).hexdigest() \
+            == files[kind]["sha256"]
+    assert "esp32s3_app" not in index["releases"][1]["files"]  # b216: not signed for the S3
+    assert fr.download("b216", tmp_path / "dl216")["esp32s3_otam"] is None
+
+
+def test_an_s3_otam_the_block_does_not_name_is_refused(world: dict[str, Any], tmp_path: Path) -> None:
+    with_s3_ota(world["rels"]["b217"], 217, block_otam="something-else.otam")
+    with pytest.raises(fr.ReleaseError, match="esp32s3 block names"):
+        fr.download("b217", tmp_path / "dl")

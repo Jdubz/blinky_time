@@ -63,6 +63,9 @@ class FlashTransport(enum.Enum):
     # ESP32-S3 over its USB Serial/JTAG: esptool resets it into the ROM download mode (no
     # BOOT button), writes and resets it back (firmware/esp32_flash.py).
     ESPTOOL = "esptool"
+    # ESP32-S3 over its NUS link: the firmware's signed OTA protocol (firmware/ble_ota.py),
+    # with the stable release's signed pair (blinky-firmware docs/ESP32S3_OTA.md).
+    BLE_OTA = "ble_ota"
 
 
 class VerifySubState(enum.Enum):
@@ -198,6 +201,10 @@ class TransportProbe:
     # ROM download mode is reachable through it whatever the firmware does (a crash too).
     has_usb_esp32: bool = False
 
+    # The image this job flashes carries a signed OTA pair (an ESP32-S3 image of a signed
+    # stable release, ``images.ota_pair``): an S3 reachable only over BLE can take it.
+    has_signed_ota: bool = False
+
 
 def select_transport(probe: TransportProbe) -> FlashTransport:
     """Pick the flash transport for a job. Pinned for the job's lifetime.
@@ -220,15 +227,23 @@ def select_transport(probe: TransportProbe) -> FlashTransport:
     was caused by the two transports racing; collapsing the choice to
     USB-when-available is exactly the point.
 
-    An ESP32-S3 (``probe.platform``) takes esptool over its USB Serial/JTAG port, and nothing
-    else: no UF2 bootloader, no BLE-DFU. Without the port → ``NoReachableTransport``.
+    An ESP32-S3 (``probe.platform``) takes esptool over its USB Serial/JTAG port (USB first,
+    as above), else signed OTA over its NUS link when it is in BLE app mode and the image has
+    a signed pair. No UF2 bootloader, no BLE-DFU. Otherwise → ``NoReachableTransport``.
     """
     if probe.platform == "esp32s3":
         if probe.has_usb_esp32:
             return FlashTransport.ESPTOOL
+        if probe.has_ble_app and probe.has_signed_ota:
+            return FlashTransport.BLE_OTA
+        if probe.has_ble_app:
+            raise NoReachableTransport(
+                "ESP32-S3 reachable only over BLE, and this image has no signed OTA pair: only "
+                "a signed stable release can be sent over BLE. Use USB, or deploy a signed release."
+            )
         raise NoReachableTransport(
-            "ESP32-S3 not reachable: its USB Serial/JTAG port is not enumerated (esptool is "
-            "its only flash path). Defer until it reappears."
+            "ESP32-S3 not reachable: no USB Serial/JTAG port and no BLE app link. Defer until "
+            "one reappears."
         )
     if probe.has_usb_app or probe.has_usb_dfu:
         return FlashTransport.UF2
