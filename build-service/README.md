@@ -27,6 +27,7 @@ Two containers share one job volume. Neither has a docker socket.
 | `GET /v1/healthz` (no auth) | `{"ok": true}` |
 | `POST /v1/builds`, JSON `{"repo": "Jdubz/blinky-firmware", "sha": "<40 hex>"}` | 202 `{"id", "state": "queued", "sha"}` |
 | `POST /v1/builds`, multipart `bundle` (file) + `sha` | the same |
+| either, plus `"ota_bench_key": true` (multipart field `ota_bench_key` = `1`) | a bench build: every target built with `scripts/build.sh --ota-bench-key`, firmware that trusts the bench OTA key (blinky-firmware `docs/ESP32S3_OTA.md`, "Bench test"). Kind `build:bench`, cached apart from the plain build of the sha; its view has `"ota_bench_key": true` |
 | `GET /v1/builds/{id}` | `{"id", "state": "queued\|building\|done\|failed", "sha", "version", "error", "log_tail", ...}` |
 | `GET /v1/builds/{id}/package` | `.tar.gz` of `manifest.json`, `*.hex`, `*.uf2`, `*.bin` (the `staging-firmware-<sha>` artifact's files); 409 until done |
 | `POST /v1/checks`, JSON `{"repo": "Jdubz/blinky-firmware", "sha": "<40 hex>", "check": "tracker-harness" \| "tracker-harness-nn"}` | 202 `{"id", "state": "queued", "sha", "check"}` |

@@ -4,12 +4,14 @@ flash it to the box's test chips and run only the checks the change needs, in mi
 CI. Run it on the box from inside a blinky-firmware checkout (or with --repo PATH).
 
   dev.py try [REF] [--hw] [--tracks a,b] [--health MIN] [--pace] [--camera] [--wip]
+             [--ota-bench-key]
       everything in one command: enters dev mode if the box isn't in it (and says so), builds,
       flashes, runs the info check plus the ones asked for (--hw: the blocking hardware
       checks, as a PR head gets them), and prints a short report
   dev.py mode dev|queue [--note TEXT] [--preempt]
   dev.py status                       the mode, the queue, the chips, each strict rule's streak
-  dev.py build [REF] [--wip]          prints the build id
+  dev.py build [REF] [--wip] [--ota-bench-key]   prints the build id
+  dev.py fetch BUILD_ID [--out DIR]   the build's package files (default ./dev-firmware-<id>)
   dev.py flash BUILD_ID [--otam FILE]   --otam: ESP32-S3s take the build's app by signed OTA
   dev.py test CHECK...                info | health[=MIN] | validate=a,b | pace[=a,b] | cmd=c1;c2
   dev.py test --hw [--phases P,..] [--expect VERSION] [--regions MAP] [--lights-brightness N]
@@ -30,6 +32,11 @@ The box stays in dev mode until you switch it back (``dev.py mode queue``): no e
 owner's decision. While it is in dev mode the hardware runners (staging, PR queue) hold their
 work, which `status` shows.
 
+--ota-bench-key: every target built with scripts/build.sh --ota-bench-key, firmware that trusts
+the bench OTA key instead of the release key, for signed-OTA bench tests (blinky-firmware
+docs/ESP32S3_OTA.md, "Bench test"). The build service keeps it apart from the plain build of the
+same commit. `fetch` gets a build's files, e.g. the ESP32-S3 app to sign with the bench key.
+
 Every run's report ends with the strict rules (blinky-server testing/strict_rules.py): the bench
 gate's limits, non-blocking warnings until the owner makes each one block. `status` shows how
 many builds in a row each has passed (readiness).
@@ -49,6 +56,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -211,15 +219,20 @@ class BuildService:
         except (urllib.error.URLError, OSError) as e:
             raise DevError(f"the build service isn't answering: {e}") from e
 
-    def submit_sha(self, sha: str) -> dict[str, Any]:
-        body = json.dumps({"repo": GH_REPO, "sha": sha}).encode()
+    def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
+        req: dict[str, Any] = {"repo": GH_REPO, "sha": sha}
+        if bench:
+            req["ota_bench_key"] = True
+        body = json.dumps(req).encode()
         rec: dict[str, Any] = self._call("POST", "/v1/builds", body, "application/json")
         return rec
 
-    def submit_bundle(self, bundle: Path, sha: str) -> dict[str, Any]:
+    def submit_bundle(self, bundle: Path, sha: str, bench: bool = False) -> dict[str, Any]:
         boundary = uuid.uuid4().hex
+        disp = f"--{boundary}\r\nContent-Disposition: form-data; "
         parts = [
-            f'--{boundary}\r\nContent-Disposition: form-data; name="sha"\r\n\r\n{sha}\r\n'.encode(),
+            f'{disp}name="sha"\r\n\r\n{sha}\r\n'.encode(),
+            *([f'{disp}name="ota_bench_key"\r\n\r\n1\r\n'.encode()] if bench else []),
             (
                 f'--{boundary}\r\nContent-Disposition: form-data; name="bundle"; '
                 f'filename="{sha[:12]}.bundle"\r\nContent-Type: application/octet-stream\r\n\r\n'
@@ -234,6 +247,31 @@ class BuildService:
     def get(self, build_id: str) -> dict[str, Any]:
         rec: dict[str, Any] = self._call("GET", f"/v1/builds/{build_id}")
         return rec
+
+    def package(self, build_id: str, out: Path) -> list[Path]:
+        """GET /v1/builds/{id}/package: its flat files written into ``out``."""
+        req = urllib.request.Request(
+            f"{self.url}/v1/builds/{build_id}/package",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r, tempfile.TemporaryFile() as tmp:
+                shutil.copyfileobj(r, tmp)
+                tmp.seek(0)
+                with tarfile.open(fileobj=tmp, mode="r:gz") as tar:
+                    members = tar.getmembers()
+                    bad = [m.name for m in members if not m.isfile() or "/" in m.name]
+                    if bad:
+                        raise DevError(f"build {build_id}: the package has non-flat entries {bad}")
+                    out.mkdir(parents=True, exist_ok=True)
+                    tar.extractall(out, members=members, filter="data")
+        except urllib.error.HTTPError as e:
+            raise ServiceError(
+                f"the build service answered {e.code}: {_detail(e.read())}", e.code
+            ) from e
+        except (urllib.error.URLError, OSError, tarfile.TarError) as e:
+            raise DevError(f"build {build_id}: the package download failed: {e}") from e
+        return sorted(out / m.name for m in members)
 
 
 # -- git ---------------------------------------------------------------------------------------
@@ -350,13 +388,16 @@ def resolve(repo: Repo, ref: str | None, wip: bool) -> str:
     return repo.rev("HEAD")
 
 
-def submit(repo: Repo, svc: BuildService, sha: str) -> dict[str, Any]:
+def submit(repo: Repo, svc: BuildService, sha: str, bench: bool = False) -> dict[str, Any]:
     """Send sha to the build service: by sha when it is on a remote branch, else as a bundle on
-    the merge-base with origin/staging, then origin/master (on a 409). Returns its record."""
+    the merge-base with origin/staging, then origin/master (on a 409). Returns its record.
+    ``bench``: built with --ota-bench-key."""
     repo.fetch()
+    if bench:
+        say("building with --ota-bench-key: the firmware trusts the bench OTA key")
     if repo.on_remote(sha):
         say(f"{sha[:12]} is on a branch of {GH_REPO}: building it by sha")
-        return svc.submit_sha(sha)
+        return svc.submit_sha(sha, bench)
     tried: list[tuple[str, str]] = []  # (branch, base) the service lacked
     bases = [(b, repo.merge_base(sha, f"origin/{b}")) for b in BRANCHES]
     with tempfile.TemporaryDirectory(prefix="dev-bundle-") as td:
@@ -367,7 +408,7 @@ def submit(repo: Repo, svc: BuildService, sha: str) -> dict[str, Any]:
             size = path.stat().st_size
             say(f"bundle {base[:12]}..{sha[:12]} (merge-base with origin/{branch}, {size} bytes)")
             try:
-                return svc.submit_bundle(path, sha)
+                return svc.submit_bundle(path, sha, bench)
             except BaseMissing as e:
                 say(f"  {e}")
                 tried.append((branch, base))
@@ -420,9 +461,11 @@ def wait_build(svc: BuildService, build_id: str, wait_s: float = BUILD_WAIT_S) -
         time.sleep(POLL_S)
 
 
-def build(repo: Repo, svc: BuildService, ref: str | None, wip: bool) -> dict[str, Any]:
+def build(
+    repo: Repo, svc: BuildService, ref: str | None, wip: bool, bench: bool = False
+) -> dict[str, Any]:
     sha = resolve(repo, ref, wip)
-    rec = submit(repo, svc, sha)
+    rec = submit(repo, svc, sha, bench)
     done = wait_build(svc, started(rec, sha))
     say(f"build {done['id']}: {done.get('version')}")
     return done
@@ -812,7 +855,7 @@ def cmd_try(args: argparse.Namespace, server: Server, svc: BuildService, repo: R
     sha = resolve(repo, args.ref, args.wip)
     devices = chips(server, args.device)
     st = ensure_dev(server, args.note or f"dev.py try {sha[:8]}", args.preempt)
-    rec = submit(repo, svc, sha)
+    rec = submit(repo, svc, sha, args.ota_bench_key)
     done = wait_build(svc, started(rec, sha))
     st = wait_dev(server, st)
     res = flash(server, str(done["id"]), devices)
@@ -856,6 +899,10 @@ def main(argv: list[str] | None = None, server: Server = http) -> int:
     b = sub.add_parser("build", help="build a commit on the build service")
     b.add_argument("ref", nargs="?")
     b.add_argument("--wip", action="store_true", help="build the dirty working tree")
+    b.add_argument("--ota-bench-key", action="store_true", help="firmware trusting the bench key")
+    g = sub.add_parser("fetch", help="download a build's package files")
+    g.add_argument("build_id")
+    g.add_argument("--out", type=Path, help="directory (default ./dev-firmware-<id>)")
     f = sub.add_parser("flash", help="flash a build to the box's test chips (dev mode)")
     f.add_argument("build_id")
     f.add_argument("--device", action="append")
@@ -886,6 +933,7 @@ def main(argv: list[str] | None = None, server: Server = http) -> int:
     y.add_argument("--pace", action="store_true", help="the music and beat-pace check")
     y.add_argument("--camera", action="store_true", help="then camera_review.py on the tracks")
     y.add_argument("--wip", action="store_true", help="build the dirty working tree")
+    y.add_argument("--ota-bench-key", action="store_true", help="firmware trusting the bench key")
     y.add_argument("--note")
     y.add_argument(
         "--preempt",
@@ -932,11 +980,16 @@ def main(argv: list[str] | None = None, server: Server = http) -> int:
                     say(line)
                 ok = ok and bool(res.get("passed"))
             return 0 if ok else 1
+        if args.cmd == "fetch":
+            out = args.out or Path(f"dev-firmware-{args.build_id}")
+            for path in BuildService(*build_config()).package(args.build_id, out):
+                say(str(path))
+            return 0
         repo = Repo(args.repo)
         repo.check_origin()
         svc = BuildService(*build_config())
         if args.cmd == "build":
-            build(repo, svc, args.ref, args.wip)
+            build(repo, svc, args.ref, args.wip, args.ota_bench_key)
             return 0
         return cmd_try(args, server, svc, repo)
     except DevError as e:

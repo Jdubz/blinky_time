@@ -453,15 +453,22 @@ async def _staging_build(sha: str, download_dir: Path) -> dict[str, Any]:
 
 
 @durable.step
-async def _dev_build(build_id: str, download_dir: Path) -> dict[str, Any]:
+async def _dev_build(
+    build_id: str, download_dir: Path, ota_manifest: str | None = None
+) -> dict[str, Any]:
+    """The verified dev package's record; with ``ota_manifest``, its ESP32-S3 OTA pair too.
+    Built here, in the step, so a replay after a restart reuses the recorded files (#325)."""
     rel = await asyncio.to_thread(fetch_dev_build, build_id, download_dir)
     esp32 = rel.get("esp32s3")
-    return {
+    rel = {
         **rel,
         "hex": str(rel["hex"]),
         "uf2": str(rel.get("uf2", "")),
         "esp32s3": str(esp32) if esp32 else None,
     }
+    if ota_manifest is not None:
+        rel = _with_ota_pair(rel, bytes.fromhex(ota_manifest))
+    return rel
 
 
 def _with_ota_pair(rel: dict[str, Any], otam: bytes) -> dict[str, Any]:
@@ -645,9 +652,7 @@ async def run_deploy(
 
         if dev_build is not None:
             job.progress_message = "Fetching and verifying the dev build"
-            rel = await _dev_build(dev_build, download_dir)
-            if ota_manifest is not None:
-                rel = _with_ota_pair(rel, bytes.fromhex(ota_manifest))
+            rel = await _dev_build(dev_build, download_dir, ota_manifest)
         elif staging_sha is not None:
             job.progress_message = "Downloading and verifying the staging build"
             rel = await _staging_build(staging_sha, download_dir)
