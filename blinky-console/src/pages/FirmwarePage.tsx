@@ -257,9 +257,9 @@ export function FirmwarePage({ onClose, onActiveChange }: FirmwarePageProps) {
       } else {
         info = await updateDevice(
           method,
-          async () => {
+          async platform => {
             ui.progress(`Downloading and checking ${entry.tag}`, null);
-            const release = await loadOtaRelease(entry).catch(err => {
+            const release = await loadOtaRelease(entry, undefined, platform).catch(err => {
               throw filesFailed(err);
             });
             addLog(

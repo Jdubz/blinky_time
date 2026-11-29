@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { FirmwareError } from './errors';
 import { checkEsp32Image } from './esp32Image';
-import { checkImageAgainstManifest, parseOtaManifest, type OtaManifestFields } from './otaManifest';
+import {
+  checkImageAgainstManifest,
+  parseOtaManifest,
+  type OtaManifestFields,
+  type OtaPlatform,
+} from './otaManifest';
 import { validateUf2 } from './uf2';
 
 /**
@@ -37,8 +42,16 @@ export const ReleaseEntrySchema = z.object({
       // 0x0), from the first release that builds the S3 on. A release without
       // it isn't available for an ESP32-S3.
       esp32s3: FileSchema.optional(),
+      // The ESP32-S3's signed OTA pair (its app image and its .otam), once the
+      // release is signed for it (blinky-firmware docs/ESP32S3_OTA.md).
+      esp32s3_app: FileSchema.optional(),
+      esp32s3_otam: FileSchema.optional(),
     })
-    .refine(f => !!f.bin === !!f.otam, 'a release lists bin and otam together or neither'),
+    .refine(f => !!f.bin === !!f.otam, 'a release lists bin and otam together or neither')
+    .refine(
+      f => !!f.esp32s3_app === !!f.esp32s3_otam,
+      'a release lists esp32s3_app and esp32s3_otam together or neither'
+    ),
 });
 export type ReleaseEntry = z.infer<typeof ReleaseEntrySchema>;
 
@@ -142,9 +155,18 @@ export async function loadVerifiedRelease(
   return { entry, uf2 };
 }
 
-/** Whether the updater can install this release (it ships a signed OTA pair). */
-export function isOtaRelease(entry: ReleaseEntry): boolean {
-  return !!entry.files.bin && !!entry.files.otam;
+/** The release's signed OTA pair for a chip, if it ships one. */
+function otaPair(entry: ReleaseEntry, platform: OtaPlatform) {
+  const f = entry.files;
+  return platform === 'esp32s3'
+    ? { image: f.esp32s3_app, manifest: f.esp32s3_otam }
+    : { image: f.bin, manifest: f.otam };
+}
+
+/** Whether the updater can install this release on `platform` (it ships its signed OTA pair). */
+export function isOtaRelease(entry: ReleaseEntry, platform: OtaPlatform = 'nrf52840'): boolean {
+  const pair = otaPair(entry, platform);
+  return !!pair.image && !!pair.manifest;
 }
 
 /** A release's raw image and signed manifest, checked. Only {@link loadOtaRelease} makes one. */
@@ -163,12 +185,15 @@ export interface OtaRelease {
  */
 export async function loadOtaRelease(
   entry: ReleaseEntry,
-  baseUrl: string = firmwareBaseUrl()
+  baseUrl: string = firmwareBaseUrl(),
+  platform: OtaPlatform = 'nrf52840'
 ): Promise<OtaRelease> {
-  const { bin, otam } = entry.files;
+  const { image: bin, manifest: otam } = otaPair(entry, platform);
   if (!bin || !otam) {
     throw new FirmwareError(
-      `${entry.tag} was published before signed updates and can't be installed from here`
+      platform === 'esp32s3'
+        ? `${entry.tag} isn't signed for the ESP32-S3, so it can't be installed on it from here`
+        : `${entry.tag} was published before signed updates and can't be installed from here`
     );
   }
   const [image, manifest] = await Promise.all([
@@ -176,7 +201,7 @@ export async function loadOtaRelease(
     fetchVerified(baseUrl, otam),
   ]);
   const fields = parseOtaManifest(manifest);
-  await checkImageAgainstManifest(image, fields, entry.build);
+  await checkImageAgainstManifest(image, fields, entry.build, platform);
   return { entry, image, manifest, fields };
 }
 
