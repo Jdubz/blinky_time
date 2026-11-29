@@ -431,6 +431,22 @@ def test_a_failed_flash_fails_its_own_chip_and_the_run() -> None:
     got = {c["device"]: c for c in hc.flash_checks(["grid", s3], dep, result, ev, "rule")}
     assert got["grid"]["result"] == hc.YES and "another chip" in got["grid"]["evidence"]
     assert got[s3]["result"] == hc.NO and "esptool: timeout" in got[s3]["evidence"]
+    # Failed after the flash (the post-deploy verify): every chip's flash said ok, so none is
+    # told apart from the flash results; every chip fails with the verify's message.
+    late = {
+        "status": "error",
+        "failed_step": "verify",
+        "message": f"{s3[:12]}: version b240, want b241-dev-abcd1234",
+        "steps": {
+            "flash": {
+                "status": "ok",
+                "per_device": {"grid": {"flash": "ok"}, s3[:12]: {"flash": "ok"}},
+            }
+        },
+    }
+    result, ev = hc.judge_deploy(late, {"grid": "b240", s3: "b239"})
+    got = hc.flash_checks(["grid", s3], late, result, ev, "rule")
+    assert [c["result"] for c in got] == [hc.NO, hc.NO] and "want b241" in got[1]["evidence"]
     ok = {"status": "ok", "version": "b241-dev-abcd1234"}
     assert [c["result"] for c in hc.flash_checks(["grid", s3], ok, hc.YES, "fine", "r")] == [
         hc.YES,

@@ -1806,10 +1806,14 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
 def flash_checks(
     device_ids: list[str], dep: dict[str, Any], result: str, ev: str, rule: str
 ) -> list[dict[str, Any]]:
-    """Each chip's flash check. A failed deploy fails the chips whose own flash failed; a chip
-    flashed and verified in it passes (one deploy flashes every chip, one at a time)."""
-    flash = (dep.get("steps") or {}).get("flash") or {}
-    per = (flash.get("detail") or flash).get("per_device") or {}
+    """Each chip's flash check. A deploy that failed at its flash step fails the chips whose own
+    flash failed, and a chip flashed and verified in it passes (one deploy flashes every chip,
+    one at a time). Failed at any other step (the settings, the post-deploy verify), it fails
+    every chip, its message saying which: the flash step's results say "ok" for all of them."""
+    per: dict[str, Any] = {}
+    if dep.get("failed_step") == "flash":
+        flash = (dep.get("steps") or {}).get("flash") or {}
+        per = (flash.get("detail") or flash).get("per_device") or {}
     out = []
     for i in device_ids:
         mine = per.get(i[:12]) or {}  # flash_devices keys its results by the id's first 12
