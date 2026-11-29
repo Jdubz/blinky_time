@@ -142,6 +142,13 @@ RUNNER = "staging"  # this runner's name in the box's hardware queue (PUT /api/b
 REPORT_STALE_S = 10 * 60
 TOOLING_REPO = "Jdubz/blinky_time"  # where a strict rule's "ready to block" issue goes
 READY_TITLE = "Ready to enable strict rule: {}"
+# The box's chips, {USB serial: device config entry} (blinky-server testing/box_config.py):
+# private, on the box. A chip's serial and MAC are private too (docs/TEST_BOX.md), and every
+# status and comment this posts is on a public repo, so public text names a chip by its entry.
+CHIPS_FILE = HOME / ".config" / "blinky" / "devices" / "box_chips.json"
+# A chip id the box doesn't list, in the forms the server gives them: a MAC (the ESP32-S3's
+# USB serial) or a 16-hex-digit serial (the nRF52840's).
+CHIP_ID_RE = re.compile(r"\b(?:[0-9A-F]{2}:){5}[0-9A-F]{2}\b|\b(?=[0-9]*[A-F])[0-9A-F]{16}\b")
 
 Gh = Callable[..., str]
 
@@ -161,6 +168,32 @@ def gh(*args: str, stdin: str | None = None) -> str:
 
 def gh_json(gh_: Gh, *args: str) -> Any:
     return json.loads(gh_(*args) or "null")
+
+
+def chip_names() -> dict[str, str]:
+    """{chip id: its name in public text}: the box's chips (CHIPS_FILE), each by its entry.
+    Missing or unreadable: none (CHIP_ID_RE still catches a whole id)."""
+    try:
+        data = json.loads(CHIPS_FILE.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        log(f"[FALLBACK] {CHIPS_FILE} unreadable ({e}): chips named by pattern only")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if not str(k).startswith("_") and k}
+
+
+def public(text: str, names: dict[str, str] | None = None) -> str:
+    """``text`` with no chip serial or MAC: each of the box's chips (and the prefixes the reports
+    shorten an id to: 17, 12 and 8 characters) by its entry, any other whole chip id as "a
+    chip". For everything posted to GitHub."""
+    for cid, name in (chip_names() if names is None else names).items():
+        for n in sorted({len(cid), 17, 12, 8}, reverse=True):
+            if 8 <= n <= len(cid):  # a whole token only: never inside a sha
+                text = re.sub(rf"(?<![0-9A-Za-z]){re.escape(cid[:n])}(?![0-9A-Za-z])", name, text)
+    return CHIP_ID_RE.sub("a chip", text)
 
 
 # -- the server --------------------------------------------------------------------------------
@@ -430,7 +463,7 @@ def post_status(
         "-f",
         f"context={context}",
         "-f",
-        f"description={description[:140]}",
+        f"description={public(description)[:140]}",
     ]
     if url:
         args += ["-f", f"target_url={url}"]
@@ -799,7 +832,7 @@ def response_line(dev: str, meta: dict[str, Any]) -> str:
 
 def upsert_comment(gh_: Gh, number: str, header: str, body: str) -> str | None:
     """The comment on issue/PR ``number`` whose first line is ``header``: updated in place,
-    else added. Returns its URL."""
+    else added, with no chip serial or MAC in it (public). Returns its URL."""
     raw = gh_(
         "api",
         "--paginate",
@@ -817,7 +850,7 @@ def upsert_comment(gh_: Gh, number: str, header: str, body: str) -> str | None:
         ),
         None,
     )
-    payload = json.dumps({"body": body})
+    payload = json.dumps({"body": public(body)})
     if found:
         got = _gh_stdin(
             gh_, payload, "-X", "PATCH", f"repos/{GH_REPO}/issues/comments/{found['id']}"
