@@ -1455,7 +1455,7 @@ class FleetManager:
                 return
             job.transition(FlashJobState.VERIFYING)
             failure = await self._verify_ble_ota(
-                transport, protocol, job.expected_version, reconnect=link == "ble"
+                transport, protocol, job.expected_version, reconnect=link == "ble", device=device
             )
             if failure:
                 job.set_error(failure)
@@ -1484,11 +1484,14 @@ class FleetManager:
         protocol: DeviceProtocol,
         expected_version: str | None,
         reconnect: bool = True,
+        device: Device | None = None,
     ) -> str | None:
         """After ``ota commit``: None once the device runs ``expected_version`` and has confirmed
         the image, else why not (a version that stays the old one: the image rolled back).
         ``reconnect``: drop the link first (NUS). The serial link is kept: reopening the port
-        could reset the chip before it confirms the image, which would roll it back."""
+        could reset the chip before it confirms the image, which would roll it back.
+        ``device`` takes the new image's ``json info`` (version, uptime): a kept serial link sees
+        no reconnect, which is what would refresh them otherwise."""
         if reconnect:
             with contextlib.suppress(Exception):
                 await transport.disconnect()
@@ -1502,7 +1505,10 @@ class FleetManager:
                 if version is None or (
                     expected_version is not None and version != expected_version
                 ):
-                    version = extract_version(await protocol.get_info())
+                    info = await protocol.get_info()
+                    version = extract_version(info)
+                    if device is not None and version:
+                        device.apply_info(info)
                     if expected_version is not None and version != expected_version:
                         last_error = f"device reports {version}, expected {expected_version}"
                         continue

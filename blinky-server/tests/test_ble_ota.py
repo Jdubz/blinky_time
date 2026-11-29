@@ -371,6 +371,8 @@ async def test_asked_for_ota_a_usb_s3_takes_the_pair_over_serial(fleet: FleetMan
     assert job.state is FlashJobState.COMPLETED, job.error
     assert job.transport is FlashTransport.SERIAL_OTA
     assert dev.image == "valid" and dev.is_connected
+    # No reconnect on the kept link: the record takes the new image's json info itself.
+    assert fleet._devices[MAC].version == NEW
     assert MAC not in fleet._reconnect_blackout
 
 
