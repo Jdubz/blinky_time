@@ -191,6 +191,15 @@ def state_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "pr-queue.json"
 
 
+@pytest.fixture(autouse=True)
+def chips_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The box's box_chips.json (staging.CHIPS_FILE, which the missing-chip check reads): none
+    by default, so the box's real one never reaches a test."""
+    # The staging module pr_queue imported (test_staging.py loads its own copy under the name).
+    monkeypatch.setitem(prq.missing_devices.__globals__, "CHIPS_FILE", tmp_path / "box_chips.json")
+    return tmp_path / "box_chips.json"
+
+
 RUN_ONCE = prq.run_once
 
 
@@ -598,6 +607,23 @@ def test_no_test_device_waits() -> None:
         g.on(A1)[-1] == ("pending", "no test device connected to the box") and srv.submitted == []
     )
     assert len(g.on(A1)) == 2
+
+
+def test_a_test_chip_not_connected_holds_the_head_then_fails_it() -> None:
+    gone = {"id": "02:00:5E:10:00:01", "state": "error", "platform": "esp32s3",
+            "device_type": "testbox_esp32"}  # fmt: skip
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    srv.devices = [GRID, gone]
+    run(g, srv, b)
+    assert srv.submitted == []
+    assert g.on(A1)[-1] == ("pending", "waiting for testbox_esp32 (esp32s3, error) to connect")
+    state = prq.load_state()
+    state["queue"]["5"]["missing_since"] -= prq.missing_check.__globals__["MISSING_WAIT_S"] + 60
+    prq.save_state(state)
+    run(g, srv, b)
+    st, desc = g.on(A1)[-1]
+    assert st == "failure" and "testbox_esp32 (esp32s3, error)" in desc and srv.submitted == []
+    assert prq.load_state()["reported"]["5"] == A1
 
 
 def test_github_down_is_a_retry_and_touches_nothing() -> None:
