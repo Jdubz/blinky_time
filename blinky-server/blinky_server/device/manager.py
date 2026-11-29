@@ -14,7 +14,7 @@ from typing import Any, Literal, overload
 from .. import systemd_notify, telemetry
 from ..ble.advertiser import FleetBroadcaster
 from ..firmware import ble_dfu as _ble_dfu_mod
-from ..firmware import images
+from ..firmware import ble_ota, images
 from ..firmware._guard import (
     enter_orchestrator_context,
     reset_orchestrator_context,
@@ -32,6 +32,7 @@ from ..firmware.flash_job import (
     select_transport,
 )
 from ..firmware.uf2_upload import _uf2_write_impl_for_job, uf2_drive_present, usb_serial_of_port
+from ..firmware.utils import extract_version
 from ..firmware.verify import run_verify
 from ..transport.base import Transport
 from ..transport.discovery import (
@@ -120,6 +121,20 @@ UF2_RETRY_SETTLE_S = 60.0
 # reboot, the firmware's boot): those answer again within seconds.
 ESP32_RECOVERY_GRACE_S = 180.0
 ESP32_PLATFORM = "esp32s3"
+# BLE OTA (_run_ble_ota_flash): ~1.5 MB in 512-byte chunks over NUS, with the transfer capped;
+# verify covers the restart and the device's confirmation of the new image at 60 s of uptime.
+BLE_OTA_TRANSFER_TIMEOUT_S = 1800.0
+BLE_OTA_VERIFY_POLL_S = 5.0
+BLE_OTA_VERIFY_POLLS = 48  # 240 s
+BLE_OTA_HOLD_S = BLE_OTA_TRANSFER_TIMEOUT_S + BLE_OTA_VERIFY_POLLS * BLE_OTA_VERIFY_POLL_S
+
+
+def _build_of(version: str | None) -> int | None:
+    """The build number of a version string (``b250``, ``b250-1a2b3c4d``); None without one."""
+    if not version or not version.startswith("b"):
+        return None
+    digits = version[1:].split("-", 1)[0]
+    return int(digits) if digits.isdigit() else None
 
 
 def _create_transport(disc: DiscoveredDevice) -> Transport:
@@ -994,7 +1009,7 @@ class FleetManager:
                 job.set_error(mismatch)
                 job.transition(FlashJobState.FAILED)
                 return
-            probe = self._build_transport_probe(job.device_id)
+            probe = self._build_transport_probe(job.device_id, job.firmware_path)
             try:
                 transport = select_transport(probe)
             except NoReachableTransport as exc:
@@ -1009,6 +1024,8 @@ class FleetManager:
                 await self._run_ble_dfu_flash(job)
             elif transport is FlashTransport.ESPTOOL:
                 await self._run_esp32_flash(job)
+            elif transport is FlashTransport.BLE_OTA:
+                await self._run_ble_ota_flash(job)
             else:
                 # Exhaustiveness guard — if FlashTransport gains a variant,
                 # we want a loud error, not a silent fallthrough.
@@ -1355,6 +1372,131 @@ class FleetManager:
             job.set_error("verify did not converge within 5 minutes")
             job.transition(FlashJobState.FAILED)
 
+    async def _run_ble_ota_flash(self, job: FlashJob) -> None:
+        """Signed-OTA branch of ``_run_flash_job``: an ESP32-S3 that only BLE reaches
+        (blinky-firmware docs/ESP32S3_OTA.md, ``firmware/ble_ota.py``).
+
+        The image's signed pair (``images.ota_pair``) goes over the device's NUS link to its
+        running app, which verifies it, writes its other app slot and restarts into it. The
+        radio protections are the BLE-DFU branch's (broadcaster stopped, discovery paused,
+        reconnect held). Verify reconnects over NUS until ``json info`` reports the expected
+        version, then waits for the device to confirm the image (``ota status`` image
+        "valid", at its 60 s mark): before that, any reset rolls it back to the old slot.
+        """
+        device = self._devices.get(job.device_id)
+        if device is None:
+            job.set_error(f"device {job.device_id} disappeared between selection and write")
+            job.transition(FlashJobState.FAILED)
+            return
+        if device.transport.transport_type != "ble":
+            job.set_error(
+                f"BLE OTA needs the NUS link, got {device.transport.transport_type!r} "
+                "(transport selector bug)"
+            )
+            job.transition(FlashJobState.FAILED)
+            return
+        pair = images.ota_pair(job.firmware_path)
+        if pair is None:
+            job.set_error(f"{job.firmware_path} has no usable signed OTA pair")
+            job.transition(FlashJobState.FAILED)
+            return
+        app, otam = pair
+        build = _build_of(job.expected_version)
+        try:
+            ble_ota.check_pair(app, otam, build)
+        except ble_ota.OtaError as e:
+            job.set_error(f"BLE OTA pair refused: {e}")
+            job.transition(FlashJobState.FAILED)
+            return
+
+        broadcaster_was_running = self.broadcaster is not None and self.broadcaster.is_running
+        if broadcaster_was_running and self.broadcaster is not None:
+            try:
+                await self.broadcaster.stop()
+            except Exception:
+                log.exception("flash job %s: broadcaster.stop() raised", job.job_id)
+            if self.broadcaster is not None and self.broadcaster.is_running:
+                job.set_error(
+                    "broadcaster did not stop cleanly: refusing BLE OTA under radio contention"
+                )
+                job.transition(FlashJobState.FAILED)
+                return
+        self.pause_discovery()
+        self.hold_reconnect(job.device_id, BLE_OTA_HOLD_S)
+        transport = device.transport
+        protocol = device.protocol
+        try:
+            job.transition(FlashJobState.WRITING)
+            try:
+                if not transport.is_connected:
+                    await transport.connect()
+                await asyncio.wait_for(
+                    ble_ota.run_ota(
+                        protocol, app, otam, expected_build=build, progress=job.record_progress
+                    ),
+                    timeout=BLE_OTA_TRANSFER_TIMEOUT_S,
+                )
+            except (ble_ota.OtaError, TimeoutError, ConnectionError, OSError) as e:
+                job.set_error(f"BLE OTA failed: {e}")
+                job.transition(FlashJobState.FAILED)
+                return
+            job.transition(FlashJobState.VERIFYING)
+            failure = await self._verify_ble_ota(transport, protocol, job.expected_version)
+            if failure:
+                job.set_error(failure)
+                job.transition(FlashJobState.FAILED)
+                return
+            job.transition(FlashJobState.COMPLETED)
+        finally:
+            # PRESENT BLE devices hold no GATT connection between commands.
+            with contextlib.suppress(Exception):
+                await transport.disconnect()
+            self.resume_discovery()
+            self.resume_reconnect(job.device_id)
+            if broadcaster_was_running and self.broadcaster is not None:
+                try:
+                    await self.broadcaster.start()
+                except Exception:
+                    log.exception(
+                        "flash job %s: failed to restart broadcaster after BLE OTA", job.job_id
+                    )
+
+    async def _verify_ble_ota(
+        self, transport: Transport, protocol: DeviceProtocol, expected_version: str | None
+    ) -> str | None:
+        """After ``ota commit``: None once the device runs ``expected_version`` and has confirmed
+        the image, else why not (a version that stays the old one: the image rolled back)."""
+        with contextlib.suppress(Exception):
+            await transport.disconnect()
+        version: str | None = None
+        last_error = "no answer"
+        for _ in range(BLE_OTA_VERIFY_POLLS):
+            await asyncio.sleep(BLE_OTA_VERIFY_POLL_S)
+            try:
+                if not transport.is_connected:
+                    await transport.connect()
+                if version is None or (
+                    expected_version is not None and version != expected_version
+                ):
+                    version = extract_version(await protocol.get_info())
+                    if expected_version is not None and version != expected_version:
+                        last_error = f"device reports {version}, expected {expected_version}"
+                        continue
+                status = await ble_ota.ota_status(protocol)
+            except (ble_ota.OtaError, TimeoutError, ConnectionError, OSError, ValueError) as e:
+                last_error = str(e) or type(e).__name__
+                with contextlib.suppress(Exception):
+                    await transport.disconnect()
+                continue
+            image = status.get("image")
+            if image == "valid":
+                return None
+            if image != "pending-verify":
+                return f"device runs {version} but its image state is {image!r}"
+            last_error = f"{version} not confirmed yet (pending-verify)"
+        waited = BLE_OTA_VERIFY_POLLS * BLE_OTA_VERIFY_POLL_S
+        return f"BLE OTA verify did not converge in {waited:.0f}s: {last_error}"
+
     async def _uf2_drive_outcome(self, usb_sn: str | None) -> Literal["absent", "left", "stayed"]:
         """Where the chip's UF2 drive stands once a write attempt has returned.
 
@@ -1657,7 +1799,9 @@ class FleetManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await anomaly_task
 
-    def _build_transport_probe(self, device_id: str) -> TransportProbe:
+    def _build_transport_probe(
+        self, device_id: str, firmware_path: Path | None = None
+    ) -> TransportProbe:
         """Snapshot which interfaces reach this device *right now*.
 
         Three signals:
@@ -1706,6 +1850,15 @@ class FleetManager:
             and device.transport.transport_type == "serial"
             and Path(device.transport.address).exists()
         )
+        # Only asked for an ESP32-S3 that BLE alone reaches (it re-reads both files).
+        has_signed_ota = (
+            device is not None
+            and device.platform == ESP32_PLATFORM
+            and has_ble_app
+            and not has_usb_esp32
+            and firmware_path is not None
+            and images.ota_pair(firmware_path) is not None
+        )
         return TransportProbe(
             has_usb_app=has_usb_app,
             has_ble_dfu_advert=has_ble_dfu_advert,
@@ -1713,6 +1866,7 @@ class FleetManager:
             has_usb_dfu=has_usb_dfu,
             platform=device.platform if device is not None else "nrf52840",
             has_usb_esp32=has_usb_esp32,
+            has_signed_ota=has_signed_ota,
         )
 
     async def start(self) -> None:

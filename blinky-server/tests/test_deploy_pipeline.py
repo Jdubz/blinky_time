@@ -673,3 +673,38 @@ async def test_esp32_targets_and_no_esp32_image_is_refused_before_flashing(
     )
     assert result["failed_step"] == "release" and "no ESP32-S3 image" in result["message"]
     assert flashed == [] and fleet.recovery is None
+
+
+async def test_a_signed_releases_s3_ota_pair_is_stored_with_its_image(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """blinky-firmware docs/ESP32S3_OTA.md: the release client's esp32s3_app/esp32s3_otam go
+    beside the stored S3 image, where an S3 that only BLE reaches takes them."""
+    from blinky_server.firmware import images
+
+    app = bytes([0xE9]) + bytes(range(255)) * 4
+    merged = bytearray(b"\xff" * (0x10000 + len(app)))
+    merged[0], merged[12:14] = 0xE9, b"\x09\x00"
+    merged[0x10000:] = app
+    paths = {}
+    for name, body in (("hex", b":00000001FF\n" * 200), ("esp32s3", bytes(merged)),
+                       ("esp32s3_app", app), ("esp32s3_otam", b"M" * 152)):  # fmt: skip
+        paths[name] = tmp_path / name
+        paths[name].write_bytes(body)
+    out = {"tag": "b215", "stable": True, "uf2": "x", "version": STABLE_VERSION,
+           **{k: str(v) for k, v in paths.items()}}  # fmt: skip
+    monkeypatch.setattr(dp.subprocess, "run", _fake_run(json.dumps(out)))
+
+    async def flash(_fleet: Any, ids: list[str], fw: Path, _job: Any) -> dict[str, Any]:
+        return {"status": "ok", "message": "flashed"}
+
+    def store(p: Path, tag: str) -> Path:
+        return images.store(p.read_bytes(), version=tag, stable=True, source="deploy").path
+
+    result = await dp.run_deploy(
+        _fleet(), FakeJob(), release_tag=None, device_ids=["esp"], download_dir=tmp_path,
+        store_firmware=store, flash=flash, settle_s=0.0,
+    )  # fmt: skip
+    assert result["status"] == "ok", result
+    s3 = images.for_platform(Path(result["steps"]["store"]["firmware_path"]), "esp32s3")
+    assert s3 is not None and images.ota_pair(s3.path) == (app, b"M" * 152)

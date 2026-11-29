@@ -19,7 +19,10 @@ A release is a GitHub Release of blinky-firmware tagged `b<N>` whose assets are:
   signed, blinky-things-b<N>.bin + blinky-things-b<N>.otam. [blinky_time: and, once
   blinky-firmware builds it (P3), the ESP32-S3's merged flash image
   blinky-things-b<N>-esp32s3.bin: optional, but when the manifest lists it, it is
-  downloaded and verified like the rest, and returned as "esp32s3".] Channels:
+  downloaded and verified like the rest, and returned as "esp32s3". Once signed
+  (blinky-firmware docs/ESP32S3_OTA.md), the S3's signed OTA pair too: its app image
+  (the "esp32s3" block's "app") and blinky-things-b<N>-esp32s3.otam (its "otam"),
+  returned as "esp32s3_app" / "esp32s3_otam" and mirrored for the console's updater.] Channels:
   candidate  pre-release `b<N>` (CI-built, not yet gated)
   stable     full release `b<N>` + tag `stable-b<N>`; the latest stable is
              the release GitHub marks "Latest" (rollback = re-mark an older one)
@@ -80,6 +83,24 @@ def sha256(path):
 def esp32s3_name(n):
     """The ESP32-S3 merged flash image's asset name (written at 0x0 by hosttools/esp32_flash.py)."""
     return f"blinky-things-b{n}-esp32s3.bin"
+
+
+# [blinky_time: the ESP32-S3's signed OTA manifest (blinky-firmware docs/ESP32S3_OTA.md).]
+def esp32s3_otam_name(n):
+    return f"blinky-things-b{n}-esp32s3.otam"
+
+
+def esp32s3_ota_names(manifest, n, name):
+    """(app, otam) asset names of a release whose ESP32-S3 app is signed for OTA, else None.
+    The "esp32s3" block must name exactly the otam blinky-firmware's signer writes."""
+    files = manifest.get("files") or {}
+    block = manifest.get("esp32s3") or {}
+    if esp32s3_otam_name(n) not in files:
+        return None
+    if block.get("otam") != esp32s3_otam_name(n) or not block.get("app") or block["app"] not in files:
+        raise ReleaseError(f"{name}: lists {esp32s3_otam_name(n)} but its esp32s3 block names "
+                           f"otam {block.get('otam')!r}, app {block.get('app')!r}")
+    return block["app"], esp32s3_otam_name(n)
 
 
 # [blinky_time: the manifest's "esp32s3" block (blinky-firmware's packaging) must describe the
@@ -297,7 +318,10 @@ def download(tag, out_dir):
     listed_ota = [name for name in ota_names if name in files]
     if listed_ota and len(listed_ota) != len(ota_names):
         raise ReleaseError(f"{tag}: manifest lists {listed_ota} but not both OTA files")
-    names = required + listed_ota + ([s3] if s3 in files else [])
+    s3_ota = esp32s3_ota_names(manifest, n, tag)
+    names = required + listed_ota + ([s3] if s3 in files else []) + list(s3_ota or [])
+    for name in s3_ota or []:
+        (out_dir / name).unlink(missing_ok=True)
     gh("release", "download", tag, "--dir", str(out_dir),
        *[a for name in names for a in ("--pattern", name)], "-R", repo_slug())
     for name in names:
@@ -317,6 +341,8 @@ def download(tag, out_dir):
         "bin": out_dir / ota_names[0] if listed_ota else None,
         "otam": out_dir / ota_names[1] if listed_ota else None,
         "esp32s3": out_dir / s3 if s3 in files else None,
+        "esp32s3_app": out_dir / s3_ota[0] if s3_ota else None,
+        "esp32s3_otam": out_dir / s3_ota[1] if s3_ota else None,
         "manifest": manifest,
         "stable": is_stable(tag),
     }
@@ -355,6 +381,11 @@ def mirror_entry(tag, manifest, published_at, url):
     s3 = esp32s3_name(n)
     if s3 in files:
         entry["files"]["esp32s3"] = {"path": f"{tag}/{s3}", "sha256": files[s3]}
+    # [blinky_time: the ESP32-S3's signed OTA pair, once signed, for the console's updater.]
+    s3_ota = esp32s3_ota_names(manifest, n, tag)
+    if s3_ota:
+        for kind, name in zip(("esp32s3_app", "esp32s3_otam"), s3_ota):
+            entry["files"][kind] = {"path": f"{tag}/{name}", "sha256": files[name]}
     return entry
 
 
@@ -429,6 +460,8 @@ def main():
             r = download(args.tag or latest_stable_tag(), args.out)
             print(json.dumps({"tag": r["tag"], "stable": r["stable"], "hex": str(r["hex"]),
                               "uf2": str(r["uf2"]), "esp32s3": _opt(r["esp32s3"]),
+                              "esp32s3_app": _opt(r["esp32s3_app"]),
+                              "esp32s3_otam": _opt(r["esp32s3_otam"]),
                               "version": r["manifest"]["version"]}))
         elif args.cmd == "download-staging":
             r = download_staging(args.sha, args.out)

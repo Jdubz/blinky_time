@@ -480,7 +480,9 @@ def _store_build(
 ) -> tuple[Path, Path | None]:
     """The build's hex, and its ESP32-S3 image when it has one, stored and linked (the hex is
     what the deploy names; each chip takes its platform's image). ESP32-S3 targets and no
-    ESP32-S3 image: refused before anything is flashed."""
+    ESP32-S3 image: refused before anything is flashed. A signed stable release's ESP32-S3
+    OTA pair is stored with its image (``images.attach_ota``): an S3 that only BLE reaches
+    takes it (``FlashTransport.BLE_OTA``)."""
     if esp32_targets and not rel.get("esp32s3"):
         raise DeployError(
             "release",
@@ -498,6 +500,13 @@ def _store_build(
         images.link(firmware, s3)
     except ValueError as e:
         raise DeployError("store", str(e)) from e
+    if rel.get("esp32s3_app") and rel.get("esp32s3_otam"):
+        try:
+            images.attach_ota(
+                s3, Path(rel["esp32s3_app"]).read_bytes(), Path(rel["esp32s3_otam"]).read_bytes()
+            )
+        except (ValueError, OSError) as e:
+            raise DeployError("store", f"ESP32-S3 OTA pair: {e}") from e
     return firmware, s3
 
 
