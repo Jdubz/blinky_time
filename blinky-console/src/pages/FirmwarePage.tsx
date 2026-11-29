@@ -1,26 +1,32 @@
 /**
  * FirmwarePage (#firmware) — update ONE device to a stable release, straight
  * from the browser over USB (Bluetooth is built but hidden: BLE_UPDATES_ENABLED;
- * no blinky-server), through the
- * device's own signed-OTA path (services/firmware/otaFlash.ts). Releases come
- * from the stable-release mirror the console deploy publishes; every check
- * lives in services/firmware. See blinky-firmware's docs/WEB_FLASHER.md.
+ * no blinky-server). The page tells the chip apart by itself (`json info`
+ * "platform", services/firmware/usbUpdate.ts): an nRF52840 goes through its
+ * own signed-OTA path (otaFlash.ts), an ESP32-S3 through esptool over its USB
+ * Serial/JTAG (esp32Usb.ts). Releases come from the stable-release mirror the
+ * console deploy publishes; every check lives in services/firmware. See
+ * blinky-firmware's docs/WEB_FLASHER.md.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWakeLock } from '../hooks/useWakeLock';
 import type { Confirmation, FlashInfo } from '../services/firmware/deviceGates';
-import { FirmwareError } from '../services/firmware/errors';
+import { FirmwareError, FirmwareNotice } from '../services/firmware/errors';
+import { pickEsp32Port, recoverEsp32OverUsb } from '../services/firmware/esp32Usb';
 import type { FlashUi, SettleWatch } from '../services/firmware/flashFlow';
 import { bleUpdateSupported, updateDevice, type UpdateMethod } from '../services/firmware/otaFlash';
 import {
   fetchReleaseIndex,
+  hasEsp32Image,
   isOtaRelease,
+  loadEsp32Release,
   loadOtaRelease,
   loadVerifiedRelease,
   type ReleaseEntry,
   type ReleaseIndex,
 } from '../services/firmware/releases';
 import { recoverOverUsb, usbFlashSupported } from '../services/firmware/usbFlash';
+import { filesFailed, updateOverUsb } from '../services/firmware/usbUpdate';
 
 type Mode = 'update' | 'recover';
 
@@ -32,10 +38,24 @@ type Mode = 'update' | 'recover';
  */
 export const BLE_UPDATES_ENABLED = false;
 
-/** Releases offered for a mode: updates need the signed OTA pair; recovery uses the UF2. */
+/**
+ * Releases offered for a mode. Updates: the nRF52840's signed OTA pair or the
+ * ESP32-S3 image (the chip is only known once it is connected). Recovery: any
+ * (every release has the nRF52840 UF2).
+ */
 function selectable(index: ReleaseIndex | null, mode: Mode): ReleaseEntry[] {
   if (!index) return [];
-  return mode === 'update' ? index.releases.filter(isOtaRelease) : index.releases;
+  return mode === 'update'
+    ? index.releases.filter(r => isOtaRelease(r) || hasEsp32Image(r))
+    : index.releases;
+}
+
+/** Which chips a release can go on in this mode, when it isn't both. */
+function chipNote(r: ReleaseEntry, mode: Mode): string {
+  const nrf = mode === 'recover' || isOtaRelease(r);
+  const s3 = hasEsp32Image(r);
+  if (nrf && s3) return '';
+  return nrf ? ' — nRF52840 only' : ' — ESP32-S3 only';
 }
 
 interface LogLine {
@@ -54,7 +74,11 @@ interface PendingConfirm {
   resolve: (ok: boolean) => void;
 }
 
-type Outcome = { ok: true; info: FlashInfo } | { ok: false; error: string } | null;
+type Outcome =
+  | { ok: true; info: FlashInfo }
+  | { ok: false; error: string }
+  | { ok: false; notice: string }
+  | null;
 
 function fmtDate(iso: string): string {
   const d = new Date(iso);
@@ -199,39 +223,65 @@ export function FirmwarePage({ onClose, onActiveChange }: FirmwarePageProps) {
         }),
     };
 
-    const filesFailed = (err: unknown) =>
-      new FirmwareError(
-        `The firmware files did not pass their checks, so nothing was sent to the device: ${
-          err instanceof Error ? err.message : String(err)
-        }`
-      );
     try {
-      ui.progress(`Downloading and checking ${entry.tag}`, null);
       let info: FlashInfo;
       if (mode === 'recover') {
+        ui.progress(`Downloading and checking ${entry.tag}`, null);
         const release = await loadVerifiedRelease(entry).catch(err => {
           throw filesFailed(err);
         });
-        addLog(`${entry.version}: checksum and image layout verified`);
+        addLog(`${entry.version}: UF2 checksum and image layout verified`);
         // Cancel pressed during the download: stop before any device interaction.
         if (abort.signal.aborted) throw new FirmwareError('Cancelled');
-        info = await recoverOverUsb(release, ui);
-      } else {
-        const release = await loadOtaRelease(entry).catch(err => {
-          throw filesFailed(err);
+        // An nRF52840 shows its XIAO-SENSE drive; an ESP32-S3 has none and is
+        // chosen by its USB port, then found through its ROM bootloader.
+        info = await recoverOverUsb(release, ui, {
+          label: 'No drive: choose its USB port',
+          pick: pickEsp32Port,
+          recover: port =>
+            recoverEsp32OverUsb(
+              port,
+              entry,
+              e => {
+                ui.progress(`Downloading and checking the ESP32-S3 image of ${e.tag}`, null);
+                return loadEsp32Release(e).catch(err => {
+                  throw filesFailed(err);
+                });
+              },
+              ui
+            ),
         });
-        addLog(
-          `${entry.version}: checksums and signed manifest verified (${release.image.length} bytes)`
+      } else if (method === 'usb') {
+        // Connect first: the chip decides which files are downloaded.
+        info = await updateOverUsb(entry, index, ui);
+      } else {
+        info = await updateDevice(
+          method,
+          async () => {
+            ui.progress(`Downloading and checking ${entry.tag}`, null);
+            const release = await loadOtaRelease(entry).catch(err => {
+              throw filesFailed(err);
+            });
+            addLog(
+              `${entry.version}: checksums and signed manifest verified (${release.image.length} bytes)`
+            );
+            return release;
+          },
+          index,
+          ui
         );
-        if (abort.signal.aborted) throw new FirmwareError('Cancelled');
-        info = await updateDevice(method, release, index, ui);
       }
       addLog(`Done: ${info.device.name ?? info.device.id} is running ${entry.version}`);
       setOutcome({ ok: true, info });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      addLog(message, 'error');
-      setOutcome({ ok: false, error: message });
+      if (err instanceof FirmwareNotice) {
+        addLog(message);
+        setOutcome({ ok: false, notice: message });
+      } else {
+        addLog(message, 'error');
+        setOutcome({ ok: false, error: message });
+      }
     } finally {
       setRunning(false);
       setCommitted(false);
@@ -280,7 +330,7 @@ export function FirmwarePage({ onClose, onActiveChange }: FirmwarePageProps) {
       {index?.latest && mode === 'update' && offered.length === 0 && (
         <div className="shell-warning">
           None of the published releases can be installed from the browser yet: they were released
-          before signed updates.
+          before signed updates and before ESP32-S3 builds.
         </div>
       )}
 
@@ -293,6 +343,7 @@ export function FirmwarePage({ onClose, onActiveChange }: FirmwarePageProps) {
                 <option key={r.tag} value={r.tag}>
                   {r.tag}
                   {r.tag === index.latest ? ' — latest stable' : ''} ({fmtDate(r.published_at)})
+                  {chipNote(r, mode)}
                 </option>
               ))}
             </select>
@@ -343,7 +394,7 @@ export function FirmwarePage({ onClose, onActiveChange }: FirmwarePageProps) {
                 }
               }}
             />
-            Device stuck in update mode (it shows up as a USB drive named XIAO-SENSE)
+            Device won&apos;t start, or is stuck in update mode (shows a USB drive named XIAO-SENSE)
           </label>
 
           {!running && (
@@ -434,7 +485,12 @@ export function FirmwarePage({ onClose, onActiveChange }: FirmwarePageProps) {
           {outcome.info.version}.
         </div>
       )}
-      {outcome && !outcome.ok && <div className="fw-result fw-result-bad">{outcome.error}</div>}
+      {outcome && !outcome.ok && 'error' in outcome && (
+        <div className="fw-result fw-result-bad">{outcome.error}</div>
+      )}
+      {outcome && !outcome.ok && 'notice' in outcome && (
+        <div className="fw-result">{outcome.notice}</div>
+      )}
 
       {log.length > 0 && (
         <section className="fw-log">

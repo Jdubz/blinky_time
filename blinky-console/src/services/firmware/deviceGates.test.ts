@@ -57,10 +57,24 @@ describe('preflightBlockers', () => {
     expect(preflightBlockers(info())).toEqual([]);
   });
 
-  it('refuses an unconfigured device, other platforms and a missing serial', () => {
+  it('passes a configured ESP32-S3', () => {
+    expect(preflightBlockers(info({ platform: 'esp32s3', sn: '00000100105E0002' }))).toEqual([]);
+  });
+
+  it('refuses an unconfigured device, unknown platforms and a missing serial', () => {
     expect(preflightBlockers(info({ device: { configured: false } }))[0]).toMatch(/unconfigured/);
-    expect(preflightBlockers(info({ platform: 'esp32s3' }))[0]).toMatch(/not nrf52840/);
+    expect(preflightBlockers(info({ platform: 'rp2040' }))[0]).toMatch(
+      /"rp2040", not one of nrf52840, esp32s3/
+    );
     expect(preflightBlockers(info({ sn: '' }))[0]).toMatch(/serial/);
+  });
+
+  it('holds an ESP32-S3 to the same refusals', () => {
+    const s3 = { platform: 'esp32s3' };
+    expect(preflightBlockers(info({ ...s3, device: { configured: false } }))[0]).toMatch(
+      /unconfigured/
+    );
+    expect(preflightBlockers(info({ ...s3, sn: '' }))[0]).toMatch(/serial/);
   });
 });
 
@@ -116,6 +130,14 @@ describe('postFlashCheck', () => {
     expect(r.failures.join('\n')).toMatch(/different chip/);
     expect(r.failures.join('\n')).toMatch(/unconfigured/);
     expect(r.failures.join('\n')).toMatch(/Bluetooth did not start/);
+  });
+
+  it('after a whole-chip erase (ESP32-S3 recovery), no config is a warning, not a failure', () => {
+    const after = info({ version: expected, device: { configured: false } });
+    const r = postFlashCheck(after, after, expected, { erased: true });
+    expect(r.failures).toEqual([]);
+    expect(r.warnings.join('\n')).toMatch(/erased, so it has no device configuration/);
+    expect(postFlashCheck(after, after, expected).failures.join('\n')).toMatch(/unconfigured/);
   });
 
   it('warns on low fps and overruns', () => {

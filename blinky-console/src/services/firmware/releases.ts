@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { FirmwareError } from './errors';
+import { checkEsp32Image } from './esp32Image';
 import { checkImageAgainstManifest, parseOtaManifest, type OtaManifestFields } from './otaManifest';
 import { validateUf2 } from './uf2';
 
@@ -32,6 +33,10 @@ export const ReleaseEntrySchema = z.object({
       uf2: FileSchema,
       bin: FileSchema.optional(),
       otam: FileSchema.optional(),
+      // The ESP32-S3's merged flash image (blinky-things-b<N>-esp32s3.bin, at
+      // 0x0), from the first release that builds the S3 on. A release without
+      // it isn't available for an ESP32-S3.
+      esp32s3: FileSchema.optional(),
     })
     .refine(f => !!f.bin === !!f.otam, 'a release lists bin and otam together or neither'),
 });
@@ -173,6 +178,38 @@ export async function loadOtaRelease(
   const fields = parseOtaManifest(manifest);
   await checkImageAgainstManifest(image, fields, entry.build);
   return { entry, image, manifest, fields };
+}
+
+/** Whether a release carries the ESP32-S3 image. */
+export function hasEsp32Image(entry: ReleaseEntry): boolean {
+  return !!entry.files.esp32s3;
+}
+
+/** A release's ESP32-S3 image, checked. Only {@link loadEsp32Release} makes one. */
+export interface Esp32Release {
+  entry: ReleaseEntry;
+  image: Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * Download a release's ESP32-S3 merged image and check it before anything
+ * touches a device: sha256 against the index, then the same structure checks
+ * blinky-server runs before an esptool write (ESP32-S3 image at 0x0,
+ * partition table, an ESP32-S3 app in its app partition).
+ */
+export async function loadEsp32Release(
+  entry: ReleaseEntry,
+  baseUrl: string = firmwareBaseUrl()
+): Promise<Esp32Release> {
+  const file = entry.files.esp32s3;
+  if (!file) {
+    throw new FirmwareError(
+      `${entry.tag} has no ESP32-S3 image, so it isn't available for this chip`
+    );
+  }
+  const image = await fetchVerified(baseUrl, file);
+  checkEsp32Image(image);
+  return { entry, image };
 }
 
 /** Build number of a firmware version string (`b216-1a2b3c4d`, `b216`); null if it has none. */

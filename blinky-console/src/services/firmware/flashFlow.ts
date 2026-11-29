@@ -131,17 +131,22 @@ export async function preflight(
  * it returns once the device is verified and saved, and watches the first
  * minute in the background (watchFirstMinute), reporting only a restart.
  * Owns the link: `close` runs when the watch ends, or right away on failure.
+ *
+ * `erased`: the whole chip was erased first (ESP32-S3 recovery), so it comes
+ * back unconfigured on default settings: that is reported, not failed, and
+ * there are no saved settings to restore.
  */
 export async function finishAfterFlash(
   link: DeviceLink,
   before: FlashInfo | null,
   expectedVersion: string,
   ui: FlashUi,
-  close: () => Promise<void>
+  close: () => Promise<void>,
+  opts: { erased?: boolean } = {}
 ): Promise<FlashInfo> {
   let after: FlashInfo;
   try {
-    after = await verifyAndSave(link, before, expectedVersion, ui);
+    after = await verifyAndSave(link, before, expectedVersion, ui, opts.erased ?? false);
   } catch (err) {
     await close();
     throw err;
@@ -156,16 +161,23 @@ async function verifyAndSave(
   link: DeviceLink,
   before: FlashInfo | null,
   expectedVersion: string,
-  ui: FlashUi
+  ui: FlashUi,
+  erased: boolean
 ): Promise<FlashInfo> {
   ui.progress('Checking the updated device', null);
   const after = await link.info();
   // A recovery (device found already in its bootloader) has no "before":
   // identity can't be compared, everything else still is.
-  const { failures, warnings } = postFlashCheck(before ?? after, after, expectedVersion);
+  const { failures, warnings } = postFlashCheck(before ?? after, after, expectedVersion, {
+    erased,
+  });
   warnings.forEach(w => ui.log(w, 'warn'));
   if (failures.length) throw new FirmwareError(`The update did not verify: ${failures.join('; ')}`);
   ui.log(`Device reports ${after.version}`);
+  if (erased) {
+    ui.log('The chip was erased, so its runtime settings are the release defaults already');
+    return after;
+  }
 
   await link.command('restore_runtime_settings');
   await link.command('save');

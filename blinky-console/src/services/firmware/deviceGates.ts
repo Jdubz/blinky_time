@@ -54,10 +54,23 @@ export function parseFlashInfo(raw: unknown): FlashInfo {
   return parsed.data;
 }
 
+/**
+ * The chips this page updates (`json info` "platform"): the nRF52840 through
+ * its signed OTA or UF2 bootloader, the ESP32-S3 over USB with esptool.
+ */
+export const SUPPORTED_PLATFORMS = ['nrf52840', 'esp32s3'] as const;
+export type Platform = (typeof SUPPORTED_PLATFORMS)[number];
+
+export function isSupportedPlatform(p: string): p is Platform {
+  return (SUPPORTED_PLATFORMS as readonly string[]).includes(p);
+}
+
 /** Hard refusals: the device must not be flashed from here. */
 export function preflightBlockers(info: FlashInfo): string[] {
   const out: string[] = [];
-  if (info.platform !== 'nrf52840') out.push(`platform is "${info.platform}", not nrf52840`);
+  if (!isSupportedPlatform(info.platform)) {
+    out.push(`platform is "${info.platform}", not one of ${SUPPORTED_PLATFORMS.join(', ')}`);
+  }
   if (!info.sn) out.push('the device reports no hardware serial number');
   if (!info.device.configured) {
     out.push(
@@ -76,7 +89,8 @@ export function uptimeWaitMs(info: FlashInfo): number {
 export type Confirmation =
   | { kind: 'reinstall'; message: string }
   | { kind: 'downgrade'; message: string }
-  | { kind: 'settings-reset'; message: string };
+  | { kind: 'settings-reset'; message: string }
+  | { kind: 'erase'; message: string };
 
 /**
  * What the operator must explicitly accept before flashing `target` over the
@@ -131,7 +145,8 @@ export interface PostFlashResult {
 export function postFlashCheck(
   before: FlashInfo,
   after: FlashInfo,
-  expectedVersion: string
+  expectedVersion: string,
+  opts: { erased?: boolean } = {}
 ): PostFlashResult {
   const failures: string[] = [];
   const warnings: string[] = [];
@@ -146,8 +161,16 @@ export function postFlashCheck(
       `device id is ${after.device.id ?? 'missing'}, was ${before.device.id} (identity lost?)`
     );
   }
-  if (!after.device.configured)
+  if (!after.device.configured && opts.erased) {
+    // An ESP32-S3 recovery erases the whole chip, NVS included (as the
+    // server's does): no config is the expected result, not a failure.
+    warnings.push(
+      'the chip was erased, so it has no device configuration (safe mode): restore its ' +
+        'configuration before using it'
+    );
+  } else if (!after.device.configured) {
     failures.push('device came up unconfigured (config lost or quarantined)');
+  }
   if (after.audioOverruns === undefined || after.audioSamplesLost === undefined) {
     failures.push('missing audio overrun counters');
   }

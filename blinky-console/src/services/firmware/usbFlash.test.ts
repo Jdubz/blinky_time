@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FirmwareError } from './errors';
 import type { FlashUi } from './flashFlow';
 import type { VerifiedRelease } from './releases';
 import { deliverUf2, parseInfoUf2, reconnectApp } from './usbFlash';
+import { ESP32S3_USB_JTAG } from './usbIds';
 
 const INFO_OK =
   'UF2 Bootloader 0.8.0-10-g4c5faae lib/nrfx (v2.0.0)\r\nModel: Seeed XIAO nRF52840\r\n' +
@@ -163,5 +165,75 @@ describe('reconnectApp, cancel', () => {
     const u = { ...ui(() => 'Choose USB device'), signal: abort.signal };
     await expect(reconnectApp(null, u)).rejects.toThrow('Cancelled');
     expect(port.close).toHaveBeenCalled();
+  });
+});
+
+describe('deliverUf2, a device with no drive (ESP32-S3)', () => {
+  it('hands back the port chosen through the port route, writing and committing nothing', async () => {
+    const port = { getInfo: () => ({ usbVendorId: 0x303a, usbProductId: 0x1001 }) } as SerialPort;
+    const pick = vi.fn(async () => port);
+    const u = ui((prompt, labels) => {
+      expect(prompt).toMatch(/ESP32-S3 devices never show one/);
+      return labels.find(l => l.startsWith('No drive'))!;
+    });
+    await expect(
+      deliverUf2(release, u, { label: 'No drive: choose its USB port', pick })
+    ).resolves.toBe(port);
+    expect(u.events).not.toContain('committed');
+  });
+
+  it('asks again when the port picked is not an ESP32-S3', async () => {
+    let round = 0;
+    const u = ui(() => {
+      if (++round > 1) throw new Error('stop');
+      return 'No drive: choose its USB port';
+    });
+    const pick = async (): Promise<SerialPort> => {
+      throw new FirmwareError('That is an nRF52840 device.');
+    };
+    await expect(
+      deliverUf2(release, u, { label: 'No drive: choose its USB port', pick })
+    ).rejects.toThrow('stop');
+    expect(u.events).toContain('log:error:That is an nRF52840 device.');
+  });
+
+  it('is not offered without a port route', async () => {
+    const u = ui((_p, labels) => {
+      expect(labels.some(l => l.startsWith('No drive'))).toBe(false);
+      throw new Error('stop');
+    });
+    await expect(deliverUf2(release, u)).rejects.toThrow('stop');
+  });
+});
+
+describe('reconnectApp, ESP32-S3', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('polls only ports with the USB identity it is given', async () => {
+    vi.useFakeTimers();
+    const nrf = { getInfo: () => ({ usbVendorId: 0x2886, usbProductId: 0x8045 }), open: vi.fn() };
+    const s3 = {
+      getInfo: () => ({ usbVendorId: 0x303a, usbProductId: 0x1001 }),
+      open: vi.fn(async () => {
+        throw new DOMException('busy', 'InvalidStateError');
+      }),
+      close: vi.fn(async () => {}),
+    };
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      serial: { getPorts: async () => [nrf, s3], requestPort: vi.fn() },
+    });
+    const u = ui(() => {
+      throw new Error('asked');
+    });
+    const p = reconnectApp('00000100105E0002', u, ESP32S3_USB_JTAG);
+    const failed = expect(p).rejects.toThrow('asked');
+    await vi.advanceTimersByTimeAsync(140_000);
+    await failed;
+    expect(s3.open).toHaveBeenCalled();
+    expect(nrf.open).not.toHaveBeenCalled();
   });
 });
