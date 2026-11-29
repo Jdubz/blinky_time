@@ -1,0 +1,23 @@
+[Unit]
+# The labels service (blinky_time deploy/build-host/labels) is public, through the Cloudflare tunnel,
+# and must have NO open access to this network. Its firewall unit puts the egress rules in place at
+# boot; this unit starts the container only once that has succeeded. If the firewall fails, the
+# labels service stays down and nothing else on the host is affected. The container's own restart
+# policy is "no", so dockerd never starts it on its own (compose.yaml). RUNBOOK.md installs it.
+Description=blinky-labels: the labels service, started only after its firewall
+Documentation=https://github.com/Jdubz/blinky_time/blob/master/deploy/build-host/labels/RUNBOOK.md
+Requires=docker.service blinky-labels-firewall.service
+After=docker.service blinky-labels-firewall.service
+
+[Service]
+Type=simple
+# deploy.sh creates (or recreates) the container; this starts it and waits on it. A crash ends
+# `docker wait`, and Restart= brings it back, in place of the old `restart: unless-stopped`.
+ExecStartPre=/usr/bin/docker start blinky-labels
+ExecStart=/usr/bin/docker wait blinky-labels
+ExecStop=/usr/bin/docker stop blinky-labels
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
