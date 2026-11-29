@@ -555,11 +555,24 @@ async def _lights_one(d: Any, regions: str, brightness: int) -> list[dict[str, A
         rep = await cam.ask({"op": "report", "width": width, "height": height})
     finally:
         await cam.close()
-    ok = bool(rep.get("ok"))
-    if ok:
+    # The camera is a secondary review; the walk's job is "does every LED light". A dead pixel
+    # (it lit no region) or an unseen region (no pixel lit it) fails it. Ambiguous pixels (one
+    # pixel lit more than one region) and shared regions are light bleeding between regions as
+    # the camera sees them: reported in the evidence, never a failure (owner, 2026-11-29, after
+    # two merges blocked by them on an unchanged nRF52840 image with all 64 regions lit).
+    ok = not rep.get("dead") and not rep.get("unseen")
+    if rep.get("ok"):
         ev = (
             f"{width * height}/{n} pixels each lit one region, all {n} regions seen"
             f" (all-on: {len(allon['lit'])}/{n}; facing {'reading order' if rep.get('reading_order') else 'another way'})"
+        )
+    elif ok:
+        bleed = [f"{len(rep['ambiguous'])} ambiguous"] if rep.get("ambiguous") else []
+        if rep.get("shared"):
+            bleed.append(f"{len(rep['shared'])} shared regions")
+        ev = (
+            f"every pixel lit a region and all {n} regions were seen; camera bleed, not counted:"
+            f" {', '.join(bleed)} (all-on: {len(allon['lit'])}/{n} regions lit)"
         )
     else:
         parts = []
