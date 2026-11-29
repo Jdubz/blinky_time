@@ -569,7 +569,7 @@ def test_status_shows_what_waits_behind_dev_mode(capsys: pytest.CaptureFixture[s
     assert "box: DEV mode since" in out and "waiting behind dev mode: 1" in out
     assert "staging: ssssssssssss" in out and "preempted" in out and "dev.py mode queue" in out
     assert "chip 0123456789ABCDEF testbox_grid (nrf52840): connected, b211" in out
-    assert "chip ESP unconfigured (esp32s3, informational): connected" in out
+    assert "chip ESP unconfigured (esp32s3): connected" in out
     assert "  frame_time: warn, streak 5/5: READY to block" in out
     assert "  fps: warn, streak 0/5, last warning b220-dev-abcdef01" in out
 
@@ -586,3 +586,15 @@ def test_a_cache_hit_is_done_at_once(
     assert "already built (cache hit)" in capsys.readouterr().out
     with pytest.raises(dev.DevError, match="answered for"):
         dev.started({"id": "b9", "state": "done", "sha": "b" * 40}, "a" * 40)
+
+
+def test_every_configured_test_chip_is_a_target_the_esp32s3_included() -> None:
+    """dev.py's default chips are the box's test chips of both platforms (each takes its own
+    image of the build); an unconfigured or unknown chip is left out."""
+    listed = [
+        {"id": "N", "state": "connected", "platform": "nrf52840", "device_type": "testbox_grid"},
+        {"id": "S", "state": "connected", "platform": "esp32s3", "device_type": "testbox_esp32"},
+        {"id": "U", "state": "connected", "platform": "esp32s3", "device_type": None},
+        {"id": "X", "state": "connected", "platform": "other", "device_type": "t"},
+    ]
+    assert dev.chips(lambda method, path, body=None: listed, None) == ["N", "S"]

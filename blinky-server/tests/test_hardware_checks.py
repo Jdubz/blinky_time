@@ -384,14 +384,14 @@ async def test_the_ble_scan_never_names_the_chips_address(monkeypatch: pytest.Mo
     assert got["result"] == hc.YES and "FB:3F" not in got["evidence"].upper()
 
 
-# -- the baseline and the informational chips' deploy -------------------------------------------
+# -- the baseline and the per-chip flash checks ------------------------------------------------
 
 
 async def test_a_chip_that_doesnt_answer_is_left_out_of_the_baseline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Not raised: the upload phase judges it (or drops an informational chip), so a chip that
-    # stops answering right after its flash can't end the whole run as a rig error.
+    # Not raised: the upload phase judges it, so a chip that stops answering right after its
+    # flash is a failed check there, not a rig error that ends the whole run.
     async def info(d: Any) -> dict[str, Any]:
         if d.id == "s3":
             raise RuntimeError("json info unreachable after retry")
@@ -402,16 +402,40 @@ async def test_a_chip_that_doesnt_answer_is_left_out_of_the_baseline(
     assert got == {"grid": 4242}
 
 
-async def test_the_informational_deploy_raising_fails_only_its_chips(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def boom(source: Any, ids: Any) -> Any:
-        raise OSError("staging artifact download: connection reset")
-
-    monkeypatch.setattr(hc, "_deploy", boom)
-    dep = await hc._deploy_informational({"kind": "staging", "sha": "ab" * 20}, ["s3"])
-    assert dep["status"] == "error" and "connection reset" in dep["message"]
-    assert hc.judge_deploy(dep, {"s3": "b1"})[0] == hc.NO  # dropped at upload, not a rig error
+def test_a_failed_flash_fails_its_own_chip_and_the_run() -> None:
+    """One deploy flashes every chip (the nRF52840 and the ESP32-S3); the one whose flash
+    failed (back with no version: not "still on the old one", which is a rig error) is a
+    failed check with its reason, the other passes, and the deploy's NO ends the run."""
+    s3 = "AA:BB:CC:DD:EE:FF"
+    dep = {
+        "status": "error",
+        "failed_step": "flash",
+        "message": "1/2 devices flashed",
+        "steps": {
+            "flash": {
+                "detail": {
+                    "per_device": {
+                        "grid": {"flash": "ok", "version": "b241-dev-abcd1234"},
+                        s3[:12]: {
+                            "flash": "error",
+                            "version": None,
+                            "message": "esptool: timeout",
+                        },
+                    }
+                }
+            }
+        },
+    }
+    result, ev = hc.judge_deploy(dep, {"grid": "b240", s3: "b239"})
+    assert result == hc.NO
+    got = {c["device"]: c for c in hc.flash_checks(["grid", s3], dep, result, ev, "rule")}
+    assert got["grid"]["result"] == hc.YES and "another chip" in got["grid"]["evidence"]
+    assert got[s3]["result"] == hc.NO and "esptool: timeout" in got[s3]["evidence"]
+    ok = {"status": "ok", "version": "b241-dev-abcd1234"}
+    assert [c["result"] for c in hc.flash_checks(["grid", s3], ok, hc.YES, "fine", "r")] == [
+        hc.YES,
+        hc.YES,
+    ]
 
 
 # -- the verdict -------------------------------------------------------------------------------

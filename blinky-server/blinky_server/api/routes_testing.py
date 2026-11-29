@@ -96,18 +96,11 @@ class HardwareChecksRequest(BaseModel):
     runner: Literal["pr", "staging"] | None = Field(
         None, description="who submits it (box queue): default pr for dev_build, else staging"
     )
-    informational: list[str] = Field(
-        default_factory=list,
-        description="Some of device_ids, checked in the same run but never part of the verdict "
-        "(the box's ESP32-S3)",
-    )
 
     @model_validator(mode="after")
     def _build(self) -> HardwareChecksRequest:
         if self.source == "dev_build" and not self.build_id:
             raise ValueError("a dev_build source names its build_id")
-        if not set(self.informational) <= set(self.device_ids):
-            raise ValueError("informational chips must be among device_ids")
         return self
 
 
@@ -272,7 +265,6 @@ async def hardware_checks(body: HardwareChecksRequest) -> dict[str, Any]:
             "source": source,
             "pr": body.pr,
             "runner": body.runner or ("pr" if body.source == "dev_build" else "staging"),
-            "informational": body.informational,
         }
         return await _submit(wf, req)
 
