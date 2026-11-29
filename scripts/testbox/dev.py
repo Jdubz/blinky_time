@@ -432,12 +432,13 @@ def build(repo: Repo, svc: BuildService, ref: str | None, wip: bool) -> dict[str
 
 
 def test_devices(server: Server) -> list[str]:
-    """Connected, configured nRF52840s: every chip on the box is a test chip (staging.py)."""
+    """Connected, configured test chips, the nRF52840 and the ESP32-S3: every chip on the box is
+    a test chip (staging.py). Each takes its own platform's image of a build."""
     return [
         d["id"]
         for d in server("GET", "/api/devices")
         if d.get("state") == "connected"
-        and d.get("platform") == "nrf52840"
+        and d.get("platform") in ("nrf52840", "esp32s3")
         and d.get("device_type")
     ]
 
@@ -756,12 +757,10 @@ def cmd_status(server: Server) -> int:
     for line in report_mode(server("GET", "/api/box/mode")):
         say(line)
     for d in server("GET", "/api/devices"):
-        # Every chip on the box is a test chip; the ESP32-S3s are checked with the nRF52840s but
-        # are informational, never in the verdict (staging.py, "the box's ESP32-S3").
+        # Every chip on the box is a test chip, the nRF52840 and the ESP32-S3 alike.
         if d.get("platform") in ("nrf52840", "esp32s3"):
-            info = ", informational" if d["platform"] == "esp32s3" else ""
             say(
-                f"chip {d['id']} {d.get('device_type') or 'unconfigured'} ({d['platform']}{info}): "
+                f"chip {d['id']} {d.get('device_type') or 'unconfigured'} ({d['platform']}): "
                 f"{d.get('state')}, {d.get('version')}"
             )
     for s in (server("GET", "/api/work") or {}).get("in_flight") or []:
