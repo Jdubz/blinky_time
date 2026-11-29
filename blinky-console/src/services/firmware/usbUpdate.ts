@@ -111,6 +111,7 @@ export async function updateIdentified(
             `${entry.tag} has no signed nRF52840 update, so it isn't available for this chip`
           );
         }
+        ui.progress(`Downloading and checking ${entry.tag}`, null);
         const release = await deps.loadOta(entry).catch(err => {
           throw filesFailed(err);
         });
@@ -132,6 +133,7 @@ export async function updateIdentified(
           `${entry.tag} has no ESP32-S3 image, so it isn't available for this chip`
         );
       }
+      ui.progress(`Downloading and checking the ESP32-S3 image of ${entry.tag}`, null);
       release = await deps.loadEsp32(entry).catch(err => {
         throw filesFailed(err);
       });
