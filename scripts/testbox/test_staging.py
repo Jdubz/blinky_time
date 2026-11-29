@@ -308,9 +308,8 @@ HW_RIG = {**HW_GOOD, "passed": False, "rig_error": "lights: camera: no region ma
 
 
 def test_a_built_head_is_submitted_for_every_connected_configured_chip() -> None:
-    unconfigured = {**HAT, "id": "Y", "device_type": None}
-    disconnected = {**HAT, "id": "X", "state": "disconnected"}
-    g, srv = GitHub(), Server([HAT, LAMP, disconnected, unconfigured], {})
+    unconfigured = {**HAT, "id": "Y", "device_type": None}  # not enrolled: not a test chip
+    g, srv = GitHub(), Server([HAT, LAMP, unconfigured], {})
     state = staging.run_once(g, srv)
     assert srv.submitted == [
         {
@@ -552,8 +551,8 @@ def test_an_unbuilt_head_waits_and_a_failed_build_fails() -> None:
 
 
 def test_no_test_device_waits_without_reporting() -> None:
-    # Only chips that can't run the suite: one disconnected, one with no device config.
-    g, srv = GitHub(), Server([{**LAMP, "state": "disconnected"}, {**HAT, "device_type": None}], {})
+    # Only a chip that can't run the suite and isn't one of the box's: no device config.
+    g, srv = GitHub(), Server([{**HAT, "device_type": None}], {})
     state = staging.run_once(g, srv)
     staging.run_once(g, srv)
     assert "running" not in state and "reported" not in state and not srv.submitted
@@ -1194,17 +1193,75 @@ S3_FAIL = {
 }  # fmt: skip
 
 
-def test_both_chips_run_in_one_run_and_both_count(capsys: pytest.CaptureFixture[str]) -> None:
+def test_both_chips_run_in_one_run_and_both_count() -> None:
     """One run for both chips (one stimulus, both streams captured), both judged: the S3 is in
-    the status's count, and a configured chip that isn't connected is logged."""
-    gone = {**S3, "id": "02:00:5E:10:00:02", "state": "disconnected", "device_type": "spare_s3"}
-    g, srv = GitHub(), Server([HAT, S3, gone], {})
+    the status's count."""
+    g, srv = GitHub(), Server([HAT, S3], {})
     staging.run_once(g, srv)
     assert srv.submitted == [
         {"sha": SHA, "device_ids": ["C04C56F9", S3["id"]], "source": "staging", "runner": "staging"}
     ]
     assert g.statuses[-1] == ("pending", "hardware checks on 2 test device(s)")
-    assert "not tested: ['spare_s3 (esp32s3, disconnected)']" in capsys.readouterr().out
+
+
+def test_a_test_chip_not_connected_holds_the_run_then_fails_it() -> None:
+    """A configured chip that isn't connected never lets the run go ahead on the other alone:
+    a pending status while it waits MISSING_WAIT_S, then a failure naming it."""
+    gone = {**S3, "state": "disconnected"}
+    g, srv = GitHub(), Server([HAT, gone], {})
+    state = staging.run_once(g, srv)
+    assert srv.submitted == [] and "reported" not in state
+    assert g.statuses[-1] == (
+        "pending",
+        "waiting for testbox_esp32 (esp32s3, disconnected) to connect",
+    )
+    staging.run_once(g, srv)  # still within the wait: nothing new
+    assert len(g.statuses) == 1 and srv.submitted == []
+    state = staging.load_state()
+    state["missing"]["missing_since"] -= staging.MISSING_WAIT_S + 60
+    staging.save_state(state)
+    state = staging.run_once(g, srv)
+    assert srv.submitted == [] and state["reported"] == SHA and "missing" not in state
+    st, desc = g.statuses[-1]
+    assert st == "failure" and desc.startswith("test chip not connected after 3 min, not tested:")
+    assert "testbox_esp32 (esp32s3, disconnected)" in desc and "--retest" in g.comments[-1][1]
+    assert staging.retest(g).endswith("checks it again")
+    assert "missing" not in staging.load_state()
+
+
+def test_a_chip_missing_while_the_box_is_busy_is_not_counted() -> None:
+    """Mid-flash (the other runner's job on the box) a chip isn't connected: no verdict from
+    that, the submit just meets the busy box. And a wait last looked at long ago starts over."""
+    m: dict = {}
+    gone = ["testbox_esp32 (esp32s3, disconnected)"]
+    assert staging.missing_check(m, gone, busy=True, now=1000.0)[0] == "busy" and m == {}
+    assert staging.missing_check(m, gone, now=1000.0)[0] == "pending"
+    assert staging.missing_check(m, gone, now=1100.0)[0] == "pending"
+    assert staging.missing_check(m, gone, now=1250.0)[0] == "failure"
+    # Not looked at for an hour (yielding, a dev-mode hold): the wait starts again.
+    assert staging.missing_check(m, gone, now=5000.0)[0] == "pending"
+    assert staging.missing_check(m, [], now=5100.0) is None and m == {}
+    # A record with its last look but no start (a --retest dropped it): a new wait, no crash.
+    assert staging.missing_check({"missing_at": 5100.0}, gone, now=5150.0)[0] == "pending"
+    g, srv = GitHub(), Server([HAT, {**S3, "state": "disconnected"}], {})
+    srv.mode["busy"] = True
+    state = staging.run_once(g, srv)
+    assert "missing" not in state and "reported" not in state and srv.submitted == []
+
+
+def test_a_test_chip_back_within_the_wait_runs_with_the_others(chips_file: Path) -> None:
+    """An enrolled chip the server doesn't list (unplugged, re-enumerating) is waited for; back
+    within the wait, the run takes both."""
+    chips_file.write_text(json.dumps({CHIP: "testbox_grid", S3["id"]: "testbox_esp32"}))
+    g, srv = GitHub(), Server([HAT], {})
+    staging.run_once(g, srv)
+    assert g.statuses[-1] == (
+        "pending",
+        "waiting for testbox_esp32 (not seen by the server) to connect",
+    )
+    srv.devices = [HAT, S3]
+    state = staging.run_once(g, srv)
+    assert srv.submitted[0]["device_ids"] == ["C04C56F9", S3["id"]] and "missing" not in state
 
 
 def test_the_quality_suite_stays_on_the_nrf52840() -> None:

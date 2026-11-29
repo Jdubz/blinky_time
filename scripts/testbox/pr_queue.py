@@ -91,6 +91,8 @@ from staging import (
     hw_lines,
     hw_status,
     log,
+    missing_check,
+    missing_devices,
     older_elsewhere,
     post_status,
     preempted,
@@ -520,7 +522,27 @@ def submit(gh_: Gh, server: Server, state: dict[str, Any], mode: dict[str, Any])
         log(f"{item['sha'][:12]} (#{number}): {other} has waited longer")
         return
     try:
-        devices = test_devices(server("GET", "/api/devices"))
+        listed = server("GET", "/api/devices")
+        devices = test_devices(listed)
+        verdict = missing_check(item, missing_devices(listed), bool(mode.get("busy")))
+        if verdict is not None and verdict[0] == "busy":
+            log(f"{item['sha'][:12]} (#{number}): {verdict[1]}")
+            return
+        if verdict is not None and verdict[0] == "pending":
+            post_once(gh_, item, *verdict)
+            return
+        if verdict is not None:
+            desc = f"test chip {verdict[1]}"
+            body = (
+                f"{REPORT_HEADER}{item['sha']}\n\n**FAILED**: {desc}. Every test chip counts, "
+                "so the run didn't go ahead on the others alone. Once it is back: "
+                f"`pr_queue.py --retest {number}`.\n"
+            )
+            url = upsert_comment(gh_, number, item["sha"], body)
+            status(gh_, item["sha"], "failure", desc, url)
+            settled(state, number, item["sha"])
+            log(f"{item['sha'][:12]} (#{number}): {desc}")
+            return
         if not devices:
             post_once(gh_, item, "pending", "no test device connected to the box")
             return
@@ -667,6 +689,8 @@ def retest(number: str) -> str:
     item = (state.get("queue") or {}).get(number)
     if item:
         item.pop("retry_at", None)
+        item.pop("missing_since", None)
+        item.pop("missing_at", None)
         item["rig_errors"] = 0
     save_state(state)
     if had:

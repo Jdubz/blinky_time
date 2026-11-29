@@ -63,6 +63,10 @@ def json_object_from(response: str, key: str) -> tuple[dict[str, Any], list[str]
     return found, others
 
 
+def _is_ok_line(line: str) -> bool:
+    return line.startswith("OK")
+
+
 class DeviceProtocol:
     """Stateful command/response protocol handler for a single device.
 
@@ -91,7 +95,9 @@ class DeviceProtocol:
         self._response_timer: asyncio.TimerHandle | None = None
         self._pending = False
         self._cancelled = False
-        self._ack = False  # the pending command's reply ends at its "OK" line
+        # The pending command's reply ends at the first line this accepts (stream commands:
+        # their "OK" line; send_until: the caller's), instead of at a silence gap.
+        self._until: Callable[[str], bool] | None = None
 
         # Streaming data callbacks
         self._on_stream_line: Callable[[str], None] | None = None
@@ -126,6 +132,13 @@ class DeviceProtocol:
         response, _, _ = await self._command(command, timeout)
         return response
 
+    async def send_until(self, command: str, until: Callable[[str], bool], timeout: float) -> str:
+        """``send_command`` whose reply ends at the first line ``until`` accepts (that line is
+        the reply's last), not after a silence gap: for request/response loops such as signed
+        OTA's chunk lines, where a gap per line would dominate. TimeoutError if no such line."""
+        response, _, _ = await self._command(command, timeout, until=until)
+        return response
+
     async def send_command_timed(
         self, command: str, timeout: float | None = None
     ) -> tuple[str, float, list[float]]:
@@ -135,7 +148,9 @@ class DeviceProtocol:
         includes pausing the stream first."""
         return await self._command(command, timeout)
 
-    async def _command(self, command: str, timeout: float | None) -> tuple[str, float, list[float]]:
+    async def _command(
+        self, command: str, timeout: float | None, until: Callable[[str], bool] | None = None
+    ) -> tuple[str, float, list[float]]:
         base = command.split()[0] if command.strip() else ""
         if timeout is None:
             if base in SLOW_FLASH_COMMANDS:
@@ -171,7 +186,7 @@ class DeviceProtocol:
             # time out (the first staging run on hardware, #349).
             try:
                 response = await self._send_and_collect(
-                    command, timeout, ack=is_stream_enable or is_stream_disable
+                    command, timeout, ack=is_stream_enable or is_stream_disable, until=until
                 )
                 sent_at, line_times = self._last_timing
             except BaseException:
@@ -266,9 +281,16 @@ class DeviceProtocol:
     async def _raw_send(self, line: str) -> None:
         await self._transport.write_line(line)
 
-    async def _send_and_collect(self, command: str, timeout: float, ack: bool = False) -> str:
+    async def _send_and_collect(
+        self,
+        command: str,
+        timeout: float,
+        ack: bool = False,
+        until: Callable[[str], bool] | None = None,
+    ) -> str:
         """Send command and accumulate response lines until a silence gap, or with ``ack``
-        until the first line starting "OK" (the stream commands' acknowledgement).
+        until the first line starting "OK" (the stream commands' acknowledgement), or with
+        ``until`` until the first line it accepts.
 
         Raises TimeoutError if the response is not finalized within
         ``timeout`` — i.e. the response_event was never set, regardless of
@@ -286,7 +308,7 @@ class DeviceProtocol:
         self._response_times.clear()
         self._pending = True
         self._cancelled = False
-        self._ack = ack
+        self._until = until or (_is_ok_line if ack else None)
         self._response_event.clear()
 
         sent_at = time.time()
@@ -299,7 +321,7 @@ class DeviceProtocol:
             timed_out = True
 
         self._pending = False
-        self._ack = False
+        self._until = None
 
         if self._cancelled:
             self._cancelled = False
@@ -367,7 +389,7 @@ class DeviceProtocol:
         # One arrival time per line of the joined response, even if a transport delivers
         # several lines in one callback.
         self._response_times.extend([time.time()] * (line.count("\n") + 1))
-        if self._ack and line.startswith("OK"):
+        if self._until is not None and self._until(line):
             # The acknowledgement ends the reply; what follows is the stream.
             if self._response_timer:
                 self._response_timer.cancel()

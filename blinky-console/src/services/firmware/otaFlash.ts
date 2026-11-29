@@ -12,8 +12,10 @@ import {
   type FlashUi,
 } from './flashFlow';
 import { CHUNK, OtaClient, type OtaStatus } from './otaClient';
+import type { OtaPlatform } from './otaManifest';
 import type { OtaRelease, ReleaseIndex } from './releases';
 import { reconnectApp } from './usbFlash';
+import { NRF52840_APP } from './usbIds';
 
 /**
  * Update one device through its running app (signed OTA, blinky-firmware's
@@ -28,12 +30,30 @@ import { reconnectApp } from './usbFlash';
  *
  * Desktop Chrome/Edge: USB or Bluetooth. Android Chrome: Bluetooth. iPhone:
  * a Web Bluetooth browser such as Bluefy (blinky-firmware's docs/WEB_FLASHER.md).
+ *
+ * The nRF52840 over USB or Bluetooth; the ESP32-S3 over Bluetooth (its own
+ * signed pair, written into its other app slot: blinky-firmware's
+ * docs/ESP32S3_OTA.md). Over USB the page has already told the chips apart
+ * (usbUpdate.ts) and an ESP32-S3 goes to esp32Usb.ts.
  */
 
 export type UpdateMethod = 'usb' | 'ble';
 
-const VID = 0x2886;
-const APP_PID = 0x8045;
+/**
+ * Which chip's signed pair this update sends. Runs on the first `json info`,
+ * before any confirmation, wait or download.
+ */
+export function otaPlatformGate(info: FlashInfo, method: UpdateMethod): OtaPlatform {
+  if (info.platform === 'nrf52840') return 'nrf52840';
+  if (info.platform === 'esp32s3') {
+    if (method === 'ble') return 'esp32s3';
+    throw new FirmwareError('An ESP32-S3 is updated over USB with esptool, not through signed OTA');
+  }
+  throw new FirmwareError(
+    `This device's platform is "${info.platform}": this page can't update it`
+  );
+}
+
 /** A dropped Bluetooth link mid-transfer is reconnected this many times. */
 const BLE_RESUME_ATTEMPTS = 3;
 
@@ -51,8 +71,13 @@ interface Session {
   tune(status: OtaStatus, ui: FlashUi): void;
 }
 
+function usbSession(transport: WebSerialTransport): Session {
+  const link = new DeviceLink(transport);
+  return { link, client: new OtaClient(link), close: () => transport.disconnect(), tune: () => {} };
+}
+
 async function openUsb(ui: FlashUi): Promise<Session> {
-  const transport = new WebSerialTransport(115200, [{ usbVendorId: VID, usbProductId: APP_PID }]);
+  const transport = new WebSerialTransport(115200, [NRF52840_APP]);
   await ui.ask('Plug the device into this computer with a USB data cable, then choose it.', [
     {
       label: 'Choose USB device',
@@ -64,8 +89,7 @@ async function openUsb(ui: FlashUi): Promise<Session> {
         ),
     },
   ]);
-  const link = new DeviceLink(transport);
-  return { link, client: new OtaClient(link), close: () => transport.disconnect(), tune: () => {} };
+  return usbSession(transport);
 }
 
 async function openBle(ui: FlashUi): Promise<Session> {
@@ -148,15 +172,25 @@ async function reopenAfterApply(
   );
 }
 
+/**
+ * `load` downloads and checks the release's signed pair for the chip that
+ * answered (`json info` platform), before anything is sent to it. `usb`: a port the
+ * page already opened and identified (usbUpdate.ts); without it the page
+ * opens one here. The session is closed however this ends.
+ */
 export async function updateDevice(
   method: UpdateMethod,
-  release: OtaRelease,
+  load: (platform: OtaPlatform) => Promise<OtaRelease>,
   index: ReleaseIndex,
-  ui: FlashUi
+  ui: FlashUi,
+  usb?: WebSerialTransport
 ): Promise<FlashInfo> {
-  const session = method === 'usb' ? await openUsb(ui) : await openBle(ui);
+  const session =
+    method === 'usb' ? (usb ? usbSession(usb) : await openUsb(ui)) : await openBle(ui);
   let closed = false;
   try {
+    const release = await load(otaPlatformGate(await session.link.info(), method));
+    checkAborted(ui);
     const before = await preflight(session.link, release, index, ui);
     let status = await session.client.status();
     if (status.maxChunk < CHUNK) {

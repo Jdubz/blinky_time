@@ -56,6 +56,11 @@ export class WebSerialTransport implements Transport {
     return this.port !== null && this.writer !== null;
   }
 
+  /** The open port (the flasher hands it to esptool once this transport is closed). */
+  get serialPort(): SerialPort | null {
+    return this.port;
+  }
+
   addEventListener(callback: TransportEventCallback): void {
     this.listeners.push(callback);
   }

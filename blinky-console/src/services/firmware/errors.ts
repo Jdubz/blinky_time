@@ -11,6 +11,18 @@ export class FirmwareError extends Error {
   }
 }
 
+/**
+ * A stop that isn't a fault: the request can't be served for this device yet.
+ * Nothing was sent to the device; the page shows it as information, not as
+ * an error.
+ */
+export class FirmwareNotice extends FirmwareError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FirmwareNotice';
+  }
+}
+
 export function hex32(n: number): string {
   return '0x' + (n >>> 0).toString(16).toUpperCase().padStart(8, '0');
 }

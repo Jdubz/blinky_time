@@ -39,6 +39,13 @@ ESP32S3_CHIP_ID = 9
 SUFFIX = {"nrf52840": ".hex", "esp32s3": ".bin"}
 # Keep this many images; the one armed for recovery is never pruned.
 KEEP_IMAGES = 10
+# An ESP32-S3 image's signed OTA pair (blinky-firmware docs/ESP32S3_OTA.md), stored beside it
+# as <sha256>.otaapp + <sha256>.otam (not .bin: never mistaken for a flash image) and pruned
+# with it. Only a signed stable release has one; blinky-server's BLE update sends it.
+OTA_APP_SUFFIX = ".otaapp"
+OTA_MANIFEST_SUFFIX = ".otam"
+ESP32S3_APP_OFFSET = 0x10000  # the app in the merged image (default_8MB ota_0)
+ESP32S3_APP_SLOT = 0x330000
 
 
 @dataclass(frozen=True)
@@ -174,6 +181,65 @@ def link(primary: Path, other: Path) -> None:
     os.utime(b.path)  # used with its primary: pruned no earlier
 
 
+def attach_ota(image_path: Path, app: bytes, otam: bytes) -> None:
+    """Store an ESP32-S3 image's signed OTA pair beside it: the release's app image and its
+    signed manifest. The app must be the merged image's own (at 0x10000), so the pair can
+    only ever install the build the image is. The device verifies the signature itself."""
+    image = load(image_path)
+    if image is None or image.platform != "esp32s3":
+        raise ValueError(f"attach_ota: {image_path} is not an ESP32-S3 image in the store")
+    merged = image.path.read_bytes()
+    app_end = ESP32S3_APP_OFFSET + len(app)
+    # The app, and only erased flash after it in its slot: not a prefix of a longer app.
+    if (
+        not app
+        or merged[ESP32S3_APP_OFFSET:app_end] != app
+        or merged[app_end : ESP32S3_APP_OFFSET + ESP32S3_APP_SLOT].strip(b"\xff")
+    ):
+        raise ValueError(f"attach_ota: the OTA app is not {image_path.name}'s app at 0x10000")
+    for suffix, body in ((OTA_APP_SUFFIX, app), (OTA_MANIFEST_SUFFIX, otam)):
+        dst = image.path.with_suffix(suffix)
+        if dst.exists():
+            if dst.read_bytes() == body:
+                continue
+            os.chmod(dst, 0o644)
+        fd, tmp = tempfile.mkstemp(dir=dst.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(body)
+            os.replace(tmp, dst)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        os.chmod(dst, 0o444)
+    meta = _read_meta(image.path) or {}
+    meta["ota"] = {"app_sha256": sha256_bytes(app), "otam_sha256": sha256_bytes(otam)}
+    _meta_path(image.path).write_text(json.dumps(meta))
+
+
+def ota_pair(image_path: str | Path) -> tuple[bytes, bytes] | None:
+    """An ESP32-S3 image's signed OTA pair (app, manifest) if it has one, each re-checked
+    against the sha256 recorded when it was attached; None otherwise (logged if damaged)."""
+    image = load(image_path)
+    if image is None or image.platform != "esp32s3":
+        return None
+    rec = (_read_meta(image.path) or {}).get("ota")
+    if not isinstance(rec, dict):
+        return None
+    try:
+        app = image.path.with_suffix(OTA_APP_SUFFIX).read_bytes()
+        otam = image.path.with_suffix(OTA_MANIFEST_SUFFIX).read_bytes()
+    except OSError as e:
+        log.error("Firmware image %s: its OTA pair is unreadable (%s)", image.path, e)
+        return None
+    if sha256_bytes(app) != rec.get("app_sha256") or sha256_bytes(otam) != rec.get("otam_sha256"):
+        log.error(
+            "Firmware image %s: its OTA pair does not match its sha256: refusing it", image.path
+        )
+        return None
+    return app, otam
+
+
 def for_platform(path: str | Path, platform: str) -> FirmwareImage | None:
     """The image a chip of ``platform`` takes when a flash names ``path``: the image itself if
     it is that platform's, else its companion for it (verified like any stored image). None if
@@ -247,6 +313,11 @@ def _prune(keep: set[Path]) -> None:
             os.chmod(old, 0o644)
             old.unlink()
             _meta_path(old).unlink(missing_ok=True)
+            for suffix in (OTA_APP_SUFFIX, OTA_MANIFEST_SUFFIX):
+                side = old.with_suffix(suffix)
+                if side.exists():
+                    os.chmod(side, 0o644)
+                    side.unlink()
         except OSError:
             log.warning("Could not prune old firmware image %s", old)
 

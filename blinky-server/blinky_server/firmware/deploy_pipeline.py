@@ -453,15 +453,36 @@ async def _staging_build(sha: str, download_dir: Path) -> dict[str, Any]:
 
 
 @durable.step
-async def _dev_build(build_id: str, download_dir: Path) -> dict[str, Any]:
+async def _dev_build(
+    build_id: str, download_dir: Path, ota_manifest: str | None = None
+) -> dict[str, Any]:
+    """The verified dev package's record; with ``ota_manifest``, its ESP32-S3 OTA pair too.
+    Built here, in the step, so a replay after a restart reuses the recorded files (#325)."""
     rel = await asyncio.to_thread(fetch_dev_build, build_id, download_dir)
     esp32 = rel.get("esp32s3")
-    return {
+    rel = {
         **rel,
         "hex": str(rel["hex"]),
         "uf2": str(rel.get("uf2", "")),
         "esp32s3": str(esp32) if esp32 else None,
     }
+    if ota_manifest is not None:
+        rel = _with_ota_pair(rel, bytes.fromhex(ota_manifest))
+    return rel
+
+
+def _with_ota_pair(rel: dict[str, Any], otam: bytes) -> dict[str, Any]:
+    """A dev package's record with its ESP32-S3 app (``-esp32s3.app.bin``, verified with the
+    package) and ``otam`` as its OTA pair, for ``_store_build`` to attach."""
+    if not rel.get("esp32s3"):
+        raise DeployError("release", f"{rel.get('tag')} has no ESP32-S3 image to send by OTA")
+    s3 = Path(rel["esp32s3"])
+    app = s3.with_name(s3.name.removesuffix(".bin") + ".app.bin")
+    if not app.is_file():
+        raise DeployError("release", f"{rel.get('tag')} has no ESP32-S3 app ({app.name})")
+    path = app.with_name(app.name.removesuffix(".app.bin") + ".otam")
+    path.write_bytes(otam)
+    return {**rel, "esp32s3_app": str(app), "esp32s3_otam": str(path)}
 
 
 def _platforms(fleet: Any, target_ids: Sequence[str]) -> dict[str, list[str]]:
@@ -480,7 +501,9 @@ def _store_build(
 ) -> tuple[Path, Path | None]:
     """The build's hex, and its ESP32-S3 image when it has one, stored and linked (the hex is
     what the deploy names; each chip takes its platform's image). ESP32-S3 targets and no
-    ESP32-S3 image: refused before anything is flashed."""
+    ESP32-S3 image: refused before anything is flashed. A signed stable release's ESP32-S3
+    OTA pair is stored with its image (``images.attach_ota``): an S3 that only BLE reaches
+    takes it (``FlashTransport.BLE_OTA``)."""
     if esp32_targets and not rel.get("esp32s3"):
         raise DeployError(
             "release",
@@ -498,6 +521,13 @@ def _store_build(
         images.link(firmware, s3)
     except ValueError as e:
         raise DeployError("store", str(e)) from e
+    if rel.get("esp32s3_app") and rel.get("esp32s3_otam"):
+        try:
+            images.attach_ota(
+                s3, Path(rel["esp32s3_app"]).read_bytes(), Path(rel["esp32s3_otam"]).read_bytes()
+            )
+        except (ValueError, OSError) as e:
+            raise DeployError("store", f"ESP32-S3 OTA pair: {e}") from e
     return firmware, s3
 
 
@@ -570,6 +600,7 @@ async def run_deploy(
     staging_sha: str | None = None,
     dev_build: str | None = None,
     settings_on_targets: bool = False,
+    ota_manifest: str | None = None,
 ) -> dict[str, Any]:
     """All six steps. Returns a result dict; any failed step returns
     ``status: error`` with ``failed_step`` and that step's details.
@@ -581,6 +612,10 @@ async def run_deploy(
 
     ``dev_build``: the same as ``staging_sha``, with a build-service dev package (a build id,
     docs/DEV_LOOP.md) in place of the staging artifact. Nothing else differs.
+
+    ``ota_manifest`` (hex, dev builds only): the signed manifest of the package's ESP32-S3 app.
+    The pair is stored with the S3 image (``images.attach_ota``), for a ``flash`` that sends it
+    by signed OTA.
 
     ``settings_on_targets``: a stable release's settings restore + save go to the targets only,
     as a staging or dev build's do (the box's staging suite on the stable release, for the
@@ -617,7 +652,7 @@ async def run_deploy(
 
         if dev_build is not None:
             job.progress_message = "Fetching and verifying the dev build"
-            rel = await _dev_build(dev_build, download_dir)
+            rel = await _dev_build(dev_build, download_dir, ota_manifest)
         elif staging_sha is not None:
             job.progress_message = "Downloading and verifying the staging build"
             rel = await _staging_build(staging_sha, download_dir)

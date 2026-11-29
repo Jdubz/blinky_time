@@ -61,6 +61,12 @@ class QueueRequest(BaseModel):
 class DevDeployRequest(BaseModel):
     build_id: str = Field(..., pattern=build_service.BUILD_ID_RE.pattern)
     device_ids: list[str] = Field(..., min_length=1, description="Explicit TEST device IDs.")
+    ota_manifest: str | None = Field(
+        None,
+        pattern=r"^[0-9a-f]{304}$",
+        description="The signed 152-byte manifest (hex) of the build's ESP32-S3 app: each "
+        "ESP32-S3 target takes the app by signed OTA over its app link instead of esptool.",
+    )
 
 
 class DevCheck(BaseModel):
@@ -176,9 +182,14 @@ def default_track_dir() -> Path:
 @router.get("/box/mode")
 async def get_mode() -> dict[str, Any]:
     """The box's mode (``dev`` or ``queue``), since when, its note, a pending switch, the work
-    waiting (oldest first) and the hardware tests dev mode preempted."""
+    waiting (oldest first), the hardware tests dev mode preempted, and ``busy``: a job that
+    flashes the chips is running (a chip mid-flash isn't connected: the runners don't count it
+    missing then)."""
+    from . import routes_firmware
+
     st = await box_mode.current()
-    return {**st, "summary": box_mode.describe(st)}
+    busy = await routes_firmware._deploy_active()
+    return {**st, "busy": busy, "summary": box_mode.describe(st)}
 
 
 @router.put("/box/mode", dependencies=[Depends(require_api_key)])
@@ -216,7 +227,9 @@ async def put_queue(runner: str, body: QueueRequest) -> dict[str, Any]:
 async def dev_deploy(body: DevDeployRequest) -> dict[str, Any]:
     """Deploy a build-service build to explicitly named test chips (dev mode only): fetch its
     package, verify it as a staging artifact is verified (firmware/build_service.py), then the
-    staging deploy pipeline. Returns a job_id; poll /api/fleet/jobs/{id}."""
+    staging deploy pipeline. ``ota_manifest``: ESP32-S3 targets take the build's app by signed
+    OTA (the bench test: blinky-firmware docs/ESP32S3_OTA.md). Returns a job_id; poll
+    /api/fleet/jobs/{id}."""
     from ..firmware.fleet_workflows import fleet_deploy_dev as wf
     from . import routes_firmware
 
@@ -230,7 +243,11 @@ async def dev_deploy(body: DevDeployRequest) -> dict[str, Any]:
             raise HTTPException(409, "A deploy or hardware test is already running")
         require_reset_gap(_targets(body.device_ids))
         job_id = await routes_firmware._submit(
-            wf, body.build_id, body.device_ids, str(firmware_dir() / "dev-download")
+            wf,
+            body.build_id,
+            body.device_ids,
+            str(firmware_dir() / "dev-download"),
+            body.ota_manifest,
         )
     return {
         "job_id": job_id,

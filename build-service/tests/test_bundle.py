@@ -121,3 +121,15 @@ def test_parse_header_refuses_filters_and_bad_lines(tmp_path):
     b = parse_header(hdr("# v3 git bundle\n@object-format=sha1\n-" + "c" * 40 + " msg\n"
                          + "d" * 40 + " refs/heads/main"))
     assert b.prerequisites == ["c" * 40] and b.refs == [("d" * 40, "refs/heads/main")]
+
+
+def test_bundle_bench_key_field(client, service, remote, tmp_path):
+    run_git(remote.work, "checkout", "-q", "-b", "feature")
+    new = remote.commit_file("blinky-things/main.cpp", "int main() { return 5; }\n", "dev work")
+    b = remote.bundle(tmp_path / "f.bundle", [f"{remote.tip}..feature"])
+    assert client.post_bundle(new, b.read_bytes(), bench="2")[0] == 400
+    code, body = client.post_bundle(new, b.read_bytes(), bench="1")
+    assert code == 202, body
+    assert service.store.kind(service.store.meta(body["id"])) == "build:bench"
+    _, plain = client.post_bundle(new, b.read_bytes())
+    assert plain["id"] != body["id"]

@@ -128,13 +128,13 @@ BOARDS: dict[str, Board] = {
     ),
     # The XIAO ESP32-S3 Sense (PDM mic board and antenna fitted, owner 2026-11-27) with its own
     # 8x8 grid on D0 (fw#50, P3). Its checks count like the nRF52840's (docs/TEST_BOX.md,
-    # "ESP32-S3 flash and recovery"). No camera region map of its grid yet, so the lights walk
-    # is not applicable; every other check applies, audio included: no mic or no audio on it
-    # is a fault, not "no mic fitted".
+    # "ESP32-S3 flash and recovery"). The camera sees its grid too (its own region map, surveyed
+    # 2026-11-29), so it gets the lights walk like the nRF52840; every check applies, audio
+    # included: no mic or no audio on it is a fault, not "no mic fitted".
     "testbox_esp32": Board(
         platform="esp32s3",
         leds=64,
-        regions=None,
+        regions="~/.local/share/blinky-camera/regions-esp32-1000us.npz",
         ble_report=(("nus", r"\[BLE\] NUS connected=(?:yes|no) "),),
     ),
 }
@@ -555,11 +555,24 @@ async def _lights_one(d: Any, regions: str, brightness: int) -> list[dict[str, A
         rep = await cam.ask({"op": "report", "width": width, "height": height})
     finally:
         await cam.close()
-    ok = bool(rep.get("ok"))
-    if ok:
+    # The camera is a secondary review; the walk's job is "does every LED light". A dead pixel
+    # (it lit no region) or an unseen region (no pixel lit it) fails it. Ambiguous pixels (one
+    # pixel lit more than one region) and shared regions are light bleeding between regions as
+    # the camera sees them: reported in the evidence, never a failure (owner, 2026-11-29, after
+    # two merges blocked by them on an unchanged nRF52840 image with all 64 regions lit).
+    ok = not rep.get("dead") and not rep.get("unseen")
+    if rep.get("ok"):
         ev = (
             f"{width * height}/{n} pixels each lit one region, all {n} regions seen"
             f" (all-on: {len(allon['lit'])}/{n}; facing {'reading order' if rep.get('reading_order') else 'another way'})"
+        )
+    elif ok:
+        bleed = [f"{len(rep['ambiguous'])} ambiguous"] if rep.get("ambiguous") else []
+        if rep.get("shared"):
+            bleed.append(f"{len(rep['shared'])} shared regions")
+        ev = (
+            f"every pixel lit a region and all {n} regions were seen; camera bleed, not counted:"
+            f" {', '.join(bleed)} (all-on: {len(allon['lit'])}/{n} regions lit)"
         )
     else:
         parts = []

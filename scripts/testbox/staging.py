@@ -77,8 +77,10 @@ nRF52840 (owner, 2026-11-28): both are in the one run (one set of speakers, so e
 plays once while every chip's stream is captured; flashing one chip at a time), and a failure on
 either, its flash included, fails ``Hardware test (staging)`` and holds the promotion. The PR
 runner tests both the same way, so a head confirmed from its PR head was tested on both. A
-configured chip that isn't connected is left out of the run, and logged. The quality suite and
-the stable proposals' runs stay on the nRF52840 (QUALITY_PLATFORMS).
+test chip that can't take the run (configured but not connected, or enrolled and not seen) holds
+it: a pending status for MISSING_WAIT_S, then a failure naming the chip, never a run on the
+others alone. The quality suite and the stable proposals' runs stay on the nRF52840
+(QUALITY_PLATFORMS).
 
 State is in ~/.local/share/blinky-server/staging.json; the log goes to the journal
 (`journalctl -u blinky-staging`). `--status` prints the state. Stdlib only.
@@ -315,15 +317,63 @@ def test_devices(
     ]
 
 
+# How long a run waits for a configured test chip that isn't connected (a reboot, a USB
+# re-enumeration): the server's own wait for a run's devices (testing/workflows.py
+# DEVICE_WAIT_S). Both runners pass every 2 minutes, so this is one more look.
+MISSING_WAIT_S = 120.0
+
+
 def missing_devices(devices: list[dict[str, Any]]) -> list[str]:
-    """Configured test chips that aren't connected: left out of a run, so said in the log."""
-    return [
+    """The box's test chips that can't take a run now, as "entry (platform, state)": a
+    configured one that isn't connected, or one enrolled in CHIPS_FILE that the server doesn't
+    list (unplugged) or lists unconfigured. Every test chip counts, so none is left out quietly
+    (missing_check)."""
+    ready = set(test_devices(devices))
+    by_id: dict[str, dict[str, Any]] = {}
+    for d in devices:
+        by_id[d["id"]] = d
+        if d.get("hardware_sn"):
+            by_id.setdefault(str(d["hardware_sn"]), d)
+    out = [
         f"{d.get('device_type')} ({d.get('platform')}, {d.get('state')})"
         for d in devices
-        if d.get("state") != "connected"
-        and d.get("platform") in TEST_PLATFORMS
-        and d.get("device_type")
+        if d["id"] not in ready and d.get("platform") in TEST_PLATFORMS and d.get("device_type")
     ]
+    for cid, entry in chip_names().items():
+        chip = by_id.get(cid)
+        if chip is None:
+            out.append(f"{entry} (not seen by the server)")
+        elif chip["id"] not in ready and not chip.get("device_type"):
+            out.append(f"{entry} ({chip.get('platform')}, {chip.get('state')}, unconfigured)")
+    return out
+
+
+def missing_check(
+    holder: dict[str, Any], missing: list[str], busy: bool = False, now: float | None = None
+) -> tuple[str, str] | None:
+    """A head's run with test chips missing: None when none is; ("pending", why) while it
+    waits for them (MISSING_WAIT_S from the first pass that saw them missing, kept in
+    ``holder``); then ("failure", why), the verdict: a run on the other chips alone would
+    pass without testing these. While the box is ``busy`` (GET /api/box/mode: a job that
+    flashes the chips runs, and a chip mid-flash isn't connected): ("busy", why), nothing
+    counted, nothing submitted, the next pass looks again. A wait whose last look is more than
+    a pass ago starts over, so a missing chip always gets its MISSING_WAIT_S."""
+    now = time.time() if now is None else now
+    if not missing:
+        holder.pop("missing_since", None)
+        holder.pop("missing_at", None)
+        return None
+    if busy:
+        return "busy", f"box busy, {', '.join(missing)} not connected: next pass"
+    stale = now - float(holder.get("missing_at") or 0.0) > MISSING_WAIT_S + 60
+    if stale or "missing_since" not in holder:
+        holder["missing_since"] = now
+    holder["missing_at"] = now
+    since = float(holder["missing_since"])
+    names = ", ".join(missing)
+    if now - since < MISSING_WAIT_S:
+        return "pending", f"waiting for {names} to connect"
+    return "failure", f"not connected after {(now - since) / 60:.0f} min, not tested: {names}"
 
 
 # -- GitHub ------------------------------------------------------------------------------------
@@ -1454,6 +1504,15 @@ def _pass(gh_: Gh, server: Callable[..., Any]) -> dict[str, Any]:
     try:
         listed = server("GET", "/api/devices")
         devices, missing = test_devices(listed), missing_devices(listed)
+        m = state.get("missing") if (state.get("missing") or {}).get("sha") == sha else None
+        m = m or {"sha": sha}
+        verdict = missing_check(m, missing, bool(mode.get("busy")))
+        if verdict is not None and verdict[0] == "busy":
+            log(f"{sha[:12]}: {verdict[1]}")
+            return state
+        if verdict is not None:
+            return missing_chips(gh_, state, sha, m, verdict)
+        state.pop("missing", None)
         if not devices:
             if state.get("no_device") != sha:  # once per commit, not every pass
                 post_status(gh_, sha, "pending", "no test device connected to the box")
@@ -1490,8 +1549,37 @@ def _pass(gh_: Gh, server: Callable[..., Any]) -> dict[str, Any]:
     state.pop("queued", None)
     save_state(state)
     post_status(gh_, sha, "pending", f"hardware checks on {len(devices)} test device(s)")
-    also = f"; configured but not connected, not tested: {missing}" if missing else ""
-    log(f"{sha[:12]}: hardware checks {job['job_id']} on {devices}{also}")
+    log(f"{sha[:12]}: hardware checks {job['job_id']} on {devices}")
+    return state
+
+
+def missing_chips(
+    gh_: Gh, state: dict[str, Any], sha: str, m: dict[str, Any], verdict: tuple[str, str]
+) -> dict[str, Any]:
+    """A test chip missing at submit time (missing_check): a pending status while the run
+    waits for it, then a failure naming it, in the status and the head's report comment."""
+    st, desc = verdict
+    if st == "pending":
+        state["missing"] = m
+        if m.get("posted") != desc:
+            post_status(gh_, sha, "pending", desc)
+            m["posted"] = desc
+            log(f"{sha[:12]}: {desc}")
+        save_state(state)
+        return state
+    hardware = (
+        f"**FAILED**: a test chip was {desc}. Every test chip counts (docs/TEST_BOX.md, "
+        '"Hardware checks"), so the run didn\'t go ahead on the others alone. Once it is back: '
+        "`staging.py --retest`."
+    )
+    state["hw_md"] = {"sha": sha, "text": hardware}
+    url = report_comment(gh_, sha, hardware, QUALITY_NOT_RUN)
+    post_status(gh_, sha, "failure", f"test chip {desc}", url)
+    for key in ("missing", "queued", "waiting"):
+        state.pop(key, None)
+    state["reported"] = sha
+    save_state(state)
+    log(f"{sha[:12]}: test chip {desc}")
     return state
 
 
@@ -1522,8 +1610,9 @@ def retest(gh_: Gh = gh) -> str:
     for key in ("reported", "hw_passed", "quality_done", "waiting", "no_device"):
         if state.get(key) == sha:
             state.pop(key)
-    if (state.get("rig") or {}).get("sha") == sha:
-        state.pop("rig")
+    for key in ("rig", "missing"):
+        if (state.get(key) or {}).get("sha") == sha:
+            state.pop(key)
     save_state(state)
     return f"{sha[:12]}: forgotten; the next pass checks it again"
 
