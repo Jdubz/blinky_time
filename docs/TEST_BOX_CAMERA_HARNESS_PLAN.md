@@ -88,7 +88,7 @@ Expected detection→light: roughly 3–15 ms of render plus the camera's quanti
 
 The harness finds the LEDs instead of being told where they are:
 
-1. A survey (`camera_capture.py survey`) runs while the LEDs animate (the box's chip idles dark: light it first with `leds 40`, and `leds config` after; `TEST_BOX.md`, "LEDs: dark unless a test runs"). It records each pixel's brightness mean, variance and max over time. LEDs vary; the background should not (keep ambient light constant and low).
+1. A survey (`camera_capture.py survey`) runs while the LEDs change (the box's chips idle dark: light one first with `leds 40`, and `leds config` after; `TEST_BOX.md`, "LEDs: dark unless a test runs"). An animation can leave rows dark, so walk the pixels with `testpattern pixel x y …` while it runs, then make the map with `camera_analysis.py regions` (`TEST_BOX.md`, the survey steps under "LEDs: dark unless a test runs"). It records each pixel's brightness mean, variance and max over time. LEDs vary; the background should not (keep ambient light constant and low).
 2. Find each LED as a local peak of the standard-deviation map, judged against its own neighbourhood (`camera_analysis.find_regions`). A single global threshold doesn't work: generators light some LEDs far more often than others (fire rarely reaches the top rows), and light reflected off the foam varies too. Each LED's region is the pixels near its peak above a fraction of its own level. On the box's grid this finds all 64 LEDs, 69-81 px each, and nothing else.
 3. Check the region follows the chip: correlate its brightness series with the chip's serial `TRANSIENT` train. That needs no device commands and no resets (60-second rule).
 4. Segments come for free: a region per LED, so the whole grid, a row or one LED are sums of regions. Generators with spatial effects (e.g. hit height) can use them.
@@ -146,7 +146,7 @@ The test run selects the chip's generator through the validation job and never s
 
 Repeat whenever the camera or the grid moves.
 
-1. **Timing reference.** `camera_calibrate.py timing`: a flash train from `testpattern flash` (irregular intervals, edge times read back from the chip), synced to the host through the server's reply-line timing (#395, RTT 3-4 ms). Result (2026-11-24, 200 flashes): all seen, none missed; lag spread IQR 7.0 ms, p10-p90 11.4 ms, which is the camera frame's quantization alone (uniform 14.8 ms: 7.4 and 11.9); with the 31.75 µs line time the offset is +0.2 ms, i.e. the model (sensor timestamp + row × line time + exposure − period/2) needs no correction. A Pi GPIO LED is out: the Pi can't be reached for soldering (owner, 2026-11-23). The remaining option is the chip itself showing flashes at times it reports over serial, with the serial clock offset as the link. That needs a firmware hook (a test pattern with timestamps), to be designed. Several hundred flashes give:
+1. **Timing reference.** `camera_calibrate.py timing`: a flash train from `testpattern flash` (irregular intervals, edge times read back from the chip), synced to the host through the server's reply-line timing (#395, RTT 3-4 ms). Result (2026-11-24, 200 flashes): all seen, none missed; lag spread IQR 7.0 ms, p10-p90 11.4 ms, which is the camera frame's quantization alone (uniform 14.8 ms: 7.4 and 11.9); with the 31.75 µs line time the offset is +0.2 ms, i.e. the model (sensor timestamp + row × line time + exposure − period/2) needs no correction. A Pi GPIO LED is out: the Pi can't be reached for soldering (owner, 2026-11-23). The remaining option is the chip itself showing flashes at times it reports over serial, with the serial clock offset as the link. That hook is the firmware's `testpattern flash` (blinky-firmware#53). Several hundred flashes give:
    - the camera timestamp's offset from host monotonic, and which clock it is on;
    - the timing error distribution the camera alone contributes (the floor under every other number);
    - from LEDs at different heights (the grid's rows), the rolling-shutter line time, which settled it at 31.75 µs (The camera, Line time).
@@ -180,21 +180,19 @@ The camera code lives in `scripts/testbox/camera/` and runs on the box's system 
 - `camera_analysis.py` (built): pure functions on arrays: region discovery, frame timing, visual onsets, row offsets, matching, distributions, the timing budget, recall/precision per region, sensor noise and freezes. CI tests it on synthetic data (`test_camera_analysis.py`, job "Test box camera analysis"). The follow test comes next.
 - `camera_review.py` (built): records a validation run through blinky-server's API (`gen <generator>`, `persist_raw`) and writes the review. `--analyze DIR` re-runs the analysis on a saved review.
 - Later: the staging suite runs a review and links it from its report, as information.
-- Calibration: PWM and baseline (not built beyond the region survey and levels).
+- `camera_calibrate.py` (built): `walk`, `timing` and `pwm`, driving the firmware's `testpattern`. The baseline is not built.
+- `camera_lights.py` (built): the camera worker for the hardware checks' lights walk (`TEST_BOX.md`, "Hardware checks").
 - `setup.sh` installs `python3-picamera2` and adds the user to the `video` group (done).
 
 ## Rollout
 
-1. **On the box.** Done: picamera2, the capture helper, region discovery, frame timing (no drops at 67.5 fps) and levels. Still to do: PWM. The timing reference (Calibration, step 1) is a refinement, not a prerequisite: the budget already bounds the exposure term.
+1. **On the box.** Done: picamera2, the capture helper, region discovery, frame timing (no drops at 67.5 fps), levels, PWM and the timing reference (Calibration, steps 1 and 3).
 2. **Reviews on demand** (under way): `camera_review.py` around a validation run, with absolute timing once #394 is deployed.
 3. **Baseline** on the current stable release: what normal looks like (lag distribution, lit share, orphan rate) for each generator, so a review can say "outside the usual spread".
 4. **Alongside the staging suite:** a review of the suite's validation run, linked from the staging report (artifact store), never part of its verdict.
 
 ## Open questions
 
-- **A firmware test-pattern command** would serve several calibration steps at once: a solid colour (PWM, levels), one LED at a time (region map and orientation, dead or stuck LEDs), and flashes at reported `millis()` times (the timing reference, step 1). None exists today: every generator animates.
-
 - Can the OV5647 run faster in a cropped mode, or a newer libcamera tuning? Faster frames shrink quantization directly. 67.5 fps is the measured ceiling at 640×480 today.
 - Is the timestamp from picamera2 exposure start or readout? The timing reference answers this; the plan assumes nothing.
-- The timing reference's firmware hook: which pattern, and how its flash times reach the host (TRANSIENT-style lines with `millis()`?).
 - Should the PLP phase visuals (the `Audio` generator's moving phase row) be checked against the wall clock here, next to the staging suite's beat-pace check?
