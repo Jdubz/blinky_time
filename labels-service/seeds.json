@@ -1,5 +1,5 @@
 {
-  "_doc": "Seed sources for the drum reviewer, best first. A track opens from its human file (edm/drums_human/) if there is one, else from the first source below that has a file for it (and isn't marked skipped). Each source is one directory under edm/ of kick_weighted-schema files: {\"onsets\": [{\"time\": s, \"type\": \"kick\"|\"snare\"|\"hihat\"|...}]}. To add a better seed (e.g. drums after source separation), add its directory and put its entry first. labelcheck.py reads this file too: the counts check compares against every source listed here.",
+  "_doc": "Seed sources for the drum reviewer, best first. A track opens from its human file (edm/drums_human/) if there is one, else from the first source below that has a file for it (and isn't marked skipped). Each source is one directory under edm/ of kick_weighted-schema files: {\"onsets\": [{\"time\": s, \"type\": \"kick\"|\"snare\"|\"hihat\"|...}]}. To add a better seed (e.g. drums after source separation), add its directory and put its entry first. labelcheck.py reads this file too: the empty-class check compares against every source listed here that has the track, and a new human file's mass-deletion check against the source it started from.",
   "seeds": [
     {
       "name": "drums_adtof",
