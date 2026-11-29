@@ -14,6 +14,7 @@ steps as its flash stage, so a deploy resumes after its last finished stage or d
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from pathlib import Path
 from typing import Any
@@ -66,8 +67,11 @@ def _settled(d: Any) -> bool:
 
 
 @durable.step
-async def flash_one(device_id: str, firmware: str, settle_after: bool) -> dict[str, Any]:
-    """One device: flash and verify, then the USB settle if another device follows."""
+async def flash_one(
+    device_id: str, firmware: str, settle_after: bool, ota: bool = False
+) -> dict[str, Any]:
+    """One device: flash and verify, then the USB settle if another device follows.
+    ``ota``: an ESP32-S3 takes the image's signed OTA pair over its app link."""
     fleet = _fleet()
     image = images.load(firmware)
     expected_version = image.version if image is not None else None
@@ -129,6 +133,7 @@ async def flash_one(device_id: str, firmware: str, settle_after: bool) -> dict[s
         device_ids=[device_id],
         firmware_path=target,
         per_device_timeout=PER_DEVICE_TIMEOUT_S,
+        ota=ota,
     ):
         if fjob is None:
             result = {"device": short, "status": "error", "message": err or "device not scheduled"}
@@ -175,7 +180,7 @@ async def versions(short_ids: list[str]) -> dict[str, dict[str, Any]]:
 
 
 async def flash_devices(
-    fleet: Any, device_ids: list[str], firmware: Path, job: Any
+    fleet: Any, device_ids: list[str], firmware: Path, job: Any, *, ota: bool = False
 ) -> dict[str, Any]:
     """The workflow body's flash stage: one step per device, strictly in order (one device at
     a time, finished before the next), then the version sweep. ``fleet`` and ``job`` are
@@ -184,7 +189,7 @@ async def flash_devices(
     results: dict[str, dict[str, Any]] = {}
     for i, device_id in enumerate(device_ids):
         jobs.report(int(i / total * 90), f"Flashing device {i + 1}/{total}")
-        r = await flash_one(device_id, str(firmware), i < total - 1)
+        r = await flash_one(device_id, str(firmware), i < total - 1, ota)
         results[r.pop("device")] = r
     jobs.report(90, "Verifying firmware versions")
     seen = await versions(list(results))
@@ -234,12 +239,16 @@ async def fleet_deploy_staging(
 
 @durable.workflow("fleet.deploy-dev")
 async def fleet_deploy_dev(
-    build_id: str, device_ids: list[str], download_dir: str
+    build_id: str, device_ids: list[str], download_dir: str, ota_manifest: str | None = None
 ) -> dict[str, Any]:
     """A build-service dev build to test devices, through the same pipeline as staging
     (docs/DEV_LOOP.md): only the package's source differs. It holds the audio lock for the
     whole deploy, as the staging suite does, so no test job measures the chips while they are
-    flashed, and a suite that dev mode preempted has let go of them first."""
+    flashed, and a suite that dev mode preempted has let go of them first.
+
+    ``ota_manifest`` (hex): the signed manifest of the build's ESP32-S3 app (a bench-key build
+    signed with the bench key: blinky-firmware docs/ESP32S3_OTA.md, "Bench test"). Each
+    ESP32-S3 target then takes the app by signed OTA over its app link, not esptool."""
     from ..api.routes_firmware import _store_dev_hex
     from ..testing.workflows import reserve
 
@@ -251,8 +260,9 @@ async def fleet_deploy_dev(
             device_ids=device_ids,
             download_dir=Path(download_dir),
             store_firmware=_store_dev_hex,
-            flash=flash_devices,
+            flash=functools.partial(flash_devices, ota=True) if ota_manifest else flash_devices,
             dev_build=build_id,
+            ota_manifest=ota_manifest,
         )
 
 

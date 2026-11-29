@@ -464,6 +464,20 @@ async def _dev_build(build_id: str, download_dir: Path) -> dict[str, Any]:
     }
 
 
+def _with_ota_pair(rel: dict[str, Any], otam: bytes) -> dict[str, Any]:
+    """A dev package's record with its ESP32-S3 app (``-esp32s3.app.bin``, verified with the
+    package) and ``otam`` as its OTA pair, for ``_store_build`` to attach."""
+    if not rel.get("esp32s3"):
+        raise DeployError("release", f"{rel.get('tag')} has no ESP32-S3 image to send by OTA")
+    s3 = Path(rel["esp32s3"])
+    app = s3.with_name(s3.name.removesuffix(".bin") + ".app.bin")
+    if not app.is_file():
+        raise DeployError("release", f"{rel.get('tag')} has no ESP32-S3 app ({app.name})")
+    path = app.with_name(app.name.removesuffix(".app.bin") + ".otam")
+    path.write_bytes(otam)
+    return {**rel, "esp32s3_app": str(app), "esp32s3_otam": str(path)}
+
+
 def _platforms(fleet: Any, target_ids: Sequence[str]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for device_id in target_ids:
@@ -579,6 +593,7 @@ async def run_deploy(
     staging_sha: str | None = None,
     dev_build: str | None = None,
     settings_on_targets: bool = False,
+    ota_manifest: str | None = None,
 ) -> dict[str, Any]:
     """All six steps. Returns a result dict; any failed step returns
     ``status: error`` with ``failed_step`` and that step's details.
@@ -590,6 +605,10 @@ async def run_deploy(
 
     ``dev_build``: the same as ``staging_sha``, with a build-service dev package (a build id,
     docs/DEV_LOOP.md) in place of the staging artifact. Nothing else differs.
+
+    ``ota_manifest`` (hex, dev builds only): the signed manifest of the package's ESP32-S3 app.
+    The pair is stored with the S3 image (``images.attach_ota``), for a ``flash`` that sends it
+    by signed OTA.
 
     ``settings_on_targets``: a stable release's settings restore + save go to the targets only,
     as a staging or dev build's do (the box's staging suite on the stable release, for the
@@ -627,6 +646,8 @@ async def run_deploy(
         if dev_build is not None:
             job.progress_message = "Fetching and verifying the dev build"
             rel = await _dev_build(dev_build, download_dir)
+            if ota_manifest is not None:
+                rel = _with_ota_pair(rel, bytes.fromhex(ota_manifest))
         elif staging_sha is not None:
             job.progress_message = "Downloading and verifying the staging build"
             rel = await _staging_build(staging_sha, download_dir)

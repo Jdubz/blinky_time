@@ -63,8 +63,9 @@ class FakeS3(MockTransport):
     image, which confirms itself after ``confirm_after`` status polls (or rolls back)."""
 
     def __init__(self, *, damage: set[int] | None = None, too_soon: bool = False,
-                 rollback: bool = False, confirm_after: int = 1) -> None:  # fmt: skip
-        super().__init__(transport_type="ble")
+                 rollback: bool = False, confirm_after: int = 1,
+                 link: str = "ble") -> None:  # fmt: skip
+        super().__init__(transport_type=link)
         self._device_info = {"version": OLD, "platform": "esp32s3", "device": {"configured": True}}
         self.state = "idle"
         self.next = 0
@@ -256,6 +257,19 @@ def test_an_s3_on_ble_with_an_unsigned_image_is_refused() -> None:
         select_transport(probe(has_ble_app=True))
 
 
+def test_asked_for_signed_ota_an_s3_takes_it_over_its_app_link() -> None:
+    p = probe(has_usb_esp32=True, has_signed_ota=True, ota_requested=True)
+    with pytest.raises(NoReachableTransport, match="neither its USB serial link nor NUS"):
+        select_transport(p)
+    p = TransportProbe(has_usb_app=True, has_ble_dfu_advert=False, platform="esp32s3",
+                       has_usb_esp32=True, has_signed_ota=True, ota_requested=True)  # fmt: skip
+    assert select_transport(p) is FlashTransport.SERIAL_OTA
+    p = probe(has_ble_app=True, has_signed_ota=True, ota_requested=True)
+    assert select_transport(p) is FlashTransport.BLE_OTA
+    with pytest.raises(NoReachableTransport, match="no signed OTA pair"):
+        select_transport(probe(has_usb_esp32=True, ota_requested=True))
+
+
 def test_an_nrf52840_never_takes_signed_ota() -> None:
     p = TransportProbe(has_usb_app=False, has_ble_dfu_advert=False, has_ble_app=True,
                        has_signed_ota=True)  # fmt: skip
@@ -333,4 +347,38 @@ async def test_an_unsigned_s3_image_is_not_sent_over_ble(fleet: FleetManager) ->
     job = await fleet.flash_device(MAC, stored_s3(app), expected_version=NEW)
     await job.wait_until_terminal(timeout=10.0)
     assert job.state is FlashJobState.FAILED and "signed stable release" in (job.error or "")
+    assert dev.sent_commands == []
+
+
+def serial_s3(fleet: FleetManager, dev: FakeS3) -> Device:
+    d = Device(MAC, MAC, "esp32s3", dev)
+    d.state = DeviceState.CONNECTED
+    fleet._devices[MAC] = d
+    return d
+
+
+async def test_asked_for_ota_a_usb_s3_takes_the_pair_over_serial(fleet: FleetManager) -> None:
+    """The bench test's path: an S3 on USB, whose image has a signed pair, takes it over its
+    serial app link when the flash asks for OTA, and keeps the link (no reopen of the port,
+    which could reset it before it confirms the image)."""
+    app, dev = app_image(), FakeS3(confirm_after=3, link="serial")
+    serial_s3(fleet, dev)
+    await dev.connect()
+    s3 = stored_s3(app)
+    images.attach_ota(s3, app, manifest(app))
+    job = await fleet.flash_device(MAC, s3, expected_version=NEW, ota=True)
+    await job.wait_until_terminal(timeout=10.0)
+    assert job.state is FlashJobState.COMPLETED, job.error
+    assert job.transport is FlashTransport.SERIAL_OTA
+    assert dev.image == "valid" and dev.is_connected
+    assert MAC not in fleet._reconnect_blackout
+
+
+async def test_asked_for_ota_an_unsigned_image_is_refused(fleet: FleetManager) -> None:
+    app, dev = app_image(), FakeS3(link="serial")
+    serial_s3(fleet, dev)
+    await dev.connect()
+    job = await fleet.flash_device(MAC, stored_s3(app), expected_version=NEW, ota=True)
+    await job.wait_until_terminal(timeout=10.0)
+    assert job.state is FlashJobState.FAILED and "no signed OTA pair" in (job.error or "")
     assert dev.sent_commands == []
