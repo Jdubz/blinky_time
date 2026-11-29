@@ -370,6 +370,50 @@ async def test_no_adapter_makes_the_ble_scan_not_applicable() -> None:
     assert got["result"] == hc.NA and "no Bluetooth adapter" in got["evidence"]
 
 
+async def test_the_ble_scan_never_names_the_chips_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Its evidence goes in public PR comments: the address is private.
+    class Proc:
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"[NEW] Device FB:3F:00:11:22:33 blinky\n", b""
+
+    async def scan(*_a: Any, **_k: Any) -> Proc:
+        return Proc()
+
+    monkeypatch.setattr(hc.asyncio, "create_subprocess_exec", scan)
+    got = await hc._ble_scan(SimpleNamespace(id="g", ble_address="fb:3f:00:11:22:33"), "hci0")
+    assert got["result"] == hc.YES and "FB:3F" not in got["evidence"].upper()
+
+
+# -- the baseline and the informational chips' deploy -------------------------------------------
+
+
+async def test_a_chip_that_doesnt_answer_is_left_out_of_the_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Not raised: the upload phase judges it (or drops an informational chip), so a chip that
+    # stops answering right after its flash can't end the whole run as a rig error.
+    async def info(d: Any) -> dict[str, Any]:
+        if d.id == "s3":
+            raise RuntimeError("json info unreachable after retry")
+        return {"millis": 4242}
+
+    monkeypatch.setattr(hc, "_info", info)
+    got = await hc._uptimes([SimpleNamespace(id="grid"), SimpleNamespace(id="s3")])
+    assert got == {"grid": 4242}
+
+
+async def test_the_informational_deploy_raising_fails_only_its_chips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def boom(source: Any, ids: Any) -> Any:
+        raise OSError("staging artifact download: connection reset")
+
+    monkeypatch.setattr(hc, "_deploy", boom)
+    dep = await hc._deploy_informational({"kind": "staging", "sha": "ab" * 20}, ["s3"])
+    assert dep["status"] == "error" and "connection reset" in dep["message"]
+    assert hc.judge_deploy(dep, {"s3": "b1"})[0] == hc.NO  # dropped at upload, not a rig error
+
+
 # -- the verdict -------------------------------------------------------------------------------
 
 
