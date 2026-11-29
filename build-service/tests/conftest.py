@@ -79,14 +79,16 @@ ids = sorted(p.stem for p in (Path(__file__).parent / "targets").glob("*.json"))
 print("\\n".join(sorted(ids, key=lambda t: t != "nrf52840")))
 """
 
-# The stub build.sh does what scripts/build.sh --target <id> --dev --output-dir DIR leaves
-# behind: Version.h with b<N>-dev-<sha8>, the target's outputs, libraries.json and build.json.
+# The stub build.sh does what scripts/build.sh --target <id> --dev --output-dir DIR
+# [--ota-bench-key] leaves behind: Version.h with b<N>-dev-<sha8>, the target's outputs,
+# libraries.json and build.json (a bench build says so in its compile.log).
 BUILD_SH = """#!/bin/bash
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 [ "$1" = "--target" ] && [ "$3" = "--dev" ] && [ "$4" = "--output-dir" ] \\
+  && { [ $# -eq 5 ] || { [ $# -eq 6 ] && [ "$6" = "--ota-bench-key" ]; }; } \\
   || { echo "args: $*"; exit 2; }
-T=$2; OUT=$5
+T=$2; OUT=$5; KEY=${6:+bench-key}
 if [ -f "FAIL_BUILD_$T" ]; then
   mkdir -p "$OUT"
   printf 'g++ -Werror=return-type x.cpp\\nx.cpp:1: the real error\\n' > "$OUT/compile.log"
@@ -101,7 +103,7 @@ echo '[{"name": "ArduinoJson", "version": "7.4.2", "folder": "user/libraries/Ard
   > "$OUT/libraries.json"
 printf '{"target": "%s", "version": "b%s-dev-%s", "toolchain": {"core": "%s"}}\\n' \\
   "$T" "$N" "$SHA" "$T" > "$OUT/build.json"
-echo "compiled $T $N $SHA" > "$OUT/compile.log"
+echo "compiled $T $N $SHA ${KEY:-release-key}" > "$OUT/compile.log"
 mkdir -p "$XDG_CACHE_HOME/arduino" && echo "$SHA" > "$XDG_CACHE_HOME/arduino/last-build"
 echo "=== Build $N complete ==="
 """
@@ -320,15 +322,18 @@ class Client:
             data = e.read()
             return e.code, (json.loads(data) if data else None)
 
-    def post_sha(self, sha, repo=REPO, **kw):
-        return self.req("POST", "/v1/builds", json.dumps({"repo": repo, "sha": sha}).encode(),
-                        "application/json", **kw)
+    def post_sha(self, sha, repo=REPO, bench=None, **kw):
+        req = {"repo": repo, "sha": sha}
+        if bench is not None:
+            req["ota_bench_key"] = bench
+        return self.req("POST", "/v1/builds", json.dumps(req).encode(), "application/json", **kw)
 
-    def post_bundle(self, sha, bundle_bytes, **kw):
+    def post_bundle(self, sha, bundle_bytes, bench=None, **kw):
         boundary = "x" + secrets.token_hex(12)
         disp = f"--{boundary}\r\nContent-Disposition: form-data; "
         parts = [
             f'{disp}name="sha"\r\n\r\n{sha}\r\n'.encode(),
+            *([f'{disp}name="ota_bench_key"\r\n\r\n{bench}\r\n'.encode()] if bench else []),
             (f'{disp}name="bundle"; filename="b.bundle"\r\n'
              "Content-Type: application/octet-stream\r\n\r\n").encode() + bundle_bytes + b"\r\n",
             f"--{boundary}--\r\n".encode(),

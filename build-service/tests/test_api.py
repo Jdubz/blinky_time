@@ -228,3 +228,8 @@ def test_multipart_parser():
         api.parse_multipart("multipart/form-data; boundary=B", b"--B\r\nno end")
     with pytest.raises(api.HttpError):
         api.parse_multipart("multipart/form-data", body)
+
+
+def test_ota_bench_key_must_be_a_bool(client, remote):
+    code, body = client.post_sha(remote.tip, bench="yes")
+    assert code == 400 and "ota_bench_key" in body["error"]
