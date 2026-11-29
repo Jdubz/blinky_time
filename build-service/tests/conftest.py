@@ -48,54 +48,99 @@ TOOLCHAIN = {
     "arduino_cli": "1.3.1",
 }
 
-# The stub build.sh does what scripts/build.sh --dev leaves behind: Version.h with
-# b<N>-dev-<sha8>, the hex and libraries.json in the output directory.
+# Two build targets in the shape of blinky-firmware's tools/targets/ (only what the service
+# reads: the install pins and the artifacts).
+TARGETS = {
+    "nrf52840": {
+        "id": "nrf52840", "arduino_dir": ".arduino", "arduino_cli": "1.3.1",
+        "board_index_url": "https://example.invalid/index.json", "core": "Seeeduino:nrf52@1.1.10",
+        "libraries": ["Adafruit NeoPixel@1.15.1", "ArduinoJson@7.4.2"],
+        "extra_libraries": ["Arduino_TensorFlowLite"], "setup_steps": ["tflite", "core_patches"],
+        "defines": {},
+        "artifacts": [{"name": "blinky-things-b{N}.hex", "from": "hex"},
+                      {"name": "blinky-things-b{N}.uf2", "from": "uf2"}],
+    },
+    "esp32s3": {
+        "id": "esp32s3", "arduino_dir": ".arduino-esp32s3", "arduino_cli": "1.3.1",
+        "board_index_url": "https://example.invalid/esp32.json", "core": "esp32:esp32@3.3.12",
+        "libraries": ["ArduinoJson@7.4.2", "NimBLE-Arduino@2.5.2"],
+        "extra_libraries": [], "setup_steps": [],
+        "defines": {"BLINKY_CORE_RENDER": 1},
+        "artifacts": [{"name": "blinky-things-b{N}-esp32s3.bin", "from": "merged"},
+                      {"name": "blinky-things-b{N}-esp32s3.app.bin", "from": "app"}],
+    },
+}
+
+BUILD_TARGETS_PY = """
+import sys
+from pathlib import Path
+assert sys.argv[1:] == ["list"], sys.argv
+ids = sorted(p.stem for p in (Path(__file__).parent / "targets").glob("*.json"))
+print("\\n".join(sorted(ids, key=lambda t: t != "nrf52840")))
+"""
+
+# The stub build.sh does what scripts/build.sh --target <id> --dev --output-dir DIR leaves
+# behind: Version.h with b<N>-dev-<sha8>, the target's outputs, libraries.json and build.json.
 BUILD_SH = """#!/bin/bash
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-[ "${1:-}" = "--dev" ] || { echo "want --dev"; exit 2; }
-if [ -f FAIL_BUILD ]; then
-  mkdir -p "@OUT@"
-  printf 'g++ -Werror=return-type x.cpp\nx.cpp:1: the real error\n' > "@OUT@/compile.log"
+[ "$1" = "--target" ] && [ "$3" = "--dev" ] && [ "$4" = "--output-dir" ] \\
+  || { echo "args: $*"; exit 2; }
+T=$2; OUT=$5
+if [ -f "FAIL_BUILD_$T" ]; then
+  mkdir -p "$OUT"
+  printf 'g++ -Werror=return-type x.cpp\\nx.cpp:1: the real error\\n' > "$OUT/compile.log"
   echo "error: build broken on purpose"; exit 1
 fi
 N=$(tr -d '[:space:]' < blinky-things/BUILD_NUMBER)
 SHA=$(git rev-parse --short=8 HEAD)
 printf '#define FIRMWARE_VERSION "b%s-dev-%s"\\n' "$N" "$SHA" > blinky-things/types/Version.h
-mkdir -p "@OUT@"
-printf ':00000001FF\\n%s\\n' "$(cat blinky-things/main.cpp)" > "@OUT@/blinky-things.ino.hex"
+mkdir -p "$OUT"
+printf ':00000001FF\\n%s %s\\n' "$T" "$(cat blinky-things/main.cpp)" > "$OUT/image"
 echo '[{"name": "ArduinoJson", "version": "7.4.2", "folder": "user/libraries/ArduinoJson"}]' \\
-  > "@OUT@/libraries.json"
-echo "compiled $N $SHA" > "@OUT@/compile.log"
+  > "$OUT/libraries.json"
+printf '{"target": "%s", "version": "b%s-dev-%s", "toolchain": {"core": "%s"}}\\n' \\
+  "$T" "$N" "$SHA" "$T" > "$OUT/build.json"
+echo "compiled $T $N $SHA" > "$OUT/compile.log"
 mkdir -p "$XDG_CACHE_HOME/arduino" && echo "$SHA" > "$XDG_CACHE_HOME/arduino/last-build"
 echo "=== Build $N complete ==="
 """
 
-RELEASE_PY = '''
+RELEASE_PY = """
 import argparse, hashlib, json, shutil
 from pathlib import Path
 ap = argparse.ArgumentParser()
 sub = ap.add_subparsers(dest="cmd")
 p = sub.add_parser("package")
-for a in ("--hex", "--build", "--sha", "--out", "--toolchain-json", "--libraries-json"):
+for a in ("--build", "--sha", "--out"):
     p.add_argument(a, required=True)
+p.add_argument("--target", action="append", required=True)
 p.add_argument("--dev", action="store_true")
 a = ap.parse_args()
 out = Path(a.out); out.mkdir(parents=True)
-hx = out / f"blinky-things-b{a.build}.hex"; uf = out / f"blinky-things-b{a.build}.uf2"
-shutil.copyfile(a.hex, hx); uf.write_bytes(b"UF2" + Path(a.hex).read_bytes())
 sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+files, platforms = {}, {}
+for spec in a.target:
+    tid, d = spec.split("=", 1)
+    rec = json.loads((Path(d) / "build.json").read_text())
+    assert rec["version"] == f"b{a.build}-dev-{a.sha[:8]}", rec
+    t = json.loads((Path(__file__).parent / "targets" / f"{tid}.json").read_text())
+    for art in t["artifacts"]:
+        f = out / art["name"].replace("{N}", a.build)
+        f.write_bytes(art["from"].encode() + (Path(d) / "image").read_bytes())
+        files[f.name] = sha(f)
+    platforms[tid] = rec["toolchain"]
 m = {"build": int(a.build), "version": f"b{a.build}-dev-{a.sha[:8]}", "channel": "dev",
-     "git_sha": a.sha, "files": {hx.name: sha(hx), uf.name: sha(uf)},
-     "toolchain": json.loads(a.toolchain_json),
-     "libraries": json.loads(Path(a.libraries_json).read_text())}
+     "git_sha": a.sha, "files": files, "platforms": platforms}
 (out / "manifest.json").write_text(json.dumps(m, indent=2) + "\\n")
-'''
+"""
 
 
-def write_firmware_tree(root, out_dir, toolchain_pin=None):
+def write_firmware_tree(root, toolchain_pin=None):
     root = Path(root)
     files = {
+        **{f"tools/targets/{t}.json": json.dumps(spec, indent=2) for t, spec in TARGETS.items()},
+        "tools/build_targets.py": BUILD_TARGETS_PY,
         "tools/firmware_toolchain.json": json.dumps(toolchain_pin or TOOLCHAIN, indent=2),
         "tools/setup_tflite_lib.sh": textwrap.dedent("""\
             #!/usr/bin/env bash
@@ -107,8 +152,8 @@ def write_firmware_tree(root, out_dir, toolchain_pin=None):
         "blinky-things/types/Version.h": "// generated\n",
         "blinky-things/main.cpp": "int main() { return 0; }\n",
         "blinky-things/other.cpp": "int other() { return 1; }\n",
-        "scripts/build.sh": BUILD_SH.replace("@OUT@", str(out_dir)),
-        ".gitignore": ".arduino\n",
+        "scripts/build.sh": BUILD_SH,
+        ".gitignore": ".arduino\n.arduino-*\n",
     }
     for rel, text in files.items():
         p = root / rel
@@ -175,7 +220,7 @@ class Remote:
     """A bare 'GitHub' repo plus a working clone to make commits in, and a corpus repo the
     firmware pins at corpus/ (a gitlink, as a submodule)."""
 
-    def __init__(self, tmp, out_dir):
+    def __init__(self, tmp):
         self.bare = tmp / "github.git"
         self.work = tmp / "work"
         self.corpus_bare = tmp / "corpus.git"
@@ -195,7 +240,7 @@ class Remote:
         run_git(corpus_work, "push", "-q", str(self.corpus_bare), "HEAD:refs/pull/1/head")
         run_git(tmp, "init", "--bare", "-q", str(self.bare))
         run_git(tmp, "init", "-q", str(self.work))
-        write_firmware_tree(self.work, out_dir)
+        write_firmware_tree(self.work)
         p = self.work / ".github/workflows/pr-validation.yml"
         p.parent.mkdir(parents=True)
         p.write_text(WORKFLOW)
@@ -240,13 +285,8 @@ class Remote:
 
 
 @pytest.fixture
-def out_dir(tmp_path):
-    return tmp_path / "blinky-build-out"
-
-
-@pytest.fixture
-def remote(tmp_path, out_dir):
-    return Remote(tmp_path, out_dir)
+def remote(tmp_path):
+    return Remote(tmp_path)
 
 
 @pytest.fixture

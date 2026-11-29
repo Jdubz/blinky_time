@@ -8,7 +8,7 @@
                                    400 bad input, 401 no/bad token, 403 not an owner commit,
                                    409 bundle prerequisites not on a branch, 413 too large
   GET  /v1/builds/{id}             -> {"id", "state", "sha", "version", "error", "log_tail", ...}
-  GET  /v1/builds/{id}/package     -> .tar.gz of manifest.json, *.hex, *.uf2; 409 until done
+  GET  /v1/builds/{id}/package     -> .tar.gz of manifest.json, *.hex, *.uf2, *.bin; 409 until done
   POST /v1/checks                  JSON {"repo": REPO, "sha": "<40 hex>", "check": "<job>"}
                                    one heavy CI job of the commit's own PR Validation workflow
                                    (checks.py: tracker-harness, tracker-harness-nn), with the
