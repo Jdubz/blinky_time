@@ -242,8 +242,8 @@ class Cam:
     """camera_lights.py: every LED lights its own region, unless the brightness is 0 (dark),
     or ``misfit`` (light everywhere but in the regions)."""
 
-    def __init__(self, chip: Chip, misfit: bool = False) -> None:
-        self.chip, self.misfit = chip, misfit
+    def __init__(self, chip: Chip, misfit: bool = False, bleed: bool = False) -> None:
+        self.chip, self.misfit, self.bleed = chip, misfit, bleed
         self.lit: dict[str, list[int]] = {}
 
     def dark(self) -> bool:
@@ -263,6 +263,9 @@ class Cam:
             self.lit[req["key"]] = [] if self.dark() else [y * 8 + x]
             return {"lit": self.lit[req["key"]], "frame_rise": rise}
         dead = [k for k, v in self.lit.items() if not v]
+        if self.bleed and not dead:  # pixel 0,0 also lit its neighbour's region
+            amb = [{"pixel": "0,0", "regions": [0, 1]}]
+            return {"ok": False, "dead": [], "unseen": [], "ambiguous": amb, "shared": {"1": ["0,0", "1,0"]}}
         return {"ok": not dead, "dead": dead, "unseen": [], "ambiguous": [], "shared": {}}
 
     async def close(self) -> None:
@@ -276,11 +279,13 @@ def lights(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(hc, "_info", info)
 
-    def run(chip: Chip, brightness: int = 40, misfit: bool = False) -> list[dict[str, Any]]:
+    def run(
+        chip: Chip, brightness: int = 40, misfit: bool = False, bleed: bool = False
+    ) -> list[dict[str, Any]]:
         import asyncio
 
         async def open_(regions: str) -> tuple[Cam, dict[str, Any]]:
-            return Cam(chip, misfit), {"ready": True, "regions": 64}
+            return Cam(chip, misfit, bleed), {"ready": True, "regions": 64}
 
         monkeypatch.setattr(hc.Camera, "open", open_)
         return asyncio.run(hc._lights_one(chip, "map.npz", brightness))
@@ -300,6 +305,12 @@ def test_the_lights_check_fails_with_the_leds_at_zero(lights: Any) -> None:
     walk = got[-1]
     assert walk["name"] == "walk" and walk["result"] == hc.NO
     assert "64 dead" in walk["evidence"]
+
+
+def test_camera_bleed_alone_doesnt_fail_the_walk(lights: Any) -> None:
+    walk = lights(Chip(), bleed=True)[-1]
+    assert walk["result"] == hc.YES
+    assert "camera bleed, not counted: 1 ambiguous, 1 shared regions" in walk["evidence"]
 
 
 def test_a_brightness_override_that_doesnt_apply_fails_the_leds_check(lights: Any) -> None:
