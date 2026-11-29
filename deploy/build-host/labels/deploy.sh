@@ -8,8 +8,9 @@ cd "$(dirname "$0")"
 [ -f labels.env ] || { echo "refusing: labels.env missing (copy labels.env.example, RUNBOOK.md)" >&2; exit 1; }
 
 # 1. No open access to the network: the rules must be installed AND persistent before the container runs.
-systemctl is-enabled --quiet blinky-labels-firewall.service || {
-  echo "refusing: blinky-labels-firewall.service is not enabled (RUNBOOK.md)" >&2; exit 1; }
+for unit in blinky-labels-firewall.service blinky-labels.service; do
+  systemctl is-enabled --quiet "$unit" || { echo "refusing: $unit is not enabled (RUNBOOK.md)" >&2; exit 1; }
+done
 sudo -n ./firewall.sh apply
 sudo -n ./firewall.sh check
 
@@ -28,11 +29,15 @@ svc = json.load(sys.stdin)["services"]["reviewer"]
 ports = svc.get("ports")
 assert not ports, "refusing: the service publishes ports %r" % (ports,)
 assert svc.get("read_only") and svc.get("cap_drop") == ["ALL"] and svc.get("user") == "10001:10001", "sandbox fields changed"
-assert set(svc["networks"]) == {"edge", "egress"}, svc["networks"]'
+assert set(svc["networks"]) == {"edge", "egress"}, svc["networks"]
+assert svc.get("restart") == "no", "refusing: restart policy %r; blinky-labels.service starts it, after the firewall" % svc.get("restart")'
 
-# 5. Build from this checkout, start (the project name makes this a recreate in place).
+# 5. Build from this checkout, recreate the container without starting it, and let the unit start
+# it: the unit runs only after the firewall unit succeeded, at boot and here alike.
 compose build --pull
-compose up -d
+sudo -n systemctl stop blinky-labels.service
+compose up --no-start
+sudo -n systemctl start blinky-labels.service
 
 # 6. Healthy, the version it reports is this checkout's, and still nothing published.
 deadline=$((SECONDS + 180))

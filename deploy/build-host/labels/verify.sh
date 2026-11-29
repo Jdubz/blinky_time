@@ -39,6 +39,10 @@ want=$(printf '%s\n' blinky-labels "$LABELS_TUNNEL_CONTAINER" | sort | xargs)
 
 echo "== the firewall"
 systemctl is-enabled --quiet blinky-labels-firewall.service && ok "firewall unit enabled (survives reboot)" || bad "firewall unit not enabled"
+systemctl is-enabled --quiet blinky-labels.service && systemctl is-active --quiet blinky-labels.service \
+  && ok "service unit enabled and active (starts only after the firewall)" || bad "blinky-labels.service not enabled and active"
+case "$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' $C)" in no | "") true;; *) false;; esac \
+  && ok "restart policy no (dockerd never starts it by itself)" || bad "restart policy: dockerd would start it at boot without the firewall"
 sudo -n ./firewall.sh check >/dev/null && ok "firewall rules in place" || bad "firewall rules: $(sudo -n ./firewall.sh check || true)"
 
 echo "== no credential in the container"
