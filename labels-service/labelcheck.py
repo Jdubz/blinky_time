@@ -63,7 +63,7 @@ NOTES_KEY = "notes"
 MAX_NOTES = 100
 MAX_NOTE_CHARS = 1000
 
-# Plausibility (step 4). A correction moves, adds, deletes and re-classes hits; it doesn't throw most
+# Plausibility (step 3). A correction moves, adds, deletes and re-classes hits; it doesn't throw most
 # of them away. Deletions are counted class-agnostic, so a kick relabelled as a snare isn't a delete.
 MAX_DELETED_SHARE = 0.5  # refuse deleting more than half of the replaced file's hits...
 MIN_HITS_FOR_DELETE_CHECK = 8  # ...when it has at least this many
@@ -374,18 +374,6 @@ def check_schema(doc: Any, stem: str, audio_sha256: str, mdur: float | None) -> 
     return p
 
 
-def check_complete(doc: dict[str, Any]) -> list[str]:
-    ranges = doc.get("reviewed_ranges") or []
-    dur = doc.get("duration")
-    if doc.get("complete") is not True or not finite(dur) or not is_complete(ranges, float(dur)):
-        share = 0.0
-        if finite(dur) and dur > 0:
-            share = sum(b - a for a, b in merge_ranges(ranges)) / dur
-        return [f"the track is not 100% reviewed ({100 * share:.1f}%): only complete tracks are "
-                "accepted"]
-    return []
-
-
 def plausibility(new: dict[str, list[float]], replaced: tuple[str, dict[str, list[float]]] | None,
                  references: dict[str, dict[str, list[float]]]) -> list[str]:
     """Vandalism checks against what `new` replaces. `replaced` is (name, labels) of the file it
@@ -429,15 +417,13 @@ def replaced_labels(doc: dict[str, Any], base_doc: dict[str, Any] | None,
 
 
 def check_human_doc(edm: Path, stem: str, doc: Any, base_doc: dict[str, Any] | None,
-                    seeds: list[SeedSource], *, require_complete: bool = False,
-                    check_plausible: bool = True, audio_sha256: str | None = None) -> list[str]:
+                    seeds: list[SeedSource], *, check_plausible: bool = True,
+                    audio_sha256: str | None = None) -> list[str]:
     """Every check for one human label file. `base_doc` is the human file it replaces (None if new)."""
     sha = audio_sha256 or file_sha256(edm / f"{stem}.mp3")
     p = check_schema(doc, stem, sha, manifest_duration(edm, stem))
     if p:
         return p
-    if require_complete:
-        p += check_complete(doc)
     if check_plausible:
         avail = seed_labels(edm, stem, seeds)
         refs = {n: {t: lab[t] for t in LABEL_TYPES} for n, lab in avail.items()}
