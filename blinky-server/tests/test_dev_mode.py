@@ -762,14 +762,7 @@ async def test_hardware_checks_in_queue_mode(
     )
     assert r.status_code == 200, r.text
     assert submitted[1][1]["source"] == {"kind": "staging", "sha": SHA}
-    assert submitted[1][1]["runner"] == "staging" and submitted[1][1]["informational"] == []
-    # Its informational chips (the box's ESP32-S3) go through; they must be among the run's.
-    staging_body = {"sha": SHA, "device_ids": ["grid"], "source": "staging"}
-    r = await c.post("/api/test/hardware-checks", json={**staging_body, "informational": ["grid"]})
-    assert r.status_code == 200, r.text
-    assert submitted[2][1]["informational"] == ["grid"]
-    r = await c.post("/api/test/hardware-checks", json={**staging_body, "informational": ["s3"]})
-    assert r.status_code == 422, r.text
+    assert submitted[1][1]["runner"] == "staging" and "informational" not in submitted[1][1]
     service.add("b2", b"", sha="ef" * 20)
     service.add("b3", b"", state="building")
     bad = [
@@ -798,7 +791,7 @@ async def test_hardware_checks_in_queue_mode(
     monkeypatch.setattr(routes_firmware, "_deploy_active", active)
     r = await c.post("/api/test/hardware-checks", json=body)
     assert r.status_code == 409 and "already running" in r.json()["detail"]
-    assert len(submitted) == 3
+    assert len(submitted) == 2
 
 
 async def test_hardware_checks_are_refused_in_dev_mode_and_off_the_box(
