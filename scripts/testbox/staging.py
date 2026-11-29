@@ -77,7 +77,8 @@ nRF52840 (owner, 2026-11-28): both are in the one run (one set of speakers, so e
 plays once while every chip's stream is captured; flashing one chip at a time), and a failure on
 either, its flash included, fails ``Hardware test (staging)`` and holds the promotion. The PR
 runner tests both the same way, so a head confirmed from its PR head was tested on both. A
-configured chip that isn't connected is left out of the run, and logged.
+configured chip that isn't connected is left out of the run, and logged. The quality suite and
+the stable proposals' runs stay on the nRF52840 (QUALITY_PLATFORMS).
 
 State is in ~/.local/share/blinky-server/staging.json; the log goes to the journal
 (`journalctl -u blinky-staging`). `--status` prints the state. Stdlib only.
@@ -296,17 +297,21 @@ def older_elsewhere(
 
 
 TEST_PLATFORMS = ("nrf52840", "esp32s3")  # the box's test chips: every one counts
+# The quality suite and the stable proposals' runs stay on the nRF52840: their scores compare
+# with the stable release's, which has no ESP32-S3 image yet (a deploy naming the S3 would be
+# refused), and the S3's audio isn't scored yet. The hardware checks take every test chip.
+QUALITY_PLATFORMS = ("nrf52840",)
 
 
-def test_devices(devices: list[dict[str, Any]]) -> list[str]:
-    """Connected, configured test chips (the nRF52840 and the ESP32-S3): on the box every chip
-    is a test chip, so no list."""
+def test_devices(
+    devices: list[dict[str, Any]], platforms: tuple[str, ...] = TEST_PLATFORMS
+) -> list[str]:
+    """Connected, configured test chips of ``platforms`` (default both: the nRF52840 and the
+    ESP32-S3): on the box every chip is a test chip, so no list."""
     return [
         d["id"]
         for d in devices
-        if d.get("state") == "connected"
-        and d.get("platform") in TEST_PLATFORMS
-        and d.get("device_type")
+        if d.get("state") == "connected" and d.get("platform") in platforms and d.get("device_type")
     ]
 
 
@@ -1302,7 +1307,7 @@ def proposal_run(server: Callable[..., Any], state: dict[str, Any], need: dict[s
             if w.get("runner") != RUNNER and at and now - float(at) < REPORT_STALE_S:
                 log(f"stable proposal run waits behind {w.get('runner')} {str(w.get('sha'))[:12]}")
                 return
-        devices = test_devices(server("GET", "/api/devices"))
+        devices = test_devices(server("GET", "/api/devices"), QUALITY_PLATFORMS)
         if not devices:
             return
         body = {**need["body"], "track_dir": str(LINK / CORPUS), "device_ids": devices}
@@ -1351,7 +1356,7 @@ def quality(gh_: Gh, server: Callable[..., Any], state: dict[str, Any], sha: str
     if confirmed.get("sha") == sha:
         body["build_of"] = confirmed["head"]  # the PR head's build: one build for readiness
     try:
-        devices = test_devices(server("GET", "/api/devices"))
+        devices = test_devices(server("GET", "/api/devices"), QUALITY_PLATFORMS)
         if not devices:
             log(f"{sha[:12]}: no test device for the quality suite")
             return

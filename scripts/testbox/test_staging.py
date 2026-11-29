@@ -1207,6 +1207,16 @@ def test_both_chips_run_in_one_run_and_both_count(capsys: pytest.CaptureFixture[
     assert "not tested: ['spare_s3 (esp32s3, disconnected)']" in capsys.readouterr().out
 
 
+def test_the_quality_suite_stays_on_the_nrf52840() -> None:
+    """Its scores compare with the stable release's, which has no S3 image: nRF52840 only."""
+    g, srv = GitHub(), Server([HAT, S3], {"status": "complete", "result": HW_GOOD})
+    staging.run_once(g, srv)  # hardware checks on both
+    assert srv.submitted[0]["device_ids"] == ["C04C56F9", S3["id"]]
+    staging.run_once(g, srv)  # passed: its quality suite next
+    staging._pass(g, srv)
+    assert srv.quality and srv.quality[0]["device_ids"] == ["C04C56F9"]
+
+
 def test_an_esp32s3_failure_fails_the_status_and_holds_the_promotion() -> None:
     g, srv = GitHub(), Server([HAT, S3], {})
     staging.run_once(g, srv)
