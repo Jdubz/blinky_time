@@ -24,7 +24,8 @@ staging.py, whose helpers it shares. One pass:
      merged from it. Not when a change is under the list's "unfingerprinted" paths (the
      bootloader, the OTA signing tools), which the image doesn't show. That status comes a few
      minutes after the push, usually after the head is queued, so a queued head is looked at
-     again each pass, and a running one too (its checks cancelled when it turns up IDENTICAL).
+     again each pass, and a running one too (its checks cancelled when it turns up IDENTICAL;
+     checks that had already ended keep their verdict).
      Only the nRF52840: the PR runner doesn't test the ESP32-S3;
    - anything else is queued: the newest head of each PR, oldest PR first. A head superseded
      while it waits drops out (its successor carries its changes, and its place); one this
@@ -276,18 +277,21 @@ def settled(state: dict[str, Any], number: str, sha: str) -> None:
 # -- one pass ----------------------------------------------------------------------------------
 
 
-def cancel(server: Server, job: str) -> bool:
-    """Cancel our hardware checks: True once they are cancelled or gone."""
+def cancel(server: Server, job: str) -> str | None:
+    """Cancel our hardware checks: the job's status after it ("cancelled", or how it had
+    already ended: the server leaves a finished job as it is; "gone" when the server no longer
+    has it), or None when the server couldn't be asked (next pass)."""
     try:
-        server("DELETE", f"/api/test/hardware-checks/{job}")
+        got = server("DELETE", f"/api/test/hardware-checks/{job}")
     except urllib.error.HTTPError as e:
         if e.code != 404:
             log(f"cancelling {job}: server answered {e.code}; next pass")
-            return False
+            return None
+        return "gone"
     except (urllib.error.URLError, OSError) as e:
         log(f"cancelling {job}: server not answering ({e}); next pass")
-        return False
-    return True
+        return None
+    return str((got or {}).get("status") or "cancelled")
 
 
 def finish(gh_: Gh, state: dict[str, Any], job: dict[str, Any]) -> None:
@@ -338,7 +342,7 @@ def poll_running(
     pr = prs.get(number)
     if pr is None or pr["sha"] != sha:
         # Closed or merged: dropped, nothing more posted. A new head: this one is moot.
-        if not cancel(server, run["job"]):
+        if cancel(server, run["job"]) is None:
             return
         if pr is None:
             log(
@@ -356,13 +360,17 @@ def poll_running(
         run["image_seen"] = seen
         if why is not None:
             # Its status came after the submit: the checks would only repeat what passed.
-            if not cancel(server, run["job"]):
+            got = cancel(server, run["job"])
+            if got is None:
                 return
-            status(gh_, sha, "success", why)
-            log(f"{sha[:12]} (#{number}): {why}; hardware checks {run['job']} cancelled")
-            state.pop("running")
-            settled(state, number, sha)
-            return
+            if got in ("cancelled", "gone"):
+                status(gh_, sha, "success", why)
+                log(f"{sha[:12]} (#{number}): {why}; hardware checks {run['job']} cancelled")
+                state.pop("running")
+                settled(state, number, sha)
+                return
+            # They had already ended: their verdict and report stand (read below).
+            log(f"{sha[:12]} (#{number}): image identical, but its checks already ended {got}")
     try:
         job = server("GET", f"/api/test/jobs/{run['job']}")
     except urllib.error.HTTPError as e:

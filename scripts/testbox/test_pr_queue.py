@@ -154,9 +154,11 @@ class Server:
             if self.cancel_error:
                 raise self.cancel_error
             job = path.rsplit("/", 1)[1]
+            if self.jobs[job]["status"] in ("complete", "error", "cancelled"):
+                return {"job_id": job, "status": self.jobs[job]["status"]}  # left as it is
             self.cancelled.append(job)
             self.jobs[job]["status"] = "cancelled"
-            return {}
+            return {"job_id": job, "status": "cancelled"}
         if method == "GET" and path.startswith("/api/test/jobs/"):
             return self.jobs[path.rsplit("/", 1)[1]]
         raise AssertionError((method, path))
@@ -841,6 +843,18 @@ def test_a_running_head_whose_status_comes_later_is_cancelled_and_skipped() -> N
     state = run(g, srv, b)
     assert srv.cancelled == ["job-1"] and "running" not in state
     assert state["reported"]["5"] == A1 and g.on(A1)[-1][1].startswith(SKIPPED)
+
+
+def test_checks_that_ended_before_a_late_identical_status_keep_their_verdict() -> None:
+    # The status came after the job finished: the cancel finds it ended, and its own verdict
+    # and report are posted, not the skip.
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    assert run(g, srv, b)["running"]["job"] == "job-1"
+    srv.jobs["job-1"] = {"status": "complete", "result": {**BAD, "sha": A1}}
+    g.posted = {A1: [image("IDENTICAL")], BASE: [staging_hw("success")]}
+    state = run(g, srv, b)
+    assert srv.cancelled == [] and "running" not in state
+    assert g.on(A1)[-1][0] == "failure" and not g.on(A1)[-1][1].startswith(SKIPPED)
 
 
 def test_a_seen_changed_image_is_not_asked_again() -> None:
