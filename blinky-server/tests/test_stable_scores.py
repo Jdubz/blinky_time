@@ -128,13 +128,43 @@ def hits(start_ms: float, lag_ms: float, seek: float, strength=lambda n: 1.0) ->
     return out
 
 
+def clocked_hits(start_ms: float, lag_ms: float, seek: float, strength=lambda n: 1.0) -> list[Any]:
+    """Hits on the track's clock that repeat only in the map's repeated region, as the chip
+    reports them (epoch ms: the audio start, plus the time into the window, plus the rig's
+    lag). Track time [20, 30) repeats with a 2 s lag (a five-hit bar from 20.1 s to 31.6 s,
+    the last bar the region's lag partner). Everywhere else in the window (seek 10, 35 s), hits
+    0.7 s apart, which never repeat at 2 s: a wrong seek puts them in the region. Two hits just
+    before the region (19.82, 19.90 s) repeat nowhere: a lag left out or applied twice moves
+    them, or the last bar, into the region."""
+    bar = [0.1, 0.5, 0.75, 1.0, 1.5]
+    times = [(20.0 + 2 * k + h, k) for k in range(6) for h in bar]
+    times += [(t, 0) for t in (19.82, 19.90)]
+    times += [(10.0 + 0.7 * i, 0) for i in range(14)]  # 10.0 .. 19.1
+    times += [(32.2 + 0.7 * i, 0) for i in range(18)]  # 32.2 .. 44.1
+    return [
+        SimpleNamespace(timestamp_ms=start_ms + lag_ms + (t - seek) * 1000, strength=strength(k))
+        for t, k in sorted(times)
+    ]
+
+
 def test_repetition_puts_detections_on_the_tracks_clock(tmp_path: Path) -> None:
-    track = {"seek": 10.0, "repetition": _map(tmp_path, [[0, 7250]])}
-    got = repetition.repetition_score(hits(5e5, 220.0, 10.0), 5e5, track, 35000.0, 220.0)
+    # Only track time [20, 30) repeats: frames 2500..3750 of the 8 ms map.
+    track = {"seek": 10.0, "repetition": _map(tmp_path, [[2500, 3750]])}
+    det = clocked_hits(5e5, 220.0, 10.0)
+    got = repetition.repetition_score(det, 5e5, track, 35000.0, 220.0)
     assert got["repS"] == pytest.approx(1.0) and got["rep"] == pytest.approx(1.0)
-    assert got["n"] >= 20 and got["coverage"] == pytest.approx(1.0) and got["lagS"] == 2.0
-    # The same hits at alternating strengths: every hit repeats, the strengths don't.
-    alt = hits(5e5, 220.0, 10.0, strength=lambda n: 0.5 if n % 2 else 1.0)
+    assert got["n"] >= 20 and got["lagS"] == 2.0
+    assert got["coverage"] == pytest.approx(10 / 33, abs=0.01)  # of [seek, end - lag]
+    # The lag or the seek wrong: detections off the track's clock, and they stop repeating.
+    for lag in (0.0, 440.0):  # left out, or applied twice
+        got = repetition.repetition_score(det, 5e5, track, 35000.0, lag)
+        assert got["rep"] < 0.97 and got["repS"] < 0.95, lag
+    for seek in (0.0, 20.0):
+        moved = {**track, "seek": seek}
+        got = repetition.repetition_score(det, 5e5, moved, 35000.0, 220.0)
+        assert got["rep"] is None or got["rep"] < 0.5, seek
+    # The same hits at alternating strengths per bar: every hit repeats, the strengths don't.
+    alt = clocked_hits(5e5, 220.0, 10.0, strength=lambda k: 0.5 if k % 2 else 1.0)
     got = repetition.repetition_score(alt, 5e5, track, 35000.0, 220.0)
     assert got["rep"] == pytest.approx(1.0) and got["repS"] < 0.7
 
