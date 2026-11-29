@@ -154,7 +154,7 @@ def test_a_deploy_failure_before_the_flash_is_a_rig_error() -> None:
         async def targets(fleet: Any, ids: list[str]) -> list[str]:
             return ids
 
-        async def release(build_id: str, d: Any) -> dict[str, Any]:
+        async def release(build_id: str, d: Any, ota: str | None = None) -> dict[str, Any]:
             return {"tag": "dev", "hex": "x.hex", "version": "b221-dev-x", "sha": "a"}
 
         async def store(fn: Any, rel: dict[str, Any], *targets: Any) -> str:
