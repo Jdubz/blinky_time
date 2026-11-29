@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The PR hardware queue on the test box (docs/DEV_LOOP.md, "PR hardware queue"): the blocking
 hardware checks (blinky-server testing/hardware_checks.py) on each firmware PR's head, on the
-box's test chips, before it merges into staging. A PR staging -> master must pass them, and a
+box's test chips (the nRF52840 and the ESP32-S3, one run, both counted), before it merges into
+staging. A PR staging -> master must pass them, and a
 red commit must not reach the history (owner, 2026-11-25): so they run here, on the PR head, and
 the staging runner only confirms them for the merged commit (same tree).
 
@@ -16,17 +17,17 @@ staging.py, whose helpers it shares. One pass:
      hardware-tested before merge; ...", so a required status can't block it forever;
    - no change under the firmware's paths (tools/firmware_paths.json at the head) since its
      merge-base with staging: ``success``, "no firmware change: hardware test skipped";
-   - the same nRF52840 image as its merge base, whose image already passed: ``success``, "nRF52840
-     image identical to merge base <sha12>, which passed: hardware test skipped". The firmware
-     repo's PR check posts IDENTICAL or CHANGED against the merge base as the status
-     ``nRF52840 image vs base`` (its nrf-identical.yml, a byte-for-byte fingerprint build of both).
-     The base passed when its newest ``Hardware test (staging)`` is a success or master was last
-     merged from it. Not when a change is under the list's "unfingerprinted" paths (the
-     bootloader, the OTA signing tools), which the image doesn't show. That status comes a few
-     minutes after the push, usually after the head is queued, so a queued head is looked at
-     again each pass, and a running one too (its checks cancelled when it turns up IDENTICAL;
-     checks that had already ended keep their verdict).
-     Only the nRF52840: the PR runner doesn't test the ESP32-S3;
+   - the same firmware images as its merge base (every target's: the nRF52840's and the
+     ESP32-S3's, the combined Firmware fingerprint), whose images already passed: ``success``,
+     "firmware images identical to merge base <sha12>, which passed: hardware test skipped". The
+     firmware repo's PR check posts IDENTICAL or CHANGED against the merge base as the status
+     ``Firmware image vs base`` (its firmware-identical.yml, a byte-for-byte fingerprint build of
+     both commits, every target). The base passed when its newest ``Hardware test (staging)``
+     is a success or master was last merged from it. Not when a change is under the list's
+     "unfingerprinted" paths (the bootloader, the OTA signing tools), which the images don't
+     show. That status comes a few minutes after the push, usually after the head is queued, so
+     a queued head is looked at again each pass, and a running one too (its checks cancelled
+     when it turns up IDENTICAL; checks that had already ended keep their verdict);
    - anything else is queued: the newest head of each PR, oldest PR first. A head superseded
      while it waits drops out (its successor carries its changes, and its place); one this
      runner had posted on is marked superseded.
@@ -112,9 +113,10 @@ STATE = (
 )
 FORK = "fork PR: not hardware-tested before merge; the staging suite tests it after merge"
 NO_CHANGE = "no firmware change: hardware test skipped"
-# blinky-firmware's nrf-identical.yml posts this on each PR head: "IDENTICAL: same as merge base
-# <sha12> (...)", "IDENTICAL: no firmware path changed since merge base <sha12>", or CHANGED.
-IMAGE_CONTEXT = "nRF52840 image vs base"
+# blinky-firmware's firmware-identical.yml posts this on each PR head, over every target's image
+# (the combined Firmware fingerprint): "IDENTICAL: same as merge base <sha12> (...)",
+# "IDENTICAL: no firmware path changed since merge base <sha12>", or CHANGED.
+IMAGE_CONTEXT = "Firmware image vs base"
 IDENTICAL_RE = re.compile(r"IDENTICAL: .*\bmerge base ([0-9a-f]{12})\b")
 # A 403 from the build service for a head that is on a branch here is most likely its mirror
 # fetch failing for a moment: tried this many passes before it is a failure.
@@ -226,8 +228,8 @@ def superseded(gh_: Gh, old: str, new: str) -> None:
 
 
 def identical_image(gh_: Gh, sha: str) -> tuple[str | None, bool]:
-    """(skip description or None, seen): whether ``sha``'s nRF52840 image is byte-identical to
-    its merge base's (IMAGE_CONTEXT, the newest one a success saying IDENTICAL) and that base's
+    """(skip description or None, seen): whether ``sha``'s firmware images (every target's) are
+    byte-identical to its merge base's (IMAGE_CONTEXT, the newest one a success saying IDENTICAL) and that base's
     image already passed: its newest HARDWARE_CONTEXT a success, or master last merged from it.
     ``seen``: the status is there, so the answer won't change (no need to ask again). Anything
     unreadable is no skip."""
@@ -251,12 +253,12 @@ def identical_image(gh_: Gh, sha: str) -> tuple[str | None, bool]:
             why = "which master was merged from"
     except (RuntimeError, KeyError, ValueError, TypeError, IndexError):
         return None, False
-    return f"nRF52840 image identical to merge base {base}, {why}: hardware test skipped", True
+    return f"firmware images identical to merge base {base}, {why}: hardware test skipped", True
 
 
 def skip_identical(gh_: Gh, state: dict[str, Any], number: str, item: dict[str, Any]) -> bool:
-    """Settle ``item``'s head (queued or running) with a passing status if its nRF52840 image is
-    its merge base's and that passed (identical_image). Asked until the status is there."""
+    """Settle ``item``'s head (queued or running) with a passing status if its firmware images
+    are its merge base's and those passed (identical_image). Asked until the status is there."""
     if item.get("blind", True) or item.get("image_seen"):  # older state: no "blind", no skip
         return False
     why, seen = identical_image(gh_, item["sha"])

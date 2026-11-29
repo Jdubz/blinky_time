@@ -39,6 +39,8 @@ docker exec $W sh -c 'env | grep -qiE "token|secret|password" && exit 1 || exit 
   && ok "no credential in its environment" || bad "a credential-looking variable in the worker's environment"
 docker exec $W sh -c 'touch /opt/blinky/src/.arduino/x 2>/dev/null && exit 1 || exit 0' \
   && ok "toolchain not writable" || bad "the toolchain is writable"
+docker exec $W sh -c 'touch /opt/blinky/src/.arduino-esp32s3/x 2>/dev/null && exit 1 || exit 0' \
+  && ok "ESP32-S3 toolchain not writable" || bad "the ESP32-S3 toolchain is writable"
 # rename(2) itself, not mv: on overlayfs mv falls back to copying the directory when the rename
 # returns EXDEV, which would leave a copy behind and prove nothing.
 docker exec $W python -c 'import os,sys

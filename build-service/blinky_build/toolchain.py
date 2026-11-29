@@ -6,6 +6,8 @@ commit builds only if its own fingerprint is equal; otherwise the build fails wi
 "toolchain mismatch: rebuild the worker image". The fingerprint is every pin
 setup_toolchain.sh installs from:
   tools/firmware_toolchain.json   core, libraries, fqbn, arduino-cli (minus "_" comment keys)
+  tools/targets/<id>.json         each build target's install pins (TARGET_PIN_KEYS): the image
+                                  installs every target, the ESP32-S3's included
   tools/setup_tflite_lib.sh       TFLITE_REF
   patches/*.patch                 the core patches, by sha256
 
@@ -20,6 +22,11 @@ from pathlib import Path
 
 # The same pattern staging-build.yml's sed reads the pin with.
 TFLITE_RE = re.compile(r'^TFLITE_REF="\$\{TFLITE_REF:-([0-9a-f]*)\}"$', re.M)
+# What scripts/setup_toolchain.sh --target <id> installs from a target's file. The rest of the
+# file (board options, defines, build properties, outputs) is the build's, not the toolchain's:
+# changing it needs no new worker image.
+TARGET_PIN_KEYS = ("arduino_dir", "arduino_cli", "board_index_url", "core", "libraries",
+                   "extra_libraries", "setup_steps")
 
 
 class ToolchainError(Exception):
@@ -49,11 +56,24 @@ def toolchain_json(repo):
         raise ToolchainError(f"tools/firmware_toolchain.json unreadable: {e}") from None
 
 
+def target_pins(repo):
+    """{target id: its install pins} from tools/targets/*.json ({} without the directory)."""
+    pins = {}
+    for p in sorted((Path(repo) / "tools/targets").glob("*.json")):
+        try:
+            t = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise ToolchainError(f"tools/targets/{p.name} unreadable: {e}") from None
+        pins[p.stem] = {k: t.get(k) for k in TARGET_PIN_KEYS}
+    return pins
+
+
 def fingerprint(repo):
     repo = Path(repo)
     tc = {k: v for k, v in toolchain_json(repo).items() if not k.startswith("_")}
     patches = {p.name: _sha256(p) for p in sorted((repo / "patches").glob("*.patch"))}
-    return {"toolchain": tc, "tflite_ref": tflite_ref(repo), "patches": patches}
+    return {"toolchain": tc, "targets": target_pins(repo), "tflite_ref": tflite_ref(repo),
+            "patches": patches}
 
 
 def fingerprint_id(fp):
@@ -68,6 +88,16 @@ def differences(want, have):
     for k in sorted(set(wt) | set(ht)):
         if wt.get(k) != ht.get(k):
             diffs.append(f"{k}: commit {wt.get(k)!r}, image {ht.get(k)!r}")
+    wg, hg = want.get("targets") or {}, have.get("targets") or {}
+    for tid in sorted(set(wg) | set(hg)):
+        if tid not in hg:
+            diffs.append(f"target {tid}: in the commit, not in the image")
+        elif tid not in wg:
+            diffs.append(f"target {tid}: in the image, not in the commit")
+        else:
+            for k in TARGET_PIN_KEYS:
+                if wg[tid].get(k) != hg[tid].get(k):
+                    diffs.append(f"{tid} {k}: commit {wg[tid].get(k)!r}, image {hg[tid].get(k)!r}")
     if want.get("tflite_ref") != have.get("tflite_ref"):
         diffs.append(f"tflite_ref: commit {want.get('tflite_ref')}, image {have.get('tflite_ref')}")
     wp, hp = want.get("patches", {}), have.get("patches", {})

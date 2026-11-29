@@ -7,7 +7,7 @@
   <jobs>/<id>/claim        the worker took it (O_EXCL)                   (worker)
   <jobs>/<id>/status.json  {state, version, error, ...}                  (worker, atomic)
   <jobs>/<id>/build.log    the build's output                            (worker)
-  <jobs>/<id>/package/     manifest.json, *.hex, *.uf2                   (worker, renamed in)
+  <jobs>/<id>/package/     manifest.json, *.hex, *.uf2, *.bin            (worker, renamed in)
 
 ``kind`` is ``build`` (a firmware build: the package) or ``check:<job>`` (one heavy CI job of
 the commit's workflow, checks.py: status.json carries its ``conclusion`` and ``steps``). A job
@@ -229,8 +229,8 @@ class JobStore:
         return {"conclusion": concl, "steps": steps}
 
     def package_files(self, job_id):
-        """{name: bytes} of a done job's package: manifest.json, *.hex, *.uf2, regular files
-        only. None if not done or not readable."""
+        """{name: bytes} of a done job's package: manifest.json, *.hex, *.uf2, *.bin (the
+        ESP32-S3's images), regular files only. None if not done or not readable."""
         if (self.status(job_id) or {}).get("state") != "done":
             return None
         names = list_dir(self.root, job_id, "package")
@@ -238,7 +238,7 @@ class JobStore:
             return None
         files = {}
         for name in names:
-            if name == "manifest.json" or name.endswith((".hex", ".uf2")):
+            if name == "manifest.json" or name.endswith((".hex", ".uf2", ".bin")):
                 data = read_file(self.root, job_id, "package", name, limit=MAX_PACKAGE_FILE)
                 if data is None:
                     return None

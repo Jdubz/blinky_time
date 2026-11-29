@@ -286,6 +286,17 @@ def test_a_firmware_change_is_built_by_sha_and_gets_the_hardware_checks() -> Non
     assert len(srv.submitted) == 1 and len(g.on(A1)) == 2
 
 
+def test_the_esp32s3_is_tested_with_the_nrf52840_in_one_run() -> None:
+    """Both of the box's test chips get the PR head's build, in one run, both counted."""
+    s3 = {"id": "02:00:5E:10:00:01", "state": "connected", "platform": "esp32s3",
+          "device_type": "testbox_esp32"}  # fmt: skip
+    g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    srv.devices = [GRID, s3]
+    run(g, srv, b)
+    assert srv.submitted[0]["device_ids"] == [GRID["id"], s3["id"]]
+    assert g.on(A1)[-1] == ("pending", "hardware checks on 2 test device(s)")
+
+
 def test_a_building_head_waits_with_one_pending_status() -> None:
     g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
     b.state[A1] = "building"
@@ -736,7 +747,7 @@ def test_a_status_that_fails_after_the_submit_keeps_the_running_job() -> None:
     assert g.on(A1)[-1][0] == "success"
 
 
-# -- the same nRF52840 image as an already-passed merge base -----------------------------------
+# -- the same firmware images as an already-passed merge base ---------------------------------
 
 BASE = "e" * 40  # the PR's merge base with staging
 
@@ -755,7 +766,7 @@ def staging_hw(state: str, desc: str = "hardware checks passed: upload") -> dict
     return {"context": "Hardware test (staging)", "state": state, "description": desc}
 
 
-SKIPPED = f"nRF52840 image identical to merge base {BASE[:12]}, "
+SKIPPED = f"firmware images identical to merge base {BASE[:12]}, "
 
 
 @pytest.mark.parametrize("verdict", ["IDENTICAL", "NO_PATHS"])

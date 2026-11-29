@@ -4,6 +4,7 @@ The labels service (`labels-service/`) runs on the build host as the compose pro
 
 - **The tunnel.** The API is reached only through the host's existing artifacts Cloudflare tunnel. Its connector joins the internal network `blinky-labels-edge` and has one ingress rule for the API hostname. Nothing is published on a host port.
 - **The firewall.** The service's egress is fenced by `firewall.sh`: TCP 443 to public addresses (fetching the corpus from GitHub) and nothing private.
+- **Started only after the firewall.** The container's restart policy is `no`, so dockerd never starts it by itself. `blinky-labels.service` starts it at boot only once `blinky-labels-firewall.service` has succeeded, and restarts it after a crash. If the firewall fails at boot, the labels service stays down; nothing else on the host is affected.
 - **No credential.** The service writes nowhere outside its state volume. The corpus pulls its labels (`labels-sync.yml`, every 5 minutes, running the corpus's own trusted code).
 - **Deploys.** The pull deployer (`deploy/build-host/deployer/`) runs `deploy.sh` for every gated master commit that changes `labels-service/` or this directory. No GitHub runner is involved.
 - **Host values.** Every host-specific value lives in `labels.env` (gitignored; template `labels.env.example`).
@@ -20,6 +21,12 @@ The labels service (`labels-service/`) runs on the build host as the compose pro
    sudo systemctl daemon-reload && sudo systemctl enable --now blinky-labels-firewall.service
    sudo ./firewall.sh check    # "blinky-labels firewall OK (20 rules)"
    ```
+   And the service unit, which starts the container only after the firewall unit succeeded:
+   ```
+   sudo cp blinky-labels.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable blinky-labels.service
+   ```
+   `deploy.sh` refuses to run until both units are enabled, and starts the container through the unit.
 4. **No credential.** The service holds no key or token. blinky-corpus's scheduled workflow `labels-sync.yml` pulls the shared labels from the public `GET /api/export` and publishes them with its own `GITHUB_TOKEN`.
 5. **The tunnel.**
    - The connector's stack (homelab-stacks `stacks/seaweedfs`, `cloudflared-artifacts`) lists `blinky-labels-edge` as an external network. `network.sh` creates it, and it must exist before that stack starts.
@@ -63,13 +70,14 @@ The labels service (`labels-service/`) runs on the build host as the compose pro
   - If the batch added the track's first human file, the revert deletes it. That passes the corpus's checks only with the owner's `labels-override` label on the PR. The track then goes back to its seed.
   - A batch that CI refused stays open: close it, or fix the track on the page and it re-publishes.
 - **A flood:** check the top client hashes on the dashboard, then add a Cloudflare WAF rule (Cloudflare's logs have the address).
-- **Turn it off:** `docker compose -p blinky-labels stop`.
+- **Turn it off:** `sudo systemctl stop blinky-labels` (a plain `docker stop` counts as a crash and the unit restarts it). Add `sudo systemctl disable blinky-labels` to keep it off across reboots.
+- **After a boot, it's down:** `systemctl status blinky-labels-firewall blinky-labels`. The firewall unit failed, so the service wasn't started. Fix the cause (`journalctl -u blinky-labels-firewall`), then `sudo systemctl restart blinky-labels-firewall blinky-labels`.
 - **Stop publishing but keep editing:** disable blinky-corpus's `labels-sync.yml` workflow (Actions → Labels sync → Disable).
 
 ## Retiring
 
 1. Disable the deployer timer.
-2. `docker compose -p blinky-labels down`.
+2. `sudo systemctl disable --now blinky-labels`, delete `/etc/systemd/system/blinky-labels.service`, then `docker compose -p blinky-labels down`.
 3. `docker network rm blinky-labels-edge`, after removing it from the connector's stack.
 4. `sudo ./firewall.sh remove`, then `systemctl disable blinky-labels-firewall.service`.
 5. Delete the DNS record and the ingress rule, and disable the corpus's `labels-sync.yml`.

@@ -243,8 +243,8 @@ def test_a_schema_bump_retires_unfinished_workflows_loudly(tmp_path: Path) -> No
         "staging-release",  # the suite on a stable release (the stable proposals' baseline)
         "dev-run",
         "hardware-checks",
-        # The box's ESP32-S3 in the same run, informational: it drops out, the verdict stands.
-        "hardware-checks-informational",
+        # The box's ESP32-S3 in the same run, judged like the nRF52840.
+        "hardware-checks-s3",
     ],
 )
 def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow: str) -> None:
@@ -280,23 +280,22 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
             res = {k: res.get(k) for k in ("sha", "version", "passed", "release")} | {
                 "played": res["validation"]["played"]
             }
-        if workflow == "hardware-checks-informational":
+        if workflow == "hardware-checks-s3":
             assert res["passed"] is True, res
-            info = res["informational"]
-            assert res["devices"] == ["dev-a"] and info["devices"] == ["dev-b"], res
-            assert info["dropped"] == {"dev-b": "response"}, info
-            assert {c["device"] for c in res["checks"]} == {"dev-a"}, res["checks"]
-            got = [(c["phase"], c["name"], c["result"]) for c in info["checks"]]
-            assert ("audio", "mic", "yes") in got and ("lights", "walk", "not applicable") in got
-            assert got[-1] == ("response", "chip answers", "no"), got
-            assert "ran again without it" in info["checks"][-1]["evidence"]
-            assert not [c for c in info["checks"] if c["phase"] == "interfaces"]
-            assert set(res["response"]["meta"]) == {"dev-a"}
-            res = {
-                "phases": [(p["name"], p["result"]) for p in res["phases"]],
-                "info": [(c["phase"], c["name"], c["result"]) for c in info["checks"]],
-            }
-        if workflow == "hardware-checks":  # likewise: the verdict, each phase and each check
+            assert res["devices"] == ["dev-a", "dev-b"] and "informational" not in res, res
+            s3 = [
+                (c["phase"], c["name"], c["result"])
+                for c in res["checks"]
+                if c["device"] == "dev-b"
+            ]
+            assert ("upload", "flash", "yes") in s3 and ("audio", "mic", "yes") in s3, s3
+            assert ("lights", "walk", "not applicable") in s3, s3
+            assert ("interfaces", "ble stack", "yes") in s3, s3
+            assert set(res["response"]["meta"]) == {"dev-a", "dev-b"}
+        if workflow in (
+            "hardware-checks",
+            "hardware-checks-s3",
+        ):  # likewise: the verdict, each phase and each check
             assert res["passed"] is True, res
             res = {
                 "passed": res["passed"],
