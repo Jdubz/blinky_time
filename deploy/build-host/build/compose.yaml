@@ -72,12 +72,13 @@ services:
       context: ../../../build-service
       dockerfile: docker/Dockerfile.worker
       args:
-        # A blinky-firmware commit ON A BRANCH whose tools/firmware_toolchain.json (+ TFLITE_REF,
-        # patches/) the worker bakes in (b211 on staging). When the firmware's toolchain pin moves,
+        # A blinky-firmware commit ON A BRANCH whose toolchains the worker bakes in: every build
+        # target's (tools/targets/*.json, the ESP32-S3's included; tools/firmware_toolchain.json,
+        # TFLITE_REF, patches/), staging after the S3's task table. When a toolchain pin moves,
         # builds fail with "toolchain mismatch: rebuild the worker image": move this (and the
         # arduino-cli args in docker/Dockerfile.worker if arduino_cli moved) in a PR; the deployer
         # rebuilds on merge. CI's pin is FIRMWARE_SHA in .github/workflows/pr-validation.yml.
-        FIRMWARE_TOOLCHAIN_REF: c28e0a29331e6163cd590bb4c506402e2aa84545
+        FIRMWARE_TOOLCHAIN_REF: 122220a26411d8c1353ede58ff7bca1eef2b78b2
       labels:
         org.opencontainers.image.revision: ${BLINKY_BUILD_SERVICE_VERSION:?deploy.sh sets it}
     network_mode: none   # ALWAYS. The source arrives through the job volume.

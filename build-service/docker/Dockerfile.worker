@@ -38,15 +38,16 @@ RUN useradd --uid 10001 --user-group --create-home --home-dir /home/builder \
         --shell /usr/sbin/nologin builder \
  && install -d -o 10001 -g 10001 /jobs /cache
 
-# The toolchain, from an owner commit only: cloned with branch heads and no tags, and the
-# ref must be on a branch (a fork PR's commit is not). Installed at <src>/.arduino, where the
-# firmware's scripts expect it (scripts/arduino_env.sh, tools/check_build_libs.py), owned by
-# root so a build can't change it for the next one. The checkout directory itself is root's,
+# The toolchains, from an owner commit only: cloned with branch heads and no tags, and the
+# ref must be on a branch (a fork PR's commit is not). Every build target's
+# (tools/build_targets.py list: the nRF52840 at <src>/.arduino, the ESP32-S3 at
+# <src>/.arduino-esp32s3), where the firmware's scripts expect them (scripts/arduino_env.sh,
+# tools/check_build_libs.py), owned by root so a build can't change them for the next one. The checkout directory itself is root's,
 # group 10001, sticky (1775): the build creates and removes its own files there but can't rename
-# or replace .arduino (a directory owned by 10001 would let it move the toolchain aside and plant
+# or replace .arduino* (a directory owned by 10001 would let it move a toolchain aside and plant
 # its own for every later build). Only toolchain.py is copied first, so a
-# change to the service's code doesn't reinstall the toolchain. The download cache
-# (.arduino/staging) is emptied but kept: arduino-cli creates it at startup if missing, and
+# change to the service's code doesn't reinstall the toolchain. Each download cache
+# (.arduino*/staging) is emptied but kept: arduino-cli creates it at startup if missing, and
 # the build can't write there.
 COPY blinky_build/toolchain.py /opt/blinky/toolchain_fp.py
 RUN set -eu; \
@@ -58,12 +59,18 @@ RUN set -eu; \
         checkout --quiet --detach "$FIRMWARE_TOOLCHAIN_REF"; \
     test -n "$(git branch -r --contains "$FIRMWARE_TOOLCHAIN_REF")" \
       || { echo "$FIRMWARE_TOOLCHAIN_REF is not on a branch of $FIRMWARE_REPO_URL" >&2; exit 1; }; \
-    bash scripts/setup_toolchain.sh; \
+    test -f tools/build_targets.py \
+      || { echo "$FIRMWARE_TOOLCHAIN_REF has no tools/build_targets.py" >&2; exit 1; }; \
+    for t in $(python3 tools/build_targets.py list); do \
+      bash scripts/setup_toolchain.sh --target "$t"; \
+    done; \
     python /opt/blinky/toolchain_fp.py /opt/blinky/src > /opt/blinky/toolchain.json; \
     cat /opt/blinky/toolchain.json; \
-    find /opt/blinky/src -mindepth 1 -maxdepth 1 ! -name .arduino -exec rm -rf {} +; \
-    find /opt/blinky/src/.arduino/staging -mindepth 1 -delete; \
-    chmod -R a+rX,go-w /opt/blinky/src/.arduino; \
+    find /opt/blinky/src -mindepth 1 -maxdepth 1 ! -name '.arduino*' -exec rm -rf {} +; \
+    for a in /opt/blinky/src/.arduino*; do \
+      find "$a/staging" -mindepth 1 -delete; \
+      chmod -R a+rX,go-w "$a"; \
+    done; \
     chown root:10001 /opt/blinky/src; \
     chmod 1775 /opt/blinky/src
 

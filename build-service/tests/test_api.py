@@ -18,6 +18,8 @@ def fake_done(service, job_id, n=211, sha=None):
                                                     "git_sha": sha}))
     (pkg / f"blinky-things-b{n}.hex").write_text(":00000001FF\n")
     (pkg / f"blinky-things-b{n}.uf2").write_bytes(b"UF2")
+    (pkg / f"blinky-things-b{n}-esp32s3.bin").write_bytes(b"\xe9merged")
+    (pkg / f"blinky-things-b{n}-esp32s3.app.bin").write_bytes(b"\xe9app")
     service.store.set_status(job_id, state="done", version=f"b{n}-dev-{sha[:8]}")
 
 
@@ -112,7 +114,8 @@ def test_package_409_until_done_then_tar(client, service, remote):
     assert code == 200
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
         names = sorted(tar.getnames())
-    assert names == ["blinky-things-b211.hex", "blinky-things-b211.uf2", "manifest.json"]
+    assert names == ["blinky-things-b211-esp32s3.app.bin", "blinky-things-b211-esp32s3.bin",
+                     "blinky-things-b211.hex", "blinky-things-b211.uf2", "manifest.json"]
 
 
 def test_prune_keeps_inflight(service, remote):
