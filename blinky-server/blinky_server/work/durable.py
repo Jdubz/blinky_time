@@ -54,7 +54,9 @@ log = logging.getLogger(__name__)
 # checks replace it), test.staging records its corpus pin first. 4: the strict rules
 # (testing/strict_rules.py): health returns its loop windows, test.staging reads one after each
 # track, and test.staging, test.hardware-checks and test.dev-run end with a strict step.
-SCHEMA_VERSION = "blinky-work-4"
+# 5: test.hardware-checks has no informational chips: one deploy of every chip (the box's
+# ESP32-S3 with its nRF52840), not the judged chips' and then a deploy of their own.
+SCHEMA_VERSION = "blinky-work-5"
 DB_FILE = "work.sqlite"
 # A step that hasn't finished after this long while draining is a hung step, not a long one
 # (a track is at most a few minutes, a flash a few more): give up waiting, loudly. It runs
