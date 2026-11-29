@@ -4,9 +4,11 @@ bundles and their bases), the build service's contract, and one `try` from end t
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import subprocess
 import sys
+import tarfile
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,13 +67,16 @@ class FakeService:
         self.lacks = lacks
         self.bundles: list[tuple[str, bytes]] = []
         self.shas: list[str] = []
+        self.bench: list[bool] = []
         self.states = ["queued", "building", "done"]
 
-    def submit_sha(self, sha: str) -> dict[str, Any]:
+    def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
         self.shas.append(sha)
+        self.bench.append(bench)
         return {"id": "b-sha", "state": "queued", "sha": sha}
 
-    def submit_bundle(self, path: Path, sha: str) -> dict[str, Any]:
+    def submit_bundle(self, path: Path, sha: str, bench: bool = False) -> dict[str, Any]:
+        self.bench.append(bench)
         heads = subprocess.run(
             ["git", "bundle", "list-heads", str(path)], capture_output=True, text=True, check=True
         ).stdout
@@ -227,6 +232,14 @@ def test_a_commit_on_a_branch_goes_by_sha(repo: Any) -> None:
     assert svc.shas == [staging] and not svc.bundles
 
 
+def test_ota_bench_key_reaches_the_service(repo: Any) -> None:
+    svc = FakeService()
+    dev.submit(repo, svc, git(repo.root, "rev-parse", "origin/staging"), bench=True)
+    dev.submit(repo, svc, git(repo.root, "rev-parse", "HEAD"), bench=True)
+    dev.submit(repo, svc, git(repo.root, "rev-parse", "HEAD"))
+    assert svc.bench == [True, True, False]
+
+
 def test_a_failed_build_shows_its_log_tail() -> None:
     svc = FakeService()
     svc.states = ["queued", "failed"]
@@ -246,12 +259,28 @@ def test_the_build_service_contract_over_http(tmp_path: Path) -> None:
             (202, {"id": "b"}),
             (409, {"detail": "prerequisites missing"}),
             (403, {"detail": "untrusted"}),
+            (202, {"id": "k"}),
+            (202, {"id": "m"}),
         ]
     )
+    pkg = io.BytesIO()
+    with tarfile.open(fileobj=pkg, mode="w:gz") as tar:
+        for name, data in (("manifest.json", b"{}"), ("blinky-things-b9-esp32s3.app.bin", b"AP")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a: Any) -> None:
             pass
+
+        def do_GET(self) -> None:
+            data = pkg.getvalue()
+            seen.append((self.path, "", self.headers["Authorization"], b""))
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -277,6 +306,11 @@ def test_the_build_service_contract_over_http(tmp_path: Path) -> None:
             svc.submit_bundle(bundle, "a" * 40)
         with pytest.raises(dev.DevError, match="refused the commit"):
             svc.submit_sha("a" * 40)
+        svc.submit_sha("a" * 40, bench=True)
+        svc.submit_bundle(bundle, "a" * 40, bench=True)
+        files = svc.package("j", tmp_path / "pkg")
+        assert [f.name for f in files] == ["blinky-things-b9-esp32s3.app.bin", "manifest.json"]
+        assert (tmp_path / "pkg" / "blinky-things-b9-esp32s3.app.bin").read_bytes() == b"AP"
     finally:
         srv.shutdown()
     path, ctype, auth, body = seen[0]
@@ -285,6 +319,14 @@ def test_the_build_service_contract_over_http(tmp_path: Path) -> None:
     path, ctype, auth, body = seen[1]
     assert ctype.startswith("multipart/form-data; boundary=")
     assert b'name="sha"\r\n\r\n' + b"a" * 40 in body and b"# v2 git bundle\nBYTES" in body
+    assert b"ota_bench_key" not in body
+    assert json.loads(seen[4][3]) == {
+        "repo": "Jdubz/blinky-firmware",
+        "sha": "a" * 40,
+        "ota_bench_key": True,
+    }
+    assert b'name="ota_bench_key"\r\n\r\n1\r\n' in seen[5][3]
+    assert seen[6][0] == "/v1/builds/j/package" and seen[6][2] == "Bearer tok"
 
 
 # -- the box -----------------------------------------------------------------------------------
@@ -465,6 +507,7 @@ def test_try_enters_dev_mode_builds_flashes_tests_and_reports(
     args = dev.main.__globals__["argparse"].Namespace(
         ref=None,
         wip=False,
+        ota_bench_key=False,
         note=None,
         preempt=False,
         device=None,
@@ -504,7 +547,8 @@ def test_try_hw_runs_the_hardware_checks_against_the_flashed_version(
 ) -> None:
     box, svc = Box("dev"), FakeService()
     args = dev.main.__globals__["argparse"].Namespace(
-        ref=None, wip=False, note=None, preempt=False, device=None, health=None, tracks=None,
+        ref=None, wip=False, ota_bench_key=False, note=None, preempt=False, device=None,
+        health=None, tracks=None,
         pace=False, camera=False, info=False, hw=True,
     )  # fmt: skip
     assert dev.cmd_try(args, box, svc, repo) == 0
@@ -546,6 +590,7 @@ def test_try_refuses_a_dirty_tree_before_touching_the_box(repo: Any) -> None:
     args = dev.main.__globals__["argparse"].Namespace(
         ref=None,
         wip=False,
+        ota_bench_key=False,
         note=None,
         preempt=False,
         device=None,

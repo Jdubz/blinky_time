@@ -100,7 +100,8 @@ Code reads the location from config and never has a default address.
 - **`scripts/testbox/dev.py`** (stdlib only, run from a blinky-firmware checkout or with `--repo`):
   - `mode dev|queue [--note] [--preempt]`;
   - `status`: the mode, what waits behind it, the chips;
-  - `build [REF] [--wip]`;
+  - `build [REF] [--wip] [--ota-bench-key]` (`--ota-bench-key`: firmware that trusts the bench OTA key, for signed-OTA bench tests; also on `try`);
+  - `fetch BUILD_ID [--out DIR]`: the build's package files (e.g. the ESP32-S3 app, to sign with the bench key);
   - `flash BUILD_ID`;
   - `test <checks>`: `info`, `health[=MIN]`, `validate=a,b`, `pace`, `cmd=c1;c2`; `test --hw`: the hardware checks on the chip as it is (`POST /api/dev/hardware-checks`);
   - `try [REF] [--hw] [--tracks a,b] [--health MIN] [--pace] [--camera] [--wip]`: the one command (`--hw`: the hardware checks after the flash). It enters dev mode itself if needed and says so, builds, flashes, runs the info check plus the ones asked for, and prints a short report (version, flash result, each check, the info timers). The box stays in dev mode afterwards.

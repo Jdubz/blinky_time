@@ -51,7 +51,7 @@ from pathlib import Path
 
 from . import checks, toolchain
 from .gitutil import SAFE_CONFIG, safe_env
-from .jobs import JobStore
+from .jobs import BUILD_BENCH, JobStore
 
 HEARTBEAT_S = 10
 TARGET_ID_RE = re.compile(r"^[a-z0-9]+$")  # tools/build_targets.py's ID_RE
@@ -161,7 +161,7 @@ class Worker:
         if kind.startswith("check:"):
             self.check(job_id, kind.split(":", 1)[1])
         else:
-            self.build(job_id)
+            self.build(job_id, bench=kind == BUILD_BENCH)
         return True
 
     def run_forever(self):
@@ -176,7 +176,7 @@ class Worker:
 
     # ----------------------------------------------------------------- build ---
 
-    def build(self, job_id):
+    def build(self, job_id, bench=False):
         d = self.cfg.jobs / job_id
         sha = self.store.meta(job_id)["sha"]
         t0 = time.monotonic()
@@ -184,7 +184,7 @@ class Worker:
         log(f"{job_id}: building {sha[:12]}")
         with open(d / "build.log", "a", encoding="utf-8") as logf:
             try:
-                version = self._build(d, sha, logf)
+                version = self._build(d, sha, logf, bench)
             except BuildFailed as e:
                 err, version = str(e), None
             except Exception as e:  # noqa: BLE001 - every failure ends the job, with a reason
@@ -385,7 +385,7 @@ class Worker:
         if rc != 0:
             raise StepFailed(f"{what} failed (exit {rc}); see the log")
 
-    def _build(self, d, sha, logf):
+    def _build(self, d, sha, logf, bench=False):
         logf.write(f"=== job {d.name}: {sha}\n")
         logf.flush()
         self.sync(d / "src", sha, logf)
@@ -435,10 +435,14 @@ class Worker:
             # so the two targets' builds of the one sketch never share a build directory.
             xdg = tc_cache / f"xdg-cache-{t}"
             xdg.mkdir(parents=True, exist_ok=True)
-            what = f"scripts/build.sh --target {t} --dev"
+            # A bench build (kind build:bench): firmware that trusts the bench OTA key, not
+            # the release key (blinky-firmware blinky-things/ota/OtaKeys.h; -dev- only).
+            extra = ["--ota-bench-key"] if bench else []
+            what = f"scripts/build.sh --target {t} --dev{' --ota-bench-key' if bench else ''}"
             try:
                 self._run(logf, ["bash", "scripts/build.sh", "--target", t, "--dev",
-                                 "--output-dir", out], {**env, "XDG_CACHE_HOME": str(xdg)}, what)
+                                 "--output-dir", out, *extra],
+                          {**env, "XDG_CACHE_HOME": str(xdg)}, what)
             except BuildFailed:
                 # build.sh shows only a summary of its compile log, which the compiler's
                 # -Werror flags can fill: the log's own tail has the real error.

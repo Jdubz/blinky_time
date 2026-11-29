@@ -180,3 +180,26 @@ def test_bundle_build_end_to_end(client, service, remote, worker_env, tmp_path):
     worker_env().run_once()
     view = client.req("GET", f"/v1/builds/{job['id']}")[1]
     assert view["state"] == "done" and view["version"] == f"b211-dev-{new[:8]}"
+
+
+def test_bench_key_build_is_its_own_build(client, service, remote, worker_env):
+    """``ota_bench_key``: every target built with --ota-bench-key, as a separate build of the
+    sha (kind build:bench), never served for a plain request of it or the other way round."""
+    w = worker_env()
+    _, plain = client.post_sha(remote.tip)
+    code, bench = client.post_sha(remote.tip, bench=True)
+    assert code == 202 and bench["id"] != plain["id"]
+    assert client.post_sha(remote.tip, bench=True)[1]["id"] == bench["id"]  # in flight
+    assert w.run_once() and w.run_once()
+    view = client.req("GET", f"/v1/builds/{bench['id']}")[1]
+    assert view["state"] == "done" and view["ota_bench_key"] is True, view
+    assert "ota_bench_key" not in client.req("GET", f"/v1/builds/{plain['id']}")[1]
+    log = (service.cfg.jobs / bench["id"] / "build.log").read_text()
+    for t in ("nrf52840", "esp32s3"):
+        assert f"scripts/build.sh --target {t} --dev --ota-bench-key" in log
+        assert "bench-key" in (service.cfg.jobs / bench["id"] / f"compile-{t}.log").read_text()
+        plain_log = (service.cfg.jobs / plain["id"] / f"compile-{t}.log").read_text()
+        assert "release-key" in plain_log
+    assert client.post_sha(remote.tip, bench=True)[1] == {
+        "id": bench["id"], "state": "done", "sha": remote.tip}
+    assert client.post_sha(remote.tip)[1]["id"] == plain["id"]

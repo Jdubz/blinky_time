@@ -2,7 +2,10 @@
 
   GET  /v1/healthz                 no auth -> {"ok": true}
   POST /v1/builds                  JSON {"repo": REPO, "sha": "<40 hex>"}, or multipart
-                                   fields `bundle` (file) and `sha`
+                                   fields `bundle` (file) and `sha`; optional
+                                   "ota_bench_key": true (multipart field: "1"), every
+                                   target built with --ota-bench-key (a separate build of
+                                   that sha, kind build:bench)
                                    -> 202 {"id", "state", "sha"}; an existing done (or
                                    in-flight) build of that sha is returned as it is
                                    400 bad input, 401 no/bad token, 403 not an owner commit,
@@ -50,7 +53,7 @@ from pathlib import Path
 
 from . import SHA_RE
 from .checks import CHECKS
-from .jobs import ID_RE, JobStore
+from .jobs import BUILD_BENCH, ID_RE, JobStore
 from .mirror import BadInput, Mirror, MissingPrerequisites, Untrusted
 
 SHA = re.compile(SHA_RE)
@@ -133,7 +136,7 @@ class Service:
         v = self.store.view(job_id)
         return {"id": v["id"], "state": v["state"], "sha": v["sha"]}
 
-    def _enqueue(self, sha, source, prepare):
+    def _enqueue(self, sha, source, prepare, kind="build"):
         """``prepare(job_id)`` makes the commit available and returns a refs/dev prefix
         or None. Then the checkout is written and the job published."""
         job_id = self.store.new_id(sha)
@@ -141,13 +144,13 @@ class Service:
         try:
             prefix = prepare(job_id)
             self.mirror.write_checkout(sha, incoming / "src", prefix)
-            self.store.publish(job_id, sha, self.cfg.repo, source)
+            self.store.publish(job_id, sha, self.cfg.repo, source, kind)
         except BaseException:
             self.store.discard_incoming(job_id)
             raise
         for gone in self.store.prune(self.cfg.keep):
             self.mirror.delete_refs(f"refs/dev/{gone}")  # a pruned bundle's history goes too
-        log(f"queued {job_id} ({source} {sha[:12]})")
+        log(f"queued {job_id} ({kind} {source} {sha[:12]})")
         return 202, {"id": job_id, "state": "queued", "sha": sha}
 
     def _fetch(self):
@@ -155,13 +158,14 @@ class Service:
         if err:
             log(f"fetch failed, using the branches already mirrored: {err}")
 
-    def submit_sha(self, repo, sha):
+    def submit_sha(self, repo, sha, bench=False):
         if repo != self.cfg.repo:
             raise HttpError(400, f"only {self.cfg.repo} is built here, not {repo!r}")
         if not isinstance(sha, str) or not SHA.match(sha):
             raise HttpError(400, "sha must be a full 40-hex lowercase commit sha")
         with self.lock:
-            reuse = self.store.find_reusable(sha)
+            kind = BUILD_BENCH if bench else "build"
+            reuse = self.store.find_reusable(sha, kind)
             if reuse:
                 return 202, self._brief(reuse)
             self._fetch()
@@ -170,13 +174,14 @@ class Service:
             except Untrusted as e:
                 log(f"refused {sha[:12]}: {e}")
                 raise HttpError(403, str(e)) from None
-            return self._enqueue(sha, "branch", lambda _id: None)
+            return self._enqueue(sha, "branch", lambda _id: None, kind)
 
-    def submit_bundle(self, sha, bundle_path):
+    def submit_bundle(self, sha, bundle_path, bench=False):
         if not isinstance(sha, str) or not SHA.match(sha):
             raise HttpError(400, "sha must be a full 40-hex lowercase commit sha")
         with self.lock:
-            reuse = self.store.find_reusable(sha)
+            kind = BUILD_BENCH if bench else "build"
+            reuse = self.store.find_reusable(sha, kind)
             if reuse:
                 return 202, self._brief(reuse)
             self._fetch()
@@ -184,6 +189,7 @@ class Service:
                 return self._enqueue(
                     sha, "bundle",
                     lambda job_id: self.mirror.import_bundle(bundle_path, job_id, sha),
+                    kind,
                 )
             except BadInput as e:
                 raise HttpError(400, str(e)) from None
@@ -420,13 +426,30 @@ class Handler(BaseHTTPRequestHandler):
                     req = json.loads(self._body(MAX_JSON))
                 except ValueError:
                     raise HttpError(400, "body is not JSON") from None
-                if not isinstance(req, dict) or set(req) - {"repo", "sha"}:
-                    raise HttpError(400, 'expected {"repo": ..., "sha": ...}')
-                code, body = self.service.submit_sha(req.get("repo"), req.get("sha"))
+                if (
+                    not isinstance(req, dict)
+                    or set(req) - {"repo", "sha", "ota_bench_key"}
+                    or not isinstance(req.get("ota_bench_key", False), bool)
+                ):
+                    raise HttpError(
+                        400, 'expected {"repo": ..., "sha": ..., optional "ota_bench_key": bool}'
+                    )
+                code, body = self.service.submit_sha(
+                    req.get("repo"), req.get("sha"), req.get("ota_bench_key", False)
+                )
             elif ctype.split(";")[0].strip().lower() == "multipart/form-data":
                 fields = parse_multipart(ctype, self._body(self.service.cfg.max_bundle + 65536))
-                if set(fields) - {"bundle", "sha", "repo"} or "bundle" not in fields:
-                    raise HttpError(400, "multipart fields: bundle (file), sha, optional repo")
+                bench = fields.get("ota_bench_key", (None, b"0"))[1]
+                if (
+                    set(fields) - {"bundle", "sha", "repo", "ota_bench_key"}
+                    or "bundle" not in fields
+                    or bench not in (b"0", b"1")
+                ):
+                    raise HttpError(
+                        400,
+                        "multipart fields: bundle (file), sha, optional repo, "
+                        "optional ota_bench_key (0|1)",
+                    )
                 repo = fields.get("repo", (None, None))[1]
                 if repo is not None and repo.decode("utf-8", "replace") != self.service.cfg.repo:
                     raise HttpError(400, f"only {self.service.cfg.repo} is built here")
@@ -438,7 +461,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     with os.fdopen(fd, "wb") as f:
                         f.write(bundle)
-                    code, body = self.service.submit_bundle(sha, tmp)
+                    code, body = self.service.submit_bundle(sha, tmp, bench == b"1")
                 finally:
                     os.unlink(tmp)
             else:
