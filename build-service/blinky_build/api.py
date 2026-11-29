@@ -243,7 +243,7 @@ class Service:
 
     def package_tar(self, job_id):
         meta = self.store.meta(job_id)
-        if not meta or self.store.kind(meta) != "build":
+        if not meta or self.store.kind(meta) not in ("build", BUILD_BENCH):
             raise HttpError(404, f"no build {job_id}")
         if (self.store.status(job_id) or {}).get("state") != "done":
             raise HttpError(409, f"build {job_id} is not done")

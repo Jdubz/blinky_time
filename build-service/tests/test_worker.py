@@ -203,3 +203,5 @@ def test_bench_key_build_is_its_own_build(client, service, remote, worker_env):
     assert client.post_sha(remote.tip, bench=True)[1] == {
         "id": bench["id"], "state": "done", "sha": remote.tip}
     assert client.post_sha(remote.tip)[1]["id"] == plain["id"]
+    code, data = client.req("GET", f"/v1/builds/{bench['id']}/package", raw=True)
+    assert code == 200 and data[:2] == b"\x1f\x8b"  # the box downloads a bench build too
