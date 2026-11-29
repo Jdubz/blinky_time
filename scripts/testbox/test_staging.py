@@ -235,6 +235,13 @@ def state_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def chips_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The box's box_chips.json: none by default (the box's real one never reaches a test)."""
+    monkeypatch.setattr(staging, "CHIPS_FILE", tmp_path / "box_chips.json")
+    return tmp_path / "box_chips.json"
+
+
+@pytest.fixture(autouse=True)
 def no_proposals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The stable proposals (proposals.py, test_proposals.py) run when the runner is idle; these
     tests are about the staging head, so an idle pass only records that it would propose."""
@@ -1299,3 +1306,39 @@ def test_an_s3_run_preempted_by_dev_mode_is_run_again_later() -> None:
     }
     state = staging._pass(g, srv)
     assert "running" not in state and "queued" not in state and "s3" not in state
+
+
+# -- public text: no chip serial or MAC (the repos are public) ----------------------------------
+
+GRID_SN, S3_MAC = "0123456789ABCDEF", "12:34:56:78:9A:BC"
+
+
+def test_public_text_names_the_boxs_chips_by_entry_and_hides_other_ids(chips_file: Path) -> None:
+    chips_file.write_text(json.dumps({"_comment": "x", GRID_SN: "testbox_grid", S3_MAC: "s3"}))
+    text = (
+        f"on {GRID_SN[:12]}; walk ({GRID_SN[:8]}); Response ({GRID_SN[:12]}); "
+        f"on {S3_MAC}, {S3_MAC[:12]} and ({S3_MAC[:8]}); sn {GRID_SN}; "
+        "another chip FEDCBA9876543210 or AB:CD:EF:01:23:45; sha 0123456789abcdef0123, "
+        "build 20261129022129-53755d3e-44f833, 1234567890123456"
+    )
+    got = staging.public(text)
+    rest = got.replace("0123456789abcdef0123", "")  # a sha that starts like the serial
+    assert GRID_SN[:8] not in rest and S3_MAC[:8] not in got
+    assert "FEDCBA98" not in got and "AB:CD:EF" not in got
+    assert got.count("testbox_grid") == 4 and got.count("s3") == 3
+    assert "another chip a chip or a chip" in got
+    # Nothing else is touched: shas, build ids, plain numbers.
+    assert "0123456789abcdef0123" in got and "20261129022129-53755d3e-44f833" in got
+    assert "1234567890123456" in got
+
+
+def test_reports_and_statuses_go_out_without_chip_ids(chips_file: Path) -> None:
+    chips_file.write_text(json.dumps({CHIP: "testbox_grid"}))
+    g = GitHub()
+    bad = {**HW_BAD, "checks": [{**HW_BAD["checks"][0], "evidence": f"not connected: {CHIP}"}]}
+    s = Server([HAT], {"status": "complete", "result": bad})
+    staging.run_once(g, s)  # submitted
+    staging.run_once(g, s)  # reported
+    assert g.comments and all(CHIP not in body for _, body in g.comments)
+    assert "testbox_grid" in g.comments[-1][1]
+    assert g.statuses[-1][0] == "failure" and CHIP not in g.statuses[-1][1]
