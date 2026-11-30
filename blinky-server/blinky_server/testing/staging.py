@@ -72,7 +72,7 @@ from ..device.device import alerts_since
 from ..firmware import deploy_pipeline
 from ..paths import data_dir
 from ..work import durable, jobs
-from . import detection_latency, strict_rules
+from . import audio_player, detection_latency, strict_rules
 from .audio_player import play_audio, stop_audio
 from .workflows import (
     _connected,
@@ -416,6 +416,9 @@ def score_record(report: dict[str, Any]) -> dict[str, Any]:
         "corpus": report.get("corpus"),
         "devices": report.get("devices"),
         "limits": report.get("limits"),
+        # The rig's calibrated audio path these scores were taken at: lines scored with
+        # different values aren't compared (scripts/testbox/proposals.py, setup_key).
+        "audioPathMs": audio_player.audio_path_ms(),
         "at": round(time.time(), 1),
         "tracks": rows,
         # Per device: the median offset and how many tracks it counted (detection_latency).

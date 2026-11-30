@@ -711,7 +711,7 @@ def latency_lines(res: dict[str, Any]) -> list[str]:
             f"detection latency {dev[:12]}: median "
             + (f"{med:+.1f} ms" if isinstance(med, (int, float)) else "n/a")
             + f" over {d.get('counted', 0)} of {len(d.get('runs') or [])} tracks "
-            "(lagCheckMs - lagMs; 0 = the 45 ms calibration, + = later)"
+            "(lagCheckMs - lagMs; 0 = the rig's calibration, + = later)"
         )
     return out
 

@@ -142,9 +142,22 @@ def load_records(path: Path | None = None) -> list[dict[str, Any]]:
     return out
 
 
+# Score lines from before 2026-11-30 don't record the rig's audio path; they were all scored at
+# 45 ms (blinky-server testing/audio_player.py, LEGACY_AUDIO_PATH_MS).
+LEGACY_AUDIO_PATH_MS = 45.0
+
+
 def setup_key(rec: dict[str, Any]) -> str:
+    """What makes two score lines comparable besides the corpus pin: the chips, the limits and
+    the rig's calibrated audio path the drum scores were taken at (a recalibration moves every
+    lag, so the stable runs again under the new one)."""
+    path = rec.get("audioPathMs", LEGACY_AUDIO_PATH_MS)
     return json.dumps(
-        {"devices": sorted(rec.get("devices") or []), "limits": rec.get("limits") or {}},
+        {
+            "devices": sorted(rec.get("devices") or []),
+            "limits": rec.get("limits") or {},
+            "audioPathMs": path,
+        },
         sort_keys=True,
     )
 

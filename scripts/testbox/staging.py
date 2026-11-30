@@ -748,7 +748,7 @@ def latency_lines(latency: dict[str, Any] | None) -> list[str]:
         return []
     lines = [
         "Detection latency (the music's check minus the measured lag, `lagCheckMs - lagMs`; "
-        "0 = the rig's 45 ms calibration, + = later; tracks with kickR50 < 0.5 left out):",
+        "0 = the rig's calibration, + = later; tracks with kickR50 < 0.5 left out):",
         "",
     ]
     for dev, d in latency.items():

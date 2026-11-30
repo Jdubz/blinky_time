@@ -142,7 +142,7 @@ The bench release gate's limits that don't block on the box yet (owner, 2026-11-
 | `stream_dropped` | no stream line skipped (`streamDropped` growth across the run; firmware since blinky-firmware#85, older firmware: no data) | the same reads | — |
 | `beat_pace` | beats counted within 3% (±2 beats) of the tempo, 60 s of music | quality suite, `dev.py test pace` | — |
 | `music_level`, `music_onsets` | mean level ≥ 0.05, ≥ 1 pulse onset/s with music | the same | — |
-| `detection_latency` (**graded**: warns past ±10 ms, blocks past ±30 ms) | the chip's detection latency within ±10 ms of the rig's 45 ms calibration: the median over the run's tracks of `lagCheckMs − lagMs`, tracks with kickR50 < 0.5 left out and listed ([TEST_BOX.md](TEST_BOX.md), "Audio start") | every scored track: quality suite, `dev.py test validate` | — |
+| `detection_latency` (**graded**: warns past ±10 ms, blocks past ±30 ms) | the chip's detection latency within ±10 ms of the rig's calibration (`AUDIO_PATH_MS`, 55 ms since 2026-11-30): the median over the run's tracks of `lagCheckMs − lagMs`, tracks with kickR50 < 0.5 left out and listed ([TEST_BOX.md](TEST_BOX.md), "Audio start") | every scored track: quality suite, `dev.py test validate` | — |
 
 The reads: the hardware checks' (upload's stability wait, audio before and after the noise, the first read after the response stream, the last), the quality suite's (5 min of health, one after each track while the chip streams, the last) and a dev run's (info, health, after each validated track).
 

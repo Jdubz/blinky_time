@@ -105,6 +105,15 @@ The steps in the second part are ffplay: its SDL callback hands out silence, a c
 
 **What the measurement can't see:** the speaker's own processing, the air, and the chip's mic buffering and detection. All of these are fixed for a rig and a firmware. The server adds them as one calibrated constant, `audio_player.AUDIO_PATH_MS` (override: `BLINKY_AUDIO_PATH_MS`). The run is then scored at `lag = (DAC start - spawn) + AUDIO_PATH_MS`, its drum score says `lagSource: measured`, and the scorer's search over the music becomes the cross-check (`lagCheckMs`, `lagNote`). A chip whose detection latency differs from the calibrated one shows up as `lagCheckMs - lagMs`. This follows the evaluation convention of removing a known delay as a fixed, calibrated constant (madmom's `delay`; Böck et al., ISMIR 2012).
 
+**Recalibration (2026-11-30): `AUDIO_PATH_MS` 45 → 55 ms.** The fixed path ends where the firmware stamps an onset (the TRANSIENT line's `timestampMs`). blinky-firmware#148 (2026-11-28) moved that stamp from the start of the loop to the end of the audio update, so it now includes the update's compute. The LEDs didn't change; the stamp now marks when the firmware knows about the hit, which is the honest point (a slower detector shows up as later).
+
+| | before #148 | after #148 |
+|---|---|---|
+| `lagCheckMs − lagMs`, every measured track with kickR50 ≥ 0.5, staging quality suites and the stable's runs | median +3.1 ms (432 track runs) | median +9.8 ms, sd 3.6 (144 track runs: `b211-dev-43d76a1c`, `b211-dev-71e350af`, stable b247) |
+| A/B on the box, 5 tracks, two rounds | `122220a2`: +2.9, +5.2 ms | `6003b56c`: +12.9, +15.0 ms |
+
+So 45 + 9.8, rounded: 55 ms. Each score line records the value it was scored with (`audioPathMs`; lines without it were scored at 45), and stable proposals compare only lines with the same value (`proposals.py`, `setup_key`), so the stable runs again under 55 ms.
+
 **Calibration (2026-11-25, firmware `b211-dev-c5f4d51a`, 28 runs: techno-machine-drum ×5, techno-minimal-01 ×5, edm/ ×1):**
 
 | | measured |

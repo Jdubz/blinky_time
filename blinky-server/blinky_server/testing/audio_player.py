@@ -47,15 +47,24 @@ PCM_DEVICE = os.environ.get("BLINKY_AUDIO_PCM", "plughw")
 MAX_SPREAD_MS = 10.0
 
 # The fixed part of the lag after the DAC: the speaker's own processing, the air, and the
-# device's mic buffering and detection. Calibrated on the test box against the music: the
-# scorer's searched lag minus the measured DAC offset, on the 14 of 28 runs it resolved
-# unambiguously (2026-11-25, firmware b211-dev-c5f4d51a; techno-machine-drum x5,
-# techno-minimal-01 x5, edm/ x1): 42.0-49.7 ms, median 45.2, sd 2.5. The 14 ambiguous runs
-# fell in the same range (41-50). Recalibrate when the speaker, its placement or the chip's
-# detection latency changes: a drift shows as ``lagCheckMs - lagMs`` in the drum scores (the
-# scorer's check over the music, +-100 ms around the measured lag). None scores every run
-# with the lag searched for. Override: BLINKY_AUDIO_PATH_MS (a number, or none).
-AUDIO_PATH_MS: float | None = 45.0
+# device's mic buffering and detection, up to the moment the firmware stamps the onset (its
+# TRANSIENT line's timestampMs). Calibrated on the test box against the music.
+# - 2026-11-30: 55 ms. blinky-firmware#148 (11-28) moved that stamp from the start of the
+#   loop to the end of the audio update, so it now includes the update's compute: the offset
+#   (lagCheckMs - lagMs) stepped from a median of +3.1 ms (432 track runs before) to +9.8 ms
+#   (144 track runs after, sd 3.6: b211-dev-43d76a1c, b211-dev-71e350af and stable b247; every
+#   measured track with kickR50 >= 0.5), and an A/B on the box reproduced it (+2.9/+5.2 ms
+#   before, +12.9/+15.0 after). 45 + 9.8, rounded. docs/TEST_BOX.md, "Audio start".
+# - 2026-11-25: 45 ms (firmware b211-dev-c5f4d51a; the scorer's searched lag minus the
+#   measured DAC offset on the 14 of 28 runs it resolved: 42.0-49.7 ms, median 45.2, sd 2.5).
+# Recalibrate when the speaker, its placement or the chip's detection latency changes: a drift
+# shows as ``lagCheckMs - lagMs`` in the drum scores (the scorer's check over the music,
+# +-100 ms around the measured lag). Each score line records the value it was scored with
+# (``audioPathMs``), and stable proposals compare only lines scored with the same one. None
+# scores every run with the lag searched for. Override: BLINKY_AUDIO_PATH_MS (a number, or none).
+AUDIO_PATH_MS: float | None = 55.0
+# Score lines from before 2026-11-30 don't record it; they were all scored at this value.
+LEGACY_AUDIO_PATH_MS = 45.0
 
 
 def audio_path_ms() -> float | None:
