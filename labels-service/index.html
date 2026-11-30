@@ -170,6 +170,7 @@
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and once the track is reviewed.</div></div>
   <h3>Editing</h3>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="snap-grid" checked> snap to the grid</label></div><div class="desc"><strong style="color:var(--text)">Snap to the grid.</strong> Every hit you add, drag or nudge lands on the nearest 16th of the track's beat grid. Hold <kbd>Shift</kbd> while dragging to place it freely; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> nudges 1 ms off the grid. Tracks without a grid place hits where you click.</div></div>
+    <div class="setting"><div class="ctl"><button id="btn-snap-all">Snap this track to the grid</button></div><div class="desc"><strong style="color:var(--text)">Re-snap the whole track.</strong> Moves every kick and snare already on the track to its nearest grid 16th, then its attack, as above. Two hits of one drum that land on the same spot become one. One undoable edit, for everyone.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="snap-add" checked> then snap to the attack</label></div><div class="desc"><strong style="color:var(--text)">Snap to the attack.</strong> After the grid, a hit moves to the strongest attack within ±15 ms of its grid line (±25 ms of where you clicked with grid snap off), so its time is the drum's real onset, not the grid's: on swung tracks the two differ by a few ms. With no attack there it stays on the grid line. <kbd>N</kbd> snaps selected hits to their attack.</div></div>
     <div class="setting"><div class="ctl"><select id="snap-ref"><option value="attack">attack (150 Hz–5 kHz)</option><option value="lane">own lane band</option></select></div><div class="desc"><strong style="color:var(--text)">Snap target.</strong> What snapping aligns to. "attack" is the transient both drums share; a kick's low-frequency energy builds up a few ms after it.</div></div>
   <h3>Display</h3>
@@ -197,7 +198,7 @@
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one 16th of the grid; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
       </ul></li>
     <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
-    <li><strong>Write down patterns you notice</strong> in <em>Notes</em> (under the lanes), for example "snares under the filter sweep all dropped". <em>Add note</em> attaches it to the selected region, or to the whole track; the box that opens when you mark the track reviewed adds a whole-track note. Notes show as violet marks on the time ruler and the overview; click one in the list to jump there. Everyone sees them and anyone can edit or delete them; they're published with the labels and help tune the automatic labels.</li>
+    <li><strong>Write down patterns you notice</strong> in <em>Notes</em> (under the lanes), for example "snares under the filter sweep all dropped". To select a section longer than the screen, drag past the edge (the view scrolls with you), scroll the wheel while dragging, or click its start, scroll, and <kbd>Shift</kbd>+click its end. <em>Add note</em> attaches it to the selected region, or to the whole track; the box that opens when you mark the track reviewed adds a whole-track note. Notes show as violet marks on the time ruler and the overview; click one in the list to jump there. Everyone sees them and anyone can edit or delete them; they're published with the labels and help tune the automatic labels.</li>
     <li><strong>That's it: there's no Save.</strong> Every change saves by itself, and everyone works on the same labels: other people's changes show up within a few seconds. The labels are published to the corpus every few minutes; the scorer uses a track once it's marked reviewed.</li>
   </ol>
   <h3>What you're looking at</h3>
@@ -225,7 +226,7 @@
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
     <tr><td><kbd>J</kbd> next suspect bar, <kbd>P</kbd> next pattern break, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
     <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
-    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space = region (selects its hits; in a lane, that lane's class) · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
+    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space = region (selects its hits; in a lane, that lane's class; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
   </table>
 </div></div>
 <div id="tracks">
@@ -967,6 +968,43 @@ function addOnset(t, type) {
   flash(time, pl.how === "as clicked" ? "unsnapped" : `${pl.how} ${fmtMs(time - t)}`, type); updateInfo();
 }
 function deleteSelected() { if (!S.sel.size) return toast("nothing selected"); const n = S.sel.size; edit(() => { S.onsets = S.onsets.filter(o => !S.sel.has(o.id)); S.sel.clear(); }); toast(`deleted ${n}`); }
+// Re-snap the whole track: every hit to its nearest grid 16th, then its attack (placeTime). Two hits of one
+// class that land within DUP_WIN of each other become one (the one nearer its old time stays). One edit:
+// undoable, synced like any other.
+function snapAllToGrid(dry = false) {
+  const gr = snapGrid();
+  if (!gr) return null;
+  const moves = [], keep = [];
+  for (const o of S.onsets) {
+    const t = placeTime(gridLine(o.time, gr), o.type).time;
+    moves.push({ o, t, d: Math.abs(t - o.time) });
+  }
+  moves.sort((a, b) => a.o.type.localeCompare(b.o.type) || a.t - b.t || a.d - b.d);
+  let merged = 0;
+  for (const m of moves) {
+    const prev = keep.length ? keep[keep.length - 1] : null;
+    if (prev && prev.o.type === m.o.type && m.t - prev.t < DUP_WIN) { merged++; if (m.d < prev.d) keep[keep.length - 1] = m; continue; }
+    keep.push(m);
+  }
+  const ds = keep.map(m => m.d).sort((a, b) => a - b), moved = ds.filter(x => x > 0.0005).length;
+  const stats = { hits: S.onsets.length, moved, merged, median_ms: ds.length ? +(1000 * ds[ds.length >> 1]).toFixed(1) : 0,
+                  max_ms: ds.length ? +(1000 * ds[ds.length - 1]).toFixed(1) : 0, over_15ms: ds.filter(x => x > 0.015).length };
+  if (dry) return stats;
+  edit(() => {
+    const ids = new Set(keep.map(m => m.o.id));
+    S.onsets = S.onsets.filter(o => ids.has(o.id));
+    for (const m of keep) m.o.time = m.t;
+    for (const id of [...S.sel]) if (!ids.has(id)) S.sel.delete(id);
+  });
+  return stats;
+}
+function snapAllButton() {
+  if (!S.duration) return;
+  if (!snapGrid()) return toast("this track has no grid (or Snap to the grid is off)");
+  if (!window.confirm("Snap every kick and snare on this track to the grid (then its attack), for everyone? Undo reverts it.")) return;
+  const st = snapAllToGrid();
+  toast(`snapped ${st.moved} of ${st.hits} hits to the grid (median ${st.median_ms} ms, max ${st.max_ms} ms${st.merged ? `, ${st.merged} duplicates merged` : ""}) · Ctrl+Z undoes it`, 6000);
+}
 function nudgeSlot(sgn) {  // one 16th of the grid, then the attack beside it
   const sel = selected(), gr = snapGrid(); if (!sel.length || !gr) return;
   const st = gr.beat_s / 4;
@@ -1416,6 +1454,29 @@ function hitMarker(x, lane) {
   }
   return best;
 }
+// Selecting a region longer than the screen: drag past an edge and the view scrolls with the selection
+// (faster the further out); the wheel pans mid-drag too; or click the start, scroll, Shift+click the end.
+const EDGE_PX = 24;
+function extendRegion(d) {
+  const t = clamp(x2t(clamp(d.lastX, 0, W)), 0, S.duration);
+  S.region = [Math.min(d.t0, t), Math.max(d.t0, t)]; S.regionAnchor = d.t0; drawMain();
+}
+function edgeScroll(d) {
+  const over = d.lastX < EDGE_PX ? d.lastX - EDGE_PX : d.lastX > W - EDGE_PX ? d.lastX - (W - EDGE_PX) : 0;
+  if (!over) { d.scrolling = false; return; }
+  if (d.scrolling) return;
+  d.scrolling = true;
+  const step = () => {
+    if (S.drag !== d || !d.scrolling) return;
+    const o = d.lastX < EDGE_PX ? d.lastX - EDGE_PX : d.lastX > W - EDGE_PX ? d.lastX - (W - EDGE_PX) : 0;
+    if (!o) { d.scrolling = false; return; }
+    setView(S.view.start + clamp(o, -120, 120) / W * S.view.dur * 0.08);
+    d.moved = true; extendRegion(d); drawOverlay();
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 cvOv.addEventListener("mousedown", (e) => {
   if (!S.duration || e.button !== 0) return;
   cvOv.focus();
@@ -1426,7 +1487,7 @@ cvOv.addEventListener("mousedown", (e) => {
     if (e.shiftKey) { S.sel.has(hit.id) ? S.sel.delete(hit.id) : S.sel.add(hit.id); }
     else if (!S.sel.has(hit.id)) S.sel = new Set([hit.id]);
     S.drag = { kind: "move", x0: x, hit, moved: false, orig: new Map(selected().map(o => [o.id, o.time])) };
-  } else S.drag = { kind: "region", x0: x, t0: t, lane, shift: e.shiftKey, moved: false };
+  } else S.drag = { kind: "region", x0: x, t0: t, lane, shift: e.shiftKey, moved: false, lastX: x };
   drawAll(); updateInfo(); e.preventDefault();
 });
 window.addEventListener("mousemove", (e) => {
@@ -1446,7 +1507,9 @@ window.addEventListener("mousemove", (e) => {
       drawMain();
     }
   } else if (d && d.kind === "region") {
-    if (Math.abs(x - d.x0) > 3) { d.moved = true; const t = clamp(x2t(x), 0, S.duration); S.region = [Math.min(d.t0, t), Math.max(d.t0, t)]; drawMain(); }
+    d.lastX = x;
+    if (Math.abs(x - d.x0) > 3) { d.moved = true; extendRegion(d); }
+    edgeScroll(d);
   }
   drawOverlay();
 });
@@ -1459,7 +1522,11 @@ window.addEventListener("mouseup", (e) => {
     }
     else { S.cursor = d.hit.time; if (P.playing) restartIfPlaying(d.hit.time - 0.5); }
   } else if (d.moved) { selectInRange(S.region[0], S.region[1], d.lane, d.shift); }
-  else {
+  else if (d.shift && (S.region || S.cursor !== null)) {  // Shift+click: extend the selection to here
+    const a = S.region ? S.regionAnchor ?? S.region[0] : S.cursor, t = clamp(d.t0, 0, S.duration);
+    S.region = [Math.min(a, t), Math.max(a, t)]; S.regionAnchor = a;
+    toast(`region ${fmtTime(S.region[0])} – ${fmtTime(S.region[1])} (${(S.region[1] - S.region[0]).toFixed(1)} s): Add note to annotate it`);
+  } else {
     if (!d.shift) S.sel.clear();
     S.region = null; S.cursor = clamp(d.t0, 0, S.duration); restartIfPlaying(S.cursor);
   }
@@ -1476,6 +1543,8 @@ cvOv.addEventListener("wheel", (e) => {
   const { x } = evPos(e);
   if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) setView(S.view.start + (e.deltaX || e.deltaY) * S.view.dur / W);
   else zoomAt(Math.exp(e.deltaY * 0.0015), x2t(x));
+  const d = S.drag;
+  if (d && d.kind === "region") { d.lastX = x; d.moved = true; extendRegion(d); drawOverlay(); }
 }, { passive: false });
 cvOver.addEventListener("mousemove", (e) => {
   if (!S.duration) return;
@@ -1573,6 +1642,7 @@ $("review-dlg-save").onclick = saveReviewNote;
 $("review-dlg-skip").onclick = () => { closeReviewDialog(); toast("track reviewed"); };
 $("review-dlg-undo").onclick = () => { closeReviewDialog(); markTrack(false); };
 $("btn-suspect").onclick = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "j" }));
+$("btn-snap-all").onclick = () => { closeModal("settings"); snapAllButton(); };
 $("btn-break").onclick = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "p" }));
 $("show-breaks").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 for (const id of ["rate", "loop", "band"]) $(id).addEventListener("change", (e) => { e.target.blur(); restartIfPlaying(); });

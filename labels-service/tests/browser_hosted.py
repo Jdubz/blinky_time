@@ -148,6 +148,19 @@ def main() -> None:
         check(True, "B sees the label within seconds")
         n_final = a.evaluate("S.onsets.length")
 
+        # Selecting a section longer than the screen: Shift+click extends the region from its start, off-screen.
+        a.evaluate("S.region = [10, 12]; S.regionAnchor = 10; S.sel.clear(); setView(18, 6)")
+        a.keyboard.down("Shift")
+        a.mouse.click(box["x"] + a.evaluate("t2x(20)"), box["y"] + a.evaluate("LANE.ruler.y + 9"))
+        a.keyboard.up("Shift")
+        check(a.evaluate("Math.abs(S.region[0] - 10) < 1e-6 && Math.abs(S.region[1] - 20) < 0.02"),
+              f"Shift+click extends a region whose start is off screen: {a.evaluate('S.region')}")
+        a.evaluate("S.region = null; S.sel.clear(); drawAll()")
+        st = a.evaluate("snapAllToGrid(true)")
+        half_slot_ms = a.evaluate("1000 * S.meta.suspect.grid.beat_s / 8")
+        check(st["hits"] == a.evaluate("S.onsets.length") and st["max_ms"] <= half_slot_ms + 15.1,
+              f"snapping the track to the grid moves each hit at most half a 16th plus the attack window: {st}")
+
         # The page against an API that doesn't send the suspect map yet.
         c = person("C (old API)", old_api=True)
         check(c.evaluate("susBars().length === 0 && expHits().length === 0 && gridOf() === null && breakHits().length === 0"),
