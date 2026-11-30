@@ -655,3 +655,34 @@ def test_flash_otam_sends_the_signed_manifest(tmp_path: Path) -> None:
     otam.write_bytes(b"short")
     with pytest.raises(dev.DevError, match="not a 152-byte OTA manifest"):
         dev.flash(box, "b1", [DEV], otam)
+
+
+def test_the_camera_review_uses_each_boards_own_region_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every grid on the box has its own region map: the S3's review against the nRF52840's map
+    found no LEDs following anything (2026-11-30). One review per map; an unknown board fails."""
+    grid, s3 = tmp_path / "grid.npz", tmp_path / "s3.npz"
+    grid.write_bytes(b"x")
+    s3.write_bytes(b"x")
+    monkeypatch.setattr(dev, "CAMERA_REGIONS", {"testbox_grid": grid, "testbox_esp32": s3})
+    runs: list[list[str]] = []
+
+    def run(args: list[str], check: bool) -> Any:
+        runs.append(args)
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr(dev.subprocess, "run", run)
+
+    def server(method: str, path: str, *a: Any, **k: Any) -> Any:
+        return [
+            {"id": "NRF", "device_type": "testbox_grid"},
+            {"id": "S3", "device_type": "testbox_esp32"},
+            {"id": "ODD", "device_type": "bench_chip"},
+        ]
+
+    assert dev.camera(server, ["NRF", "S3"], ["trance-party"]) == 0
+    maps = {a[a.index("--regions") + 1]: a[a.index("--device") + 1] for a in runs}
+    assert maps == {str(grid): "NRF", str(s3): "S3"}
+    with pytest.raises(dev.DevError, match="no camera region map for ODD"):
+        dev.camera(server, ["ODD"], ["trance-party"])

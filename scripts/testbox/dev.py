@@ -77,7 +77,13 @@ WIP_REF = "refs/dev/wip"
 BUNDLE_REF = "refs/dev/build"
 BRANCHES = ("staging", "master")  # bundle bases, in order
 CAMERA_REVIEW = Path(__file__).resolve().parent / "camera" / "camera_review.py"
-CAMERA_REGIONS = HOME / ".local" / "share" / "blinky-camera" / "regions-grid-1000us.npz"
+CAMERA_DIR = HOME / ".local" / "share" / "blinky-camera"
+# Each board's camera region map, by its device config type (blinky-server
+# testing/hardware_checks.py BOARDS, the same files): every grid on the box has its own.
+CAMERA_REGIONS = {
+    "testbox_grid": CAMERA_DIR / "regions-grid-1000us.npz",
+    "testbox_esp32": CAMERA_DIR / "regions-esp32-1000us.npz",
+}
 POLL_S = 3.0
 BUILD_WAIT_S = 20 * 60
 FLASH_WAIT_S = 20 * 60
@@ -830,17 +836,29 @@ def cmd_status(server: Server) -> int:
     return 0
 
 
-def camera(devices: list[str], tracks: list[str]) -> int:
-    """camera_review.py: its own validation job, the chips lit, the region map of the grid."""
-    if not CAMERA_REGIONS.is_file():
-        raise DevError(f"no camera region map at {CAMERA_REGIONS} (camera_calibrate.py makes it)")
-    args = [sys.executable, str(CAMERA_REVIEW), "--regions", str(CAMERA_REGIONS)]
-    for d in devices:
-        args += ["--device", d]
-    for t in tracks:
-        args += ["--track", t]
-    say("camera review (secondary, never a gate): " + " ".join(args[1:]))
-    return subprocess.run(args, check=False).returncode
+def camera(server: Server, devices: list[str], tracks: list[str]) -> int:
+    """camera_review.py: its own validation job, the chips lit, each chip against its own grid's
+    region map (CAMERA_REGIONS by device type), one review per map. A chip with no map known is
+    an error, said plainly: a wrong map finds no LEDs following anything."""
+    types = {d["id"]: d.get("device_type") for d in server("GET", "/api/devices")}
+    by_map: dict[Path, list[str]] = {}
+    for dev in devices:
+        regions = CAMERA_REGIONS.get(str(types.get(dev)))
+        if regions is None:
+            raise DevError(f"no camera region map for {dev} (device type {types.get(dev)!r})")
+        if not regions.is_file():
+            raise DevError(f"no camera region map at {regions} (camera_calibrate.py makes it)")
+        by_map.setdefault(regions, []).append(dev)
+    rc = 0
+    for regions, devs in by_map.items():
+        args = [sys.executable, str(CAMERA_REVIEW), "--regions", str(regions)]
+        for d in devs:
+            args += ["--device", d]
+        for t in tracks:
+            args += ["--track", t]
+        say("camera review (secondary, never a gate): " + " ".join(args[1:]))
+        rc = rc or subprocess.run(args, check=False).returncode
+    return rc
 
 
 def cmd_try(args: argparse.Namespace, server: Server, svc: BuildService, repo: Repo) -> int:
@@ -871,7 +889,7 @@ def cmd_try(args: argparse.Namespace, server: Server, svc: BuildService, repo: R
         report += report_run(run)
         ok = bool(run.get("passed"))
         if args.camera:
-            rc = camera(devices, tracks)
+            rc = camera(server, devices, tracks)
             report.append(f"camera review: {'done' if rc == 0 else f'exit {rc}'} (not a gate)")
     report += report_mode(server("GET", "/api/box/mode"))
     say()
