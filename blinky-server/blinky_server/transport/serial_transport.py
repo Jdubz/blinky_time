@@ -25,6 +25,10 @@ BAUD_RATE = 115200
 INIT_DELAY_S = 2.0  # nRF52840 boot: SafeBootWatchdog + BLE + NN load takes 1-3s
 
 
+class ConnectCancelledError(ConnectionError):
+    """A connect() that a disconnect() overtook (a flash released the device meanwhile)."""
+
+
 class SerialTransport(Transport):
     """Serial port transport with thread-based reader."""
 
@@ -35,6 +39,11 @@ class SerialTransport(Transport):
         self._serial: serial.Serial | None = None
         self._reader_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        # Bumped by every disconnect(), even of a port not yet open: a connect() in flight
+        # (it awaits between opening the port for DTR and opening it for good) sees the bump
+        # and stops before touching the port again, so a flash that released the device
+        # never has the port reopened (and its DTR toggled) under its tool.
+        self._connect_gen = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._line_callback: Callable[[str], None] | None = None
         self._connected = False
@@ -49,6 +58,7 @@ class SerialTransport(Transport):
     async def connect(self) -> None:
         if self._connected:
             return
+        gen = self._connect_gen
 
         # Clear HUPCL so closing doesn't drop DTR. TinyUSB needs DTR
         # asserted to transmit — without it, all output is silently dropped.
@@ -65,6 +75,11 @@ class SerialTransport(Transport):
 
         # Wait for device to finish booting
         await asyncio.sleep(INIT_DELAY_S)
+        if self._connect_gen != gen:
+            # A disconnect() (a flash releasing the device) overtook this connect: the port
+            # is someone else's now. Stop before opening it (and toggling DTR) again.
+            log.info("Serial connect to %s cancelled: the port was released meanwhile", self._port)
+            raise ConnectCancelledError(f"connect to {self._port} cancelled: released meanwhile")
 
         # Open serial port for read/write
         self._serial = serial.Serial(self._port, self._baud, timeout=0.1)
@@ -158,6 +173,7 @@ class SerialTransport(Transport):
             self._loop.call_soon_threadsafe(self._fire_disconnect)
 
     async def disconnect(self) -> None:
+        self._connect_gen += 1  # cancels a connect() in flight (see __init__)
         if not self._connected:
             return
         try:
