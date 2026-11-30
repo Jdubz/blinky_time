@@ -5,8 +5,8 @@ on another (CORS). CI runs it with Playwright's Chromium:
     python tests/browser_hosted.py --page http://127.0.0.1:8000/ --api http://127.0.0.1:8767
 
 Each person's edit shows up on the other's page within a few seconds, nothing has a Save button,
-and the service's export offers the result to the corpus. The suspect strip, Next suspect and the
-expected-hit markers work (a clicked marker becomes a label on both pages; markers are never saved),
+and the service's export offers the result to the corpus. The suspect strip, Next suspect, the beat
+grid and the expected-hit markers work (a clicked marker becomes a label on both pages; markers are never saved),
 reviewer notes sync between pages and are published with the labels, marking the track reviewed is
 all or nothing and opens a box for a whole-track note, and the page still works against an API that
 doesn't send the suspect map or notes yet.
@@ -108,6 +108,14 @@ def main() -> None:
         box = a.locator("#overlay").bounding_box()
         why = a.evaluate(f"suspectWhy(susBars().find(b => b.start === {bar['start']}))")
         check(why.startswith("Check ") and len(why) > 15, f"its reason in plain words: {why!r}")
+        grid = a.evaluate("S.meta.suspect.grid")
+        check(grid and grid["beat_s"] > 0 and a.evaluate("gridOf() !== null && gridSlots(gridOf()).length > 0"),
+              f"the track's beat grid is drawn ({grid and grid['bpm']} BPM)")
+        a.focus("#overlay")
+        a.keyboard.press("g")
+        check(a.evaluate("gridOf() === null"), "G hides the grid")
+        a.keyboard.press("g")
+        check(a.evaluate("gridOf() !== null"), "and shows it again")
 
         check(a.evaluate("!isComplete() && document.getElementById('btn-track-review').textContent === 'Mark track reviewed'"),
               "a range reviewed by the old per-screen marking doesn't count: the track isn't reviewed")
@@ -131,7 +139,7 @@ def main() -> None:
 
         # The page against an API that doesn't send the suspect map yet.
         c = person("C (old API)", old_api=True)
-        check(c.evaluate("susBars().length === 0 && expHits().length === 0"), "old API: no suspect bars, no markers")
+        check(c.evaluate("susBars().length === 0 && expHits().length === 0 && gridOf() === null"), "old API: no suspect bars, no markers, no grid")
         c.click("#btn-suspect")
         check("no suspect map" in c.inner_text("#toast"), "old API: Next suspect says there's no suspect map")
         # Old API (no notes): marking the track still works; the note box is off and says why.

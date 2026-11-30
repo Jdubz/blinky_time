@@ -171,6 +171,7 @@
     <div class="setting"><div class="ctl"><select id="snap-ref"><option value="attack">attack (150 Hz–5 kHz)</option><option value="lane">own lane band</option></select></div><div class="desc"><strong style="color:var(--text)">Snap target.</strong> What snapping aligns to. "attack" is the transient both drums share; a kick's low-frequency energy builds up a few ms after it.</div></div>
   <h3>Display</h3>
     <div class="setting"><div class="ctl"><select id="ref"><option value="">none</option></select></div><div class="desc"><strong style="color:var(--text)">Reference ticks.</strong> Faint ghost ticks at the bottom of each lane from another label set, for comparison. They're not editable.</div></div>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-grid" checked> show the beat grid</label></div><div class="desc"><strong style="color:var(--text)">Beat grid.</strong> Bar lines (strong), beats and 16ths (faint, when zoomed in enough) behind the waveform and the kick and snare lanes, with every other bar shaded and the bars numbered. The grid is fitted to the track (its tempo and first beat), so a hit that doesn't sit on the pattern the other bars repeat stands out. Shortcut <kbd>G</kbd>.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-hats"> show seed hi-hats</label></div><div class="desc"><strong style="color:var(--text)">Hi-hat ticks.</strong> Faint read-only marks along the top of the snare lane where the best automatic labels heard hi-hats. Not labels you're reviewing. Off by default.</div></div>
 </div></div>
 <div id="help" class="modal-bg"><div class="modal" role="dialog" aria-label="Help">
@@ -180,6 +181,7 @@
   <ol>
     <li><strong>Pick a track</strong> with <em>Tracks</em> (or <kbd>T</kbd>). Tracks with the most suspect bars left to check are listed first.</li>
     <li><strong>Start with the suspect bars.</strong> The thin strip above <em>reviewed</em> marks the bars where the automatic labels are most likely wrong: <span class="sus-high">red</span> = check first, <span class="sus-med">amber</span> = check next. Hover it to see why (for example "2 snares missing where the pattern expects them"). <em>Next suspect</em> (<kbd>J</kbd>) jumps to the next one.</li>
+    <li><strong>Use the beat grid.</strong> The lines behind the lanes are the track's bars, beats and 16ths. Drum patterns repeat bar after bar, so a kick or snare that sits where the other bars have nothing is the first thing to check: most wrong labels break the pattern.</li>
     <li><strong>Play</strong> (<kbd>Space</kbd>). To hear where the labels are, turn on <em>label clicks</em> in <em>⚙ Settings</em>: a low click at each kick label, a high click at each snare label. A click that doesn't sit on its drum is a bad label. Slowing down (<kbd>2</kbd>, <kbd>3</kbd>) makes small offsets easier to hear.</li>
     <li><strong>Fix</strong> what's wrong:
       <ul>
@@ -200,6 +202,7 @@
     <tr><td>time ruler</td><td>Seconds. Violet bars under it are notes: hover one to read it.</td></tr>
     <tr><td>spectrogram</td><td>Frequency over time, 30 Hz–12 kHz. Drums show as vertical streaks.</td></tr>
     <tr><td>waveform</td><td>The full mix. Every label is drawn through it as a line.</td></tr>
+    <tr><td>beat grid</td><td>Behind the waveform and the kick and snare lanes: bar lines (numbered, every other bar shaded), beats, and 16ths when zoomed in. Fitted to the track, so the drum pattern lines up bar after bar and a hit that breaks it stands out. <kbd>G</kbd> or Settings turns it off.</td></tr>
     <tr><td class="k">kick lane</td><td>The 30–150 Hz band: the fill is its loudness, the line its onset strength. Peaks in the line are likely kicks. Kick labels are the markers.</td></tr>
     <tr><td class="s">snare lane</td><td>The 150 Hz–5 kHz band, drawn the same way, with the snare labels.</td></tr>
     <tr><td>expected hits</td><td>Hollow markers in the kick or snare lane: the pattern expects a hit there and the audio has an attack, but there's no label. Click to add. Only a hint.</td></tr>
@@ -215,7 +218,7 @@
     <tr><td><kbd>Shift+K</kbd> / <kbd>Shift+S</kbd> kick / snare clicks</td><td><kbd>X</kbd> / <kbd>Del</kbd> delete selected</td><td><kbd>I</kbd> next check issue</td></tr>
     <tr><td><kbd>B</kbd> band solo full → low → mid</td><td><kbd>←</kbd> <kbd>→</kbd> nudge 1 ms, <kbd>Shift</kbd> 5 ms (no selection: pan)</td><td><kbd>+</kbd> / <kbd>−</kbd> zoom, <kbd>0</kbd> whole track, <kbd>Z</kbd> 1 s zoom ↔ back</td></tr>
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
-    <tr><td><kbd>J</kbd> next suspect bar</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
+    <tr><td><kbd>J</kbd> next suspect bar, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
     <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
     <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move · drag empty space = region (selects its hits; in a lane, that lane's class) · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
   </table>
@@ -610,9 +613,10 @@ function drawMain() {
   g.fillStyle = "#0d0f14"; g.fillRect(0, 0, W, STACK_H);
   for (const l of LANES) { g.fillStyle = l.id === "kick" || l.id === "snare" ? "#11141b" : "#0d0f14"; g.fillRect(0, l.y, W, l.h); g.fillStyle = "#262a35"; g.fillRect(0, l.y + l.h - 1, W, 1); }
   if (!S.duration) { g.fillStyle = "#8a90a0"; g.fillText(S.analyzing || "Open a track (T)", 12, 40); return; }
+  drawGrid(g);
   drawRuler(g);
   drawNotes(g);
-  if (S.ana) { drawSpec(g); drawLaneEnv(g, "kick", S.ana.low, COL.kick); drawLaneEnv(g, "snare", S.ana.mid, COL.snare); }
+  if (S.ana) { drawSpec(g); drawGridOverSpec(g); drawLaneEnv(g, "kick", S.ana.low, COL.kick); drawLaneEnv(g, "snare", S.ana.mid, COL.snare); }
   else { g.fillStyle = "#8a90a0"; g.fillText(S.analyzing || "analysing…", 12, LANE.spec.y + 20); }
   drawWave(g);
   drawSuspect(g);
@@ -633,6 +637,38 @@ function drawMain() {
   if (susBars().length) g.fillText("suspect", W - 50, LANE.sus.y + 10);
 }
 
+// ---------------------------------------------------------------- beat grid (from the suspect map's fitted grid)
+function gridOf() { return ($("show-grid").checked && S.meta && S.meta.suspect && S.meta.suspect.grid) || null; }
+function gridSlots(gr) {  // the visible 16th slots: [k, time, position in the bar]
+  const step = gr.beat_s / 4, spb = gr.slots_per_bar, v0 = S.view.start, v1 = v0 + S.view.dur, out = [];
+  for (let k = Math.floor((v0 - gr.origin_s) / step); k <= Math.ceil((v1 - gr.origin_s) / step); k++) out.push([k, gr.origin_s + k * step, ((k % spb) + spb) % spb]);
+  return out;
+}
+function drawGrid(g) {  // behind the waveform and the kick and snare lanes
+  const gr = gridOf(); if (!gr) return;
+  const top = LANE.wave.y, bot = LANE.snare.y + LANE.snare.h, pxPerS = W / S.view.dur;
+  const step = gr.beat_s / 4, barS = step * gr.slots_per_bar, slotPx = step * pxPerS, barPx = barS * pxPerS;
+  if (barPx >= 12) {  // every other bar shaded
+    g.fillStyle = "rgba(255,255,255,0.035)";
+    for (let b = Math.floor((S.view.start - gr.origin_s) / barS); gr.origin_s + b * barS < S.view.start + S.view.dur; b++) {
+      if (((b % 2) + 2) % 2) continue;
+      const x0 = t2x(gr.origin_s + b * barS); g.fillRect(x0, top, barPx, bot - top);
+    }
+  }
+  g.lineWidth = 1;
+  for (const [k, t, pos] of gridSlots(gr)) {
+    let a;
+    if (pos === 0) a = 0.34; else if (pos % 4 === 0) { if (slotPx * 4 < 6) continue; a = 0.17; } else { if (slotPx < 7) continue; a = 0.07; }
+    const x = Math.round(t2x(t)) + 0.5;
+    g.strokeStyle = `rgba(200,210,255,${a})`; g.beginPath(); g.moveTo(x, top); g.lineTo(x, bot); g.stroke();
+    if (pos === 0 && barPx >= 44 && k >= 0) { g.font = "10px ui-monospace, monospace"; g.fillStyle = "rgba(200,210,255,0.55)"; g.fillText(String(k / gr.slots_per_bar + 1), x + 3, top + 11); }
+  }
+}
+function drawGridOverSpec(g) {  // bar lines only, faint, so the spectrogram stays readable
+  const gr = gridOf(); if (!gr) return;
+  const L = LANE.spec; g.strokeStyle = "rgba(220,225,255,0.22)"; g.lineWidth = 1;
+  for (const [, t, pos] of gridSlots(gr)) { if (pos) continue; const x = Math.round(t2x(t)) + 0.5; g.beginPath(); g.moveTo(x, L.y); g.lineTo(x, L.y + L.h - 1); g.stroke(); }
+}
 function niceStep(minSec) { const steps = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60]; for (const s of steps) if (s >= minSec) return s; return 120; }
 function drawRuler(g) {
   const L = LANE.ruler, step = niceStep(S.view.dur * 70 / W), dec = step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0;
@@ -1296,7 +1332,7 @@ function updateInfo() {
   $("counts").innerHTML = `<span class="k">${nk} kicks</span> · <span class="s">${ns} snares</span>`;
   const sf = S.meta.started_from || {};
   updateReviewButton();
-  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}`;
+  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}${S.meta.suspect && S.meta.suspect.grid ? `<br>beat grid: ${S.meta.suspect.grid.bpm.toFixed(1)} BPM (G)` : ""}`;
   const sel = selected();
   let si = sel.length ? `${sel.length} selected` : "none · Tab selects the next hit";
   if (sel.length === 1) { const o = sel[0], s = snapTime(o.time, o.type); si = `<span class="${o.type[0]}">${o.type}</span> @ ${o.time.toFixed(4)} s<br>onset peak: ${s === null ? "none within ±25 ms" : fmtMs(s - o.time) + " (N snaps)"}`; }
@@ -1443,6 +1479,7 @@ document.addEventListener("keydown", (e) => {
     case "Escape": S.sel.clear(); S.region = null; drawAll(); updateInfo(); break;
     case "r": markTrack(!e.shiftKey); break;
     case "j": nextSuspect(); break;
+    case "g": toggleChk("show-grid", "beat grid"); drawAll(); break;
     case "a": acceptKey(); break;
     case "PageDown": pageBy(1); break;
     case "PageUp": pageBy(-1); break;
@@ -1480,9 +1517,10 @@ for (const id of ["rate", "loop", "band"]) $(id).addEventListener("change", (e) 
 $("ref").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 $("snap-ref").addEventListener("change", (e) => { e.target.blur(); updateInfo(); });
 $("show-hats").addEventListener("change", () => drawMain());
+$("show-grid").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 $("show-expected").addEventListener("change", () => drawAll());
 // ---------------------------------------------------------------- settings, help, remembered prefs
-const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-add", "snap-ref", "ref", "show-hats", "show-expected"];
+const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid"];
 const PREF_KEY = "drumReviewer.prefs.v1", HELP_KEY = "drumReviewer.helpSeen.v1";
 function loadPrefs() {
   let p = {};

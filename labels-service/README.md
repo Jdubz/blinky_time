@@ -33,6 +33,7 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
 - **Suspect bars and expected hits (hints, never labels).** A track's suspect map, `edm/drums_suspect/<stem>.json` in the corpus (blinky-corpus `scripts/drum_suspect.py`), is read from the same corpus checkout as the seeds and the audio.
   - The page draws its high and medium bars as a red and amber strip above *reviewed* (and in the overview), with the reason on hover. They fade once the track is reviewed.
   - **Next suspect** (`J`) jumps to the next one after the cursor, wrapping round.
+  - **The beat grid.** The map's fitted grid (`grid`: `beat_s`, `origin_s`, `slots_per_bar`) is drawn behind the waveform and the kick and snare lanes: numbered bar lines with every other bar shaded, beats, and 16ths when zoomed in, plus bar lines over the spectrogram. Most wrong labels break the pattern the other bars repeat, so they stand out against it (blinky-corpus `docs/DRUM_LABEL_FINDINGS.md`). `G` or Settings hides it. A map without `beat_s` and `origin_s` has no grid.
   - The map's expected hits (schema 2) are hollow markers. One click, or `A` on a region, adds them through the normal `add` op. Markers aren't state: they're never sent, saved or published.
   - The track list's *suspect left* is the share of the high and medium bars not yet reviewed (all of them until the track is marked reviewed), and it sorts tracks with work left.
   - A page and an API on different versions both work: without `suspect` the page shows no strip or markers, and an older page ignores the field.
@@ -61,7 +62,7 @@ Locally, every change is written straight to `edm/drums_human/<stem>.drums.json`
 |---|---|
 | `GET /api/config` | hosted?, seed sources, version, publishing (`pulled`, `local` or `off`) |
 | `GET /api/tracks` | every track: source, counts, reviewed share, published / unpublished, `suspect_s` and `suspect_left` (null without a suspect map) |
-| `GET /api/track?stem=` | a track: audio, references, its shared labels (`rev`, `onsets` with ids, `reviewed_ranges`, `notes` with ids), `suspect` (`{schema, bars: [high and medium bars with their evidence], expected: [{time, type, p, at}]}`, or null) |
+| `GET /api/track?stem=` | a track: audio, references, its shared labels (`rev`, `onsets` with ids, `reviewed_ranges`, `notes` with ids), `suspect` (`{schema, bars: [high and medium bars with their evidence], expected: [{time, type, p, at}], grid: {beat_s, origin_s, slots_per_bar, bpm, fit} | null}`, or null) |
 | `GET /api/ops?stem=&since=REV` | the operations after REV, or `{"reset": true}` (reload the track) |
 | `POST /api/ops?stem=` | `{"tab", "audio_sha256", "duration", "ops": [...]}` → `{"rev", "published", "unpublished"}` |
 | `GET /api/export` | for the corpus's labels-sync workflow: `{"ready", "tracks": {path: file text}, "held": {path: problems}}` |

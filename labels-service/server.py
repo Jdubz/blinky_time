@@ -273,7 +273,8 @@ def suspect_public(doc: Any) -> dict[str, Any]:
     """What the page needs from edm/drums_suspect/<stem>.json (blinky-corpus scripts/drum_suspect.py):
     the high and medium bars with their evidence (the suspect lane, Next suspect), and every bar's
     expected-but-missing hits (schema 2; the hollow markers). A schema-1 map has no expected hits.
-    Raises ValueError on a malformed map."""
+    Plus the track's fitted beat grid (``grid``: the reviewer draws it behind the lanes), or None
+    when the map has no complete one. Raises ValueError on a malformed map."""
     if not isinstance(doc, dict) or not isinstance(doc.get("bars"), list):
         raise ValueError("no bars")
     schema = doc.get("schema")
@@ -300,7 +301,24 @@ def suspect_public(doc: Any) -> dict[str, Any]:
             bars.append(row)
     bars.sort(key=lambda r: r["start"])
     expected.sort(key=lambda e: e["time"])
-    return {"schema": schema, "bars": bars, "expected": expected}
+    return {"schema": schema, "bars": bars, "expected": expected, "grid": _grid_public(doc.get("grid"))}
+
+
+def _grid_public(g: Any) -> dict[str, Any] | None:
+    """The map's beat grid: a beat every ``beat_s`` from ``origin_s``, ``slots_per_bar`` 16ths a bar.
+    None when there is none, or it lacks the beat or the origin (an older map); ValueError when
+    those are there but wrong."""
+    if not isinstance(g, dict) or "beat_s" not in g or "origin_s" not in g:
+        return None
+    beat, origin = _num(g["beat_s"], "the grid's beat_s"), _num(g["origin_s"], "the grid's origin_s")
+    slots = g.get("slots_per_bar", 16)
+    if not 0.15 <= beat <= 2.0:  # 30..400 BPM
+        raise ValueError(f"the grid's beat_s {beat} is out of range")
+    if isinstance(slots, bool) or not isinstance(slots, int) or not 4 <= slots <= 32 or slots % 4:
+        raise ValueError(f"the grid's slots_per_bar {slots!r} is not 4..32 in 16ths")
+    fit = g.get("fit_within_12ms")
+    return {"beat_s": round(beat, 6), "origin_s": round(origin, 4), "slots_per_bar": slots,
+            "bpm": round(60.0 / beat, 3), "fit": round(_num(fit, "the grid's fit"), 3) if fit is not None else None}
 
 
 def suspect_left(sus: dict[str, Any], ranges: list[list[float]]) -> tuple[float, float | None]:
