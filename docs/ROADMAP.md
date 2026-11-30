@@ -76,6 +76,11 @@ Umbrella: [blinky-firmware#8](https://github.com/Jdubz/blinky-firmware/issues/8)
   - the context-dependent threshold and the threshold cliff;
   - the device vs host gap;
   - the flux δ re-tune on the overlapped STFT, and the remaining ~9.6% of frame-phase-sensitive hits (both carried over from #20, closed 2026-11-23).
+- **Explore per-track adaptation, with the NN as a teacher (owner, 2026-11-30).** Research: blinky-firmware `docs/ADAPTIVE_DETECTION_RESEARCH_2026_11.md`, judged against the corpus's ADTOF correction evidence (blinky-corpus `docs/DRUM_LABEL_FINDINGS.md`).
+  - **The idea:** nudge the proven flux detector toward each track's kick and snare. SuperFlux and the picker stay as they are.
+  - **The nudges:** per-track band weights for the flux sum, updated slowly and anchored to uniform; a pattern prior per drum class, using the `onsetPatternBias` slot; a bounded pattern-aware δ.
+  - **The teacher:** the NN classifies flux's picks as kick, snare or other, sparsely and off the LED path, and its answers set those weights and patterns. The corrected corpus labels can supply each track's starting anchors.
+  - **First question:** does SuperFlux make ADTOF's mistakes at all (hats without the snare crack, ghosts, pattern breaks)? Measure it in the host harness before building anything.
 - **[blinky-firmware#26](https://github.com/Jdubz/blinky-firmware/issues/26):** tempo multiple and phase on syncopated content. It feeds the pattern tracker the bias depends on.
 - **[blinky-firmware#9](https://github.com/Jdubz/blinky-firmware/issues/9):** simulator visual-impact metrics, the "ships when" check for #8.
 - **False onsets when the ESP32-S3's listener lags:** the tracker fires onsets in a quiet room when the listener takes 2+ frames per step. It matters if the onset NN makes the listener heavier (blinky-firmware `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: render isolation").
@@ -96,7 +101,7 @@ Umbrella: [blinky-firmware#50](https://github.com/Jdubz/blinky-firmware/issues/5
 - Split the work across the two cores: the renderer never waits on audio. Done: built (blinky-firmware#156) and on (#158, 2026-11-29; in stable since b247).
 - Signed OTA. Done: built (blinky-firmware#149) and proven on the box with a bench-key build over the S3's USB serial link (#507, #508, #509, #511).
 - Render isolation. Done at 64 LEDs (blinky-firmware#166, #167): with audio on the renderer runs at about 984 fps against 1000 with audio disabled. Core 0's load was never slowing core 1; the loop's sleep waited on core 0's tick, and Arduino's `random()` on the hardware RNG (blinky-firmware `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: render isolation"). Open: Gate 1 asks for the largest planned LED count and is shown only at the box's 64; frames with over 1 ms of work still round up to whole ticks (pacing the loop on the LED wire instead is an owner decision, below).
-- Answer whether a frame-level onset NN fits the audio core *and beats SuperFlux on accuracy*.
+- Answer whether a frame-level onset NN fits the audio core *and beats SuperFlux on accuracy*. Separately, the NN as a sparse teacher for flux (P1, above) needs no per-frame inference and doesn't have to beat flux as a detector.
 - **Low priority:**
   - **Wi-Fi (owner, 2026-11-29).** Every S3 has an antenna, and we should use it as well as we can. Research and planning come first, no code until a plan is agreed: blinky-firmware `docs/NEXTGEN_ESP32S3_PLAN.md`, "Wi-Fi (roadmap)".
   - **Frames dropping during an OTA update.** Accepted for now (owner, 2026-11-29); investigate later (the "flash writes stall both cores" risk in the same plan).
