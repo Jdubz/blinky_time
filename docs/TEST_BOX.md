@@ -112,7 +112,7 @@ The steps in the second part are ffplay: its SDL callback hands out silence, a c
 | `lagCheckMs − lagMs`, every measured track with kickR50 ≥ 0.5, staging quality suites and the stable's runs | median +3.1 ms (432 track runs) | median +9.8 ms, sd 3.6 (144 track runs: `b211-dev-43d76a1c`, `b211-dev-71e350af`, stable b247) |
 | A/B on the box, 5 tracks, two rounds | `122220a2`: +2.9, +5.2 ms | `6003b56c`: +12.9, +15.0 ms |
 
-So 45 + 9.8, rounded: 55 ms. Each score line records the value it was scored with (`audioPathMs`; lines without it were scored at 45), and stable proposals compare only lines with the same value (`proposals.py`, `setup_key`), so the stable runs again under 55 ms.
+So 45 + 9.8, rounded: 55 ms. **Per platform:** the calibration is the nRF52840's; a chip whose own path differs gets its entry in `audio_player.AUDIO_PATH_MS_BY_PLATFORM` (each drum score uses its device's). The ESP32-S3's frame-sized mic DMA (blinky-firmware#182) made it detect ~19 ms earlier than the nRF52840. Its entry stays at 55 ms until that firmware and ESP-DSP's FFT (#184) are what the box runs, then it's set from a measurement. Each score line records the value it was scored with (`audioPathMs`; lines without it were scored at 45), and stable proposals compare only lines with the same value (`proposals.py`, `setup_key`), so the stable runs again under 55 ms.
 
 **Calibration (2026-11-25, firmware `b211-dev-c5f4d51a`, 28 runs: techno-machine-drum ×5, techno-minimal-01 ×5, edm/ ×1):**
 

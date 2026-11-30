@@ -139,6 +139,27 @@ def test_the_measured_lag_needs_the_calibrated_path(monkeypatch: pytest.MonkeyPa
     assert pb.measured_lag_ms() is None
 
 
+def test_the_fixed_path_is_per_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mic front end and the analysis cadence are the platform's, so is part of the path
+    (2026-11-30: the ESP32-S3's frame-sized DMA made it detect ~19 ms before the nRF52840)."""
+    pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
+    pb.dac_start_ms = 1200.0
+    monkeypatch.delenv("BLINKY_AUDIO_PATH_MS", raising=False)
+    monkeypatch.setattr(audio_player, "AUDIO_PATH_MS", 60.0)
+    monkeypatch.setattr(audio_player, "AUDIO_PATH_MS_BY_PLATFORM", {"esp32s3": 40.0})
+    assert pb.measured_lag_ms("nrf52840") == 260.0
+    assert pb.measured_lag_ms("esp32s3") == 240.0
+    assert pb.measured_lag_ms() == 260.0  # no platform: the rig's default
+    assert pb.audio_start("esp32s3")["path_ms"] == 40.0
+    monkeypatch.setenv("BLINKY_AUDIO_PATH_MS", "50")  # the override is for every platform
+    assert pb.measured_lag_ms("esp32s3") == 250.0 and pb.measured_lag_ms("nrf52840") == 250.0
+    monkeypatch.setenv("BLINKY_AUDIO_PATH_MS", "none")
+    assert pb.measured_lag_ms("esp32s3") is None
+    monkeypatch.delenv("BLINKY_AUDIO_PATH_MS")
+    monkeypatch.setattr(audio_player, "AUDIO_PATH_MS", None)  # uncalibrated rig: none at all
+    assert pb.measured_lag_ms("esp32s3") is None
+
+
 # -- alsa_play.py ------------------------------------------------------------------------------
 
 
@@ -335,7 +356,7 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
     monkeypatch.delenv("BLINKY_AUDIO_PATH_MS", raising=False)
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.dac_start_ms, pb.start_measure = 1180.0, {"method": "alsa", "spread_ms": 0.5}
-    out = workflows._score("data", pb, None)
+    out = workflows._score("data", pb, None, "nrf52840")
     assert seen[-1] == (1000.0, 250.0, 220.0)
     assert out["audioStart"] == {
         "player": "alsa",
@@ -347,7 +368,7 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
     }
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.start_measure = {"method": "ffplay", "error": "alsa player: busy"}
-    out = workflows._score("data", pb, None)
+    out = workflows._score("data", pb, None, "nrf52840")
     # The scorer searches, its tie-break prior ffplay's typical lag: ffplay played.
     assert seen[-1] == (1000.0, None, 270.0)
     assert out["audioStart"]["measured"] is False and out["audioStart"]["player"] == "ffplay"
@@ -355,12 +376,12 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
     # The ALSA player played but its timestamps weren't trusted: its own prior, not ffplay's.
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.start_measure = {"method": "alsa", "spread_ms": 14.2, "error": "timestamp spread"}
-    out = workflows._score("data", pb, None)
+    out = workflows._score("data", pb, None, "nrf52840")
     assert seen[-1] == (1000.0, None, 220.0)
     assert out["audioStart"]["measured"] is False and out["audioStart"]["player"] == "alsa"
     # A playback that doesn't say which player ran can't pick a prior: it raises, never guesses.
     with pytest.raises(ValueError, match="unknown audio player"):
-        workflows._score("data", PlaybackResult(True, 1000.0, 1.0), None)
+        workflows._score("data", PlaybackResult(True, 1000.0, 1.0), None, "nrf52840")
 
 
 def test_the_raw_capture_carries_the_measured_start() -> None:
