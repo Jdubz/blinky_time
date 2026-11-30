@@ -76,7 +76,7 @@ def http_ok(url: str) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=10) as resp:
             return bool(resp.status == 200)
-    except Exception:  # noqa: BLE001 — any failure is "not healthy"
+    except Exception:  # any failure is "not healthy"
         return False
 
 
