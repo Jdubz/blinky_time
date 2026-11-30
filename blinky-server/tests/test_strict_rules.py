@@ -65,12 +65,19 @@ def test_the_table_is_the_release_gates_limits() -> None:
     assert got["frame_time"] == (50.0, "block")  # release_gate --max-frame-ms
     assert got["fps"] == (60.0, "block")  # release_gate --min-fps
     assert got["overrun_growth"] == (0.0, "block")
-    assert got["stream_dropped"] == (0.0, "warn")
-    assert got["beat_pace"] == (0.03, "warn")
+    # Blocking since 2026-11-29 (owner): readiness issues #464, #466, #467, #468.
+    assert got["stream_dropped"] == (0.0, "block")
+    assert got["beat_pace"] == (0.03, "block")
+    assert got["music_level"] == (0.05, "block")
+    assert got["music_onsets"] == (1.0, "block")
     assert {r.name for r in REAL_RULES if r.mode == "block"} == {
         "frame_time",
         "fps",
         "overrun_growth",
+        "stream_dropped",
+        "beat_pace",
+        "music_level",
+        "music_onsets",
     }
     # No rule waits on an open firmware issue.
     assert all(r.issues == () for r in REAL_RULES)
@@ -222,11 +229,14 @@ def test_a_blocking_window_rule_the_firmware_does_not_report_fails_the_hardware_
     assert hardware_checks.strict_checks(fine) == []
 
 
-def test_the_real_blocking_rules_are_all_measured_from_the_windows() -> None:
-    """Every rule the real table blocks is one the hardware checks' reads measure, so an
-    unmeasured one is the firmware's, never a rule the checks can't see."""
+def test_the_real_blocking_rules_are_all_measured_somewhere() -> None:
+    """Every rule the real table blocks is one the hardware checks' reads measure (an
+    unmeasured one is the firmware's, never a rule the checks can't see), or one of the music
+    rules the quality suite and dev.py test pace measure."""
     blocking = {r.name for r in REAL_RULES if r.mode == strict_rules.BLOCK}
-    assert blocking <= set(strict_rules.WINDOW_FIELDS)
+    assert blocking <= set(strict_rules.WINDOW_FIELDS) | strict_rules.MUSIC_RULES
+    assert not set(strict_rules.WINDOW_FIELDS) & strict_rules.MUSIC_RULES
+    assert set(strict_rules.BY_NAME) >= strict_rules.MUSIC_RULES
 
 
 def test_the_metrics_carry_each_rule() -> None:
