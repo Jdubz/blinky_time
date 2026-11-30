@@ -245,15 +245,17 @@ def _raw_path(track: str, run: int, device: str) -> Path:
     return d / f"{safe}.json"
 
 
-def _score(data: Any, playback: Any, gt: Any) -> dict[str, Any]:
+def _score(data: Any, playback: Any, gt: Any, platform: str | None) -> dict[str, Any]:
     """A run's score summary. The lag is the measured one (the DAC start plus the rig's fixed
     path: ``PlaybackResult.measured_lag_ms``), so the drum score says ``lagSource: measured``
     and the scorer's search over the music becomes its cross-check (``lagCheckMs``). Without a
     measurement the scorer searches for the lag, its tie-break prior the typical lag of the
     player that ran (blinky-corpus ``lag.acoustic_search``: the ALSA player's ~220 ms, ffplay's
     ~270), and the summary's ``audioStart`` says which player and why the start wasn't
-    measured: never silently. A playback that doesn't name its player is a bug and raises."""
-    lag = playback.measured_lag_ms()
+    measured: never silently. A playback that doesn't name its player is a bug and raises.
+    ``platform``: the device's, whose calibrated path the lag uses
+    (``audio_player.AUDIO_PATH_MS_BY_PLATFORM``)."""
+    lag = playback.measured_lag_ms(platform)
     player = playback.start_measure.get("method")
     summary: dict[str, Any] = format_score_summary(
         score_device_run(
@@ -264,7 +266,7 @@ def _score(data: Any, playback: Any, gt: Any) -> dict[str, Any]:
             lag_search=acoustic_search(player),
         )
     )
-    start = playback.audio_start()
+    start = playback.audio_start(platform)
     summary["audioStart"] = {
         "player": player,
         "measured": lag is not None,
@@ -312,7 +314,7 @@ async def validation_run(
             continue
         if settle_ms > 0:
             data = _apply_settle_filter(data, settle_ms)
-        scores[device.id[:12]] = _score(data, playback, gt)
+        scores[device.id[:12]] = _score(data, playback, gt, device.platform)
         # The run's tempo against the track's ground truth (testing/tempo.py): the stable
         # proposals' tempo metric. Absent with the reason when the track has no reference.
         scores[device.id[:12]]["tempo"] = tempo.tempo_score(
@@ -334,7 +336,7 @@ async def validation_run(
                 data,
                 playback.audio_start_time_ms,
                 playback.clock.get(device.id),
-                playback.audio_start(),
+                playback.audio_start(device.platform),
             )
             path.write_text(json.dumps(capture))
             raw[device.id[:12]] = str(path)
@@ -425,7 +427,7 @@ async def sweep_run(
                 "run": run,
                 "device": device_id[:12],
                 "value": value,
-                "score": _score(data, playback, gt),
+                "score": _score(data, playback, gt, by_id[device_id].platform),
             }
         )
     return entries
@@ -492,7 +494,7 @@ async def tune_run(
     if not data:
         return None
     data = _apply_settle_filter(data, settle_ms)
-    summary = _score(data, playback, gt)
+    summary = _score(data, playback, gt, device.platform)
     val = _extract_metric(summary, target_metric)
     if val is None:
         # A drum metric on a track with no drum labels, or a run with no lag estimate: leave

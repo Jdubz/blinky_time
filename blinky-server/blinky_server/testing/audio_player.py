@@ -65,13 +65,22 @@ MAX_SPREAD_MS = 10.0
 AUDIO_PATH_MS: float | None = 55.0
 # Score lines from before 2026-11-30 don't record it; they were all scored at this value.
 LEGACY_AUDIO_PATH_MS = 45.0
+# Per platform, where a chip's own path differs from the calibration above (which is the
+# nRF52840's): the mic front end and the analysis cadence are the platform's, so is part of
+# the path. 2026-11-30: the ESP32-S3's frame-sized mic DMA (blinky-firmware#182) made it
+# detect ~19 ms before the nRF52840; its entry is set from a measurement once that firmware
+# (and ESP-DSP's FFT, #184) is what the box runs. Until then it equals the nRF52840's.
+AUDIO_PATH_MS_BY_PLATFORM: dict[str, float] = {"esp32s3": 55.0}
 
 
-def audio_path_ms() -> float | None:
-    """The fixed path in use: BLINKY_AUDIO_PATH_MS when set (``none`` turns the measured lag
-    off, so every run's lag is searched for: how to recalibrate), else AUDIO_PATH_MS."""
+def audio_path_ms(platform: str | None = None) -> float | None:
+    """The fixed path in use: BLINKY_AUDIO_PATH_MS when set, for every platform (``none``
+    turns the measured lag off, so every run's lag is searched for: how to recalibrate), else
+    the platform's entry in AUDIO_PATH_MS_BY_PLATFORM, else AUDIO_PATH_MS."""
     raw = (os.environ.get("BLINKY_AUDIO_PATH_MS") or "").strip()
     if not raw:
+        if AUDIO_PATH_MS is not None and platform in AUDIO_PATH_MS_BY_PLATFORM:
+            return AUDIO_PATH_MS_BY_PLATFORM[platform]
         return AUDIO_PATH_MS
     if raw.lower() == "none":
         return None
@@ -93,17 +102,19 @@ class PlaybackResult:
     # How it was measured: method, device, spread_ms, n, ..., or the error.
     start_measure: dict[str, Any] = field(default_factory=dict)
 
-    def measured_lag_ms(self) -> float | None:
+    def measured_lag_ms(self, platform: str | None = None) -> float | None:
         """The lag from ``audio_start_time_ms`` to the device hearing the first sample: the
-        measured DAC start plus the rig's calibrated fixed path. None when either is missing."""
-        path = audio_path_ms()
+        measured DAC start plus the rig's calibrated fixed path for the device's platform.
+        None when either is missing."""
+        path = audio_path_ms(platform)
         if self.dac_start_ms is None or path is None:
             return None
         return self.dac_start_ms - self.audio_start_time_ms + path
 
-    def audio_start(self) -> dict[str, Any]:
-        """What a run records about its audio start (raw captures, validation results)."""
-        path = audio_path_ms()
+    def audio_start(self, platform: str | None = None) -> dict[str, Any]:
+        """What a run records about its audio start (raw captures, validation results), with
+        the fixed path of ``platform`` (None: the rig's default, the nRF52840's)."""
+        path = audio_path_ms(platform)
         out: dict[str, Any] = {
             "spawn_epoch_ms": self.audio_start_time_ms,
             "dac_start_epoch_ms": self.dac_start_ms,
@@ -111,7 +122,7 @@ class PlaybackResult:
             if self.dac_start_ms is None
             else round(self.dac_start_ms - self.audio_start_time_ms, 2),
             "path_ms": path,
-            "lag_ms": None if (lag := self.measured_lag_ms()) is None else round(lag, 2),
+            "lag_ms": None if (lag := self.measured_lag_ms(platform)) is None else round(lag, 2),
             **self.start_measure,
         }
         if self.dac_start_ms is not None and path is None:
