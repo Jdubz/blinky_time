@@ -162,7 +162,7 @@
   <h3>Playback</h3>
     <div class="setting"><div class="ctl"><select id="rate"><option value="1">1.0×</option><option value="0.75">0.75×</option><option value="0.5">0.5×</option></select></div><div class="desc"><strong style="color:var(--text)">Speed.</strong> Slow the music down to hear timing. The clicks stay exactly on their labels; the pitch drops. Shortcuts <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="loop"> loop</label></div><div class="desc"><strong style="color:var(--text)">Loop.</strong> Repeat the selected region, or what's on screen if nothing is selected. Shortcut <kbd>L</kbd>.</div></div>
-    <div class="setting"><div class="ctl"><label><input type="checkbox" id="follow" checked> follow the playhead</label></div><div class="desc"><strong style="color:var(--text)">Follow.</strong> Scroll the view along with playback.</div></div>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="follow" checked> follow the playhead</label></div><div class="desc"><strong style="color:var(--text)">Follow.</strong> During playback the view scrolls continuously, keeping the playhead in the middle of the screen. Off: the view stays where you put it.</div></div>
     <div class="setting"><div class="ctl"><select id="band"><option value="full">full mix</option><option value="low">low band (kick, 30–150 Hz)</option><option value="mid">mid band (snare, 150 Hz–5 kHz)</option></select></div><div class="desc"><strong style="color:var(--text)">Band solo.</strong> Play only the kick or snare frequency band, to hear one drum under its clicks. Shortcut <kbd>B</kbd> cycles.</div></div>
   <h3>Reviewing</h3>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and once the track is reviewed.</div></div>
@@ -1027,8 +1027,13 @@ function tick() {
   const pos = playPos();
   $("time").textContent = fmtTime(pos);
   if ($("follow").checked && !S.drag) {
+    // Scroll continuously with the playhead centred (it sits off centre only at the track's ends,
+    // where the view can't scroll further). A loop that fits on screen keeps the view still.
     const inLoopView = P.loop && P.a >= S.view.start && P.b <= S.view.start + S.view.dur;
-    if (!inLoopView && (pos > S.view.start + 0.92 * S.view.dur || pos < S.view.start)) setView(pos - 0.04 * S.view.dur);
+    if (!inLoopView) {
+      const D = S.duration || 1, start = clamp(pos - S.view.dur / 2, 0, Math.max(0, D - S.view.dur));
+      if (Math.abs(start - S.view.start) * W / S.view.dur >= 0.25) setView(start);  // redraw only when it moves
+    }
   }
   drawOverlay(); drawOverview();
   requestAnimationFrame(tick);
