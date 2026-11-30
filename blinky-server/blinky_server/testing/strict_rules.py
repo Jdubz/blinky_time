@@ -200,10 +200,10 @@ def window_span(info: dict[str, Any], t: float) -> tuple[float, float] | None:
 
 def _row(rule: Rule, value: float | None, ok: bool | None, **extra: Any) -> dict[str, Any]:
     status = NO_DATA if value is None or ok is None else PASS if ok else WARNED
-    if status == WARNED and value is not None and rule.mode == BLOCK:
-        # A graded rule fails only past its block level; a plain block rule past its threshold.
-        if rule.block_at is None or not _within(rule, float(value), rule.block_at):
-            status = FAILED
+    # A plain block rule fails past its threshold; a graded one only past its block level.
+    graded_warn = rule.block_at is not None and _within(rule, float(value or 0), rule.block_at)
+    if status == WARNED and rule.mode == BLOCK and not graded_warn:
+        status = FAILED
     return {
         "rule": rule.name,
         "mode": rule.mode,
