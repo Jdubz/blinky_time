@@ -112,6 +112,7 @@ devices = {
         subscribe_stream=subscribe_stream,
         unsubscribe_stream=lambda q: None,
         device_type="testbox_grid",
+        platform="nrf52840",  # each drum score uses its device's calibrated path
         hardware_sn=None,
         ble_address="",
     )

@@ -398,7 +398,9 @@ async def test_per_device_commands_add_to_the_shared_ones(monkeypatch: pytest.Mo
             sent[dev].append(cmd)
             return "{}"
 
-        return SimpleNamespace(id=dev, protocol=SimpleNamespace(send_command=send_command))
+        return SimpleNamespace(
+            id=dev, platform="nrf52840", protocol=SimpleNamespace(send_command=send_command)
+        )
 
     async def nothing(*a: Any) -> None:
         return None
