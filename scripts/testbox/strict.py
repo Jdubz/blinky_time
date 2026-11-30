@@ -74,7 +74,7 @@ def where(r: dict[str, Any]) -> str:
 
 
 def title(strict: dict[str, Any] | None) -> str:
-    """"strict rules (frame_time, fps block; detection_latency past ±30 ms; the rest warn)"."""
+    """The section's title, e.g. strict rules (fps block; detection_latency blocks past ±30 ms)."""
     rs = rows(strict)
     plain = [r["rule"] for r in rs if r.get("mode") == "block" and r.get("block_at") is None]
     graded = [
