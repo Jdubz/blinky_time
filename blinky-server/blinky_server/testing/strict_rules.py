@@ -18,6 +18,10 @@ mode. The lifecycle:
    is then a failing check in the hardware checks (a red ``Hardware test`` status) and fails a
    dev run. Never automatic.
 
+A **graded** rule (``block_at`` set; detection_latency) has both levels at once: it passes
+within its threshold, warns between the threshold and ``block_at``, and fails beyond
+``block_at``. Its mode is BLOCK from the start, so it has no readiness issue.
+
 **No exclusions.** Settings saves used to stall the loop ~85-115 ms erasing a flash page, and
 the windows that might hold one of the server's saves were left out of the frame-time rule.
 Since blinky-firmware#49 (the settings journal) a save only writes flash, so every window
@@ -59,6 +63,11 @@ class Rule:
     worst: str
     issues: tuple[int, ...]  # the blinky-firmware issues it waits on
     mode: str = WARN
+    # Graded rules only: the block level. Within ``threshold`` passes, between it and
+    # ``block_at`` warns, beyond ``block_at`` fails. Such a rule's mode is BLOCK (it can fail
+    # a run), but its warn band never does: room for a deliberate trade, a hard stop for
+    # outliers and bugs (owner, 2026-11-30).
+    block_at: float | None = None
 
 
 # The strict rules, defined once. Switching one to blocking is its mode, WARN -> BLOCK: the
@@ -98,11 +107,18 @@ RULES: tuple[Rule, ...] = (
     Rule("beat_pace", "beats counted vs the tempo over 60 s of music", 0.03, "", "max", (), BLOCK),
     Rule("music_level", "mean mic level with music playing", 0.05, "", "min", (), BLOCK),
     Rule("music_onsets", "pulse onsets with music playing", 1.0, "/s", "min", (), BLOCK),
-    # The chip's detection latency within +-10 ms of the rig's calibration (testing/
-    # detection_latency.py): per track the music's check minus the measured lag, the median over
-    # the run's tracks that caught kickR50 >= 0.5. Calibration spread: sd 2.9 ms per track, so
-    # even a one-track run sits 3.4 sd inside; 10 ms is a third of the tight +-30 ms window
-    # (kickR30), so a drift warns well before it costs score at that tolerance.
+    # The chip's detection latency against the rig's calibration (testing/detection_latency.py):
+    # per track the music's check minus the measured lag, the median over the run's tracks that
+    # caught kickR50 >= 0.5. Graded (owner, 2026-11-30: "a bit of variation is ok and we need
+    # room for compromise if a more accurate algorithm is slower, but we do need to catch
+    # outliers and bugs"):
+    # - good within +-10 ms: 3.4 sd of one track at calibration (sd 2.9 ms), so the calibrated
+    #   firmware's runs stay inside;
+    # - warn to +-30 ms: a firmware that detects later on purpose (a longer window, one more
+    #   16 ms hop) is reported in every run, never failed;
+    # - block beyond +-30 ms: a whole tight scoring window (kickR30) off, about 10 sd. Later
+    #   than that is a bug (a lost hop, a buffering or delivery regression); earlier than
+    #   that is physically impossible for the chip, so a measuring or scoring bug.
     Rule(
         "detection_latency",
         "detection latency vs the 45 ms calibration: median lagCheckMs - lagMs over tracks "
@@ -111,7 +127,8 @@ RULES: tuple[Rule, ...] = (
         "ms",
         "abs",
         (),
-        WARN,
+        BLOCK,
+        block_at=30.0,
     ),
 )
 BY_NAME = {r.name: r for r in RULES}
@@ -183,12 +200,15 @@ def window_span(info: dict[str, Any], t: float) -> tuple[float, float] | None:
 
 def _row(rule: Rule, value: float | None, ok: bool | None, **extra: Any) -> dict[str, Any]:
     status = NO_DATA if value is None or ok is None else PASS if ok else WARNED
-    if status == WARNED and rule.mode == BLOCK:
-        status = FAILED
+    if status == WARNED and value is not None and rule.mode == BLOCK:
+        # A graded rule fails only past its block level; a plain block rule past its threshold.
+        if rule.block_at is None or not _within(rule, float(value), rule.block_at):
+            status = FAILED
     return {
         "rule": rule.name,
         "mode": rule.mode,
         "threshold": rule.threshold,
+        "block_at": rule.block_at,
         "unit": rule.unit,
         "worst_is": rule.worst,
         "issues": list(rule.issues),
@@ -198,10 +218,12 @@ def _row(rule: Rule, value: float | None, ok: bool | None, **extra: Any) -> dict
     }
 
 
-def _within(rule: Rule, value: float) -> bool:
+def _within(rule: Rule, value: float, limit: float | None = None) -> bool:
+    """``value`` within the rule's threshold, or within ``limit`` (a graded rule's block_at)."""
+    lim = rule.threshold if limit is None else limit
     if rule.worst == "abs":
-        return abs(value) <= rule.threshold
-    return value <= rule.threshold if rule.worst == "max" else value >= rule.threshold
+        return abs(value) <= lim
+    return value <= lim if rule.worst == "max" else value >= lim
 
 
 def _badness(rule: Rule, value: float | None) -> float:

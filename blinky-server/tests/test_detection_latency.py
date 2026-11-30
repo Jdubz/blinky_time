@@ -85,9 +85,21 @@ def test_the_calibration_runs_pass_and_only_the_two_sparse_tracks_are_left_out()
 
 @pytest.mark.parametrize(
     ("offset", "status"),
-    [(0.0, "pass"), (9.9, "pass"), (-10.0, "pass"), (10.4, "warn"), (-12.0, "warn")],
+    [
+        (0.0, "pass"),
+        (9.9, "pass"),
+        (-10.0, "pass"),
+        (10.4, "warn"),
+        (-12.0, "warn"),
+        (30.0, "warn"),
+        (-29.5, "warn"),
+        (30.5, "fail"),
+        (-41.0, "fail"),
+    ],
 )
 def test_the_rule_is_a_band_around_the_calibration(offset: float, status: str) -> None:
+    """Graded (owner, 2026-11-30): good within +-10 ms, a warning to +-30 ms (room for a slower,
+    more accurate detector), a failure beyond (an outlier or a bug)."""
     latency = detection_latency.summarize(results([("t", 0.9, 210.0, 210.0 + offset)]))["CHIP"]
     row = {r["rule"]: r for r in strict_rules.evaluate([], latency=latency)}
     assert row["detection_latency"]["status"] == status
@@ -173,3 +185,18 @@ def test_a_dev_run_takes_every_played_track_of_its_validate_checks() -> None:
         {"kind": "validate", "results": [played[1]]},
     ]
     assert dev_run.validated(checks) == played
+
+
+def test_detection_latency_is_graded_and_has_no_readiness_issue() -> None:
+    """It blocks from the start, but only past its block level; the warn band never fails a run.
+    Its mode is block, so the staging runner never opens a "Ready to enable" issue for it."""
+    rule = strict_rules.BY_NAME["detection_latency"]
+    assert rule.mode == strict_rules.BLOCK and rule.block_at == 30.0 and rule.threshold == 10.0
+    warn = detection_latency.summarize(results([("t", 0.9, 210.0, 230.0)]))["CHIP"]
+    report = strict_rules.report({}, latency={"CHIP": warn})
+    assert strict_rules.warnings(report)[0]["rule"] == "detection_latency"
+    assert strict_rules.failures(report) == []
+    bad = detection_latency.summarize(results([("t", 0.9, 210.0, 250.0)]))["CHIP"]
+    report = strict_rules.report({}, latency={"CHIP": bad})
+    assert [r["rule"] for r in strict_rules.failures(report)] == ["detection_latency"]
+    assert strict_rules.unmeasured(strict_rules.report({}, latency={})) == []
