@@ -124,6 +124,7 @@
     <button id="btn-zout" title="Zoom out (-)">−</button>
     <button id="btn-zin" title="Zoom in (+)">+</button>
     <button id="btn-suspect" title="Jump to the next suspect bar: red and amber in the suspect strip (J)">Next suspect</button>
+    <button id="btn-break" title="Select the next snare that breaks the track's pattern (red ring): X deletes it, P skips (P)">Next break</button>
     <button id="btn-track-review" class="primary" title="Mark the whole track reviewed, all at once, then add notes on it (R)">Mark track reviewed</button>
   </div>
 </div>
@@ -165,6 +166,7 @@
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="follow" checked> follow the playhead</label></div><div class="desc"><strong style="color:var(--text)">Follow.</strong> During playback the view scrolls continuously, keeping the playhead in the middle of the screen. Off: the view stays where you put it.</div></div>
     <div class="setting"><div class="ctl"><select id="band"><option value="full">full mix</option><option value="low">low band (kick, 30–150 Hz)</option><option value="mid">mid band (snare, 150 Hz–5 kHz)</option></select></div><div class="desc"><strong style="color:var(--text)">Band solo.</strong> Play only the kick or snare frequency band, to hear one drum under its clicks. Shortcut <kbd>B</kbd> cycles.</div></div>
   <h3>Reviewing</h3>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-breaks" checked> ring pattern breaks</label></div><div class="desc"><strong style="color:var(--text)">Pattern breaks.</strong> A red ring on each snare that sits in a 16th of the bar the track's snares almost never use (under 35% of the bars). On the first reviewed tracks almost every such snare was a false one: a hi-hat, percussion or a double hit. <em>Next break</em> (<kbd>P</kbd>) selects the next one still labelled: listen, then <kbd>X</kbd> deletes it or <kbd>P</kbd> moves on. Only on tracks with one clear snare pattern; a hint, never saved.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and once the track is reviewed.</div></div>
   <h3>Editing</h3>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="snap-add" checked> snap new hits</label></div><div class="desc"><strong style="color:var(--text)">Snap on add.</strong> A hit you add moves to the nearest strong attack within ±25 ms. <kbd>N</kbd> snaps selected hits.</div></div>
@@ -181,6 +183,7 @@
   <ol>
     <li><strong>Pick a track</strong> with <em>Tracks</em> (or <kbd>T</kbd>). Tracks with the most suspect bars left to check are listed first.</li>
     <li><strong>Start with the suspect bars.</strong> The thin strip above <em>reviewed</em> marks the bars where the automatic labels are most likely wrong: <span class="sus-high">red</span> = check first, <span class="sus-med">amber</span> = check next. Hover it to see why (for example "2 snares missing where the pattern expects them"). <em>Next suspect</em> (<kbd>J</kbd>) jumps to the next one.</li>
+    <li><strong>Check the pattern breaks.</strong> A red ring marks a snare in a part of the bar the track's snares almost never use. On the first reviewed tracks nearly all of them were false (hats, percussion, double hits). <em>Next break</em> (<kbd>P</kbd>) selects the next one: listen, then <kbd>X</kbd> deletes it or <kbd>P</kbd> moves on. A real fill breaks the pattern too, so listen first.</li>
     <li><strong>Use the beat grid.</strong> The lines behind the lanes are the track's bars, beats and 16ths. Drum patterns repeat bar after bar, so a kick or snare that sits where the other bars have nothing is the first thing to check: most wrong labels break the pattern.</li>
     <li><strong>Play</strong> (<kbd>Space</kbd>). To hear where the labels are, turn on <em>label clicks</em> in <em>⚙ Settings</em>: a low click at each kick label, a high click at each snare label. A click that doesn't sit on its drum is a bad label. Slowing down (<kbd>2</kbd>, <kbd>3</kbd>) makes small offsets easier to hear.</li>
     <li><strong>Fix</strong> what's wrong:
@@ -205,6 +208,7 @@
     <tr><td>beat grid</td><td>Behind the waveform and the kick and snare lanes: bar lines (numbered, every other bar shaded), beats, and 16ths when zoomed in. Fitted to the track, so the drum pattern lines up bar after bar and a hit that breaks it stands out. <kbd>G</kbd> or Settings turns it off.</td></tr>
     <tr><td class="k">kick lane</td><td>The 30–150 Hz band: the fill is its loudness, the line its onset strength. Peaks in the line are likely kicks. Kick labels are the markers.</td></tr>
     <tr><td class="s">snare lane</td><td>The 150 Hz–5 kHz band, drawn the same way, with the snare labels.</td></tr>
+    <tr><td>pattern breaks</td><td>A red ring on a snare label in a 16th the track's snares almost never use: most likely not a snare. Hover it for how rare the slot is. Only on tracks with one clear snare pattern.</td></tr>
     <tr><td>expected hits</td><td>Hollow markers in the kick or snare lane: the pattern expects a hit there and the audio has an attack, but there's no label. Click to add. Only a hint.</td></tr>
     <tr><td>suspect</td><td>Bars to check first: <span class="sus-high">red</span> high priority, <span class="sus-med">amber</span> medium; faded once the track is reviewed. Hover for the reason. The overview shows the same colours.</td></tr>
     <tr><td>reviewed</td><td>Green once the track is marked reviewed, red until then.</td></tr>
@@ -218,7 +222,7 @@
     <tr><td><kbd>Shift+K</kbd> / <kbd>Shift+S</kbd> kick / snare clicks</td><td><kbd>X</kbd> / <kbd>Del</kbd> delete selected</td><td><kbd>I</kbd> next check issue</td></tr>
     <tr><td><kbd>B</kbd> band solo full → low → mid</td><td><kbd>←</kbd> <kbd>→</kbd> nudge 1 ms, <kbd>Shift</kbd> 5 ms (no selection: pan)</td><td><kbd>+</kbd> / <kbd>−</kbd> zoom, <kbd>0</kbd> whole track, <kbd>Z</kbd> 1 s zoom ↔ back</td></tr>
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
-    <tr><td><kbd>J</kbd> next suspect bar, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
+    <tr><td><kbd>J</kbd> next suspect bar, <kbd>P</kbd> next pattern break, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
     <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
     <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move · drag empty space = region (selects its hits; in a lane, that lane's class) · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
   </table>
@@ -432,6 +436,27 @@ function isComplete() { const m = mergeRanges(S.reviewed); return m.length === 1
 // that doesn't send it yet just means no strip, no markers and no suspect-first order.
 function susBars() { return (S.meta && S.meta.suspect && S.meta.suspect.bars) || []; }
 function expHits() { return (S.meta && S.meta.suspect && S.meta.suspect.expected) || []; }
+// Pattern-break snares from the suspect map (schema 3, `breaks`): hints on labels, never saved. A label is
+// ringed while one sits within 5 ms of a flagged time; delete it and the ring goes with it.
+const BREAK_WIN = 0.005;
+function breakHits() { return (S.meta && S.meta.suspect && S.meta.suspect.breaks) || []; }
+function breakAt(o) {
+  if (o.type !== "snare") return null;
+  const bs = breakHits(); let lo = 0, hi = bs.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (bs[m].time < o.time - BREAK_WIN) lo = m + 1; else hi = m; }
+  return lo < bs.length && bs[lo].time <= o.time + BREAK_WIN ? bs[lo] : null;
+}
+function breakLabels() { return S.onsets.filter(o => breakAt(o)); }
+function nextBreak() {
+  if (!S.duration) return;
+  if (!breakHits().length) return toast(S.meta && S.meta.suspect && S.meta.suspect.breaks ? "no pattern breaks flagged on this track (it has no single snare pattern, or none break it)" : "no pattern breaks for this track");
+  const left = breakLabels();
+  if (!left.length) return toast("every flagged pattern break is gone: deleted or moved");
+  const o = left.find(x => x.time > S.cursor + 1e-3) || left[0], b = breakAt(o);
+  S.sel = new Set([o.id]); S.cursor = o.time;
+  setView(o.time - S.view.dur / 2); restartIfPlaying(S.cursor); updateInfo();
+  toast(`${fmtTime(o.time)} · snare off the pattern: ${Math.round(100 * b.share)}% of bars have one here · X deletes, P next · ${plural(left.length, "break")} left`, 4500);
+}
 function plural(n, w) { return `${n} ${w}${n === 1 ? "" : "s"}`; }
 function suspectWhy(b) {
   const parts = [], miss = b.missing_kick + b.missing_snare, extra = b.unexpected_kick + b.unexpected_snare;
@@ -796,6 +821,9 @@ function drawMarkers(g) {
     g.globalAlpha = 1; g.lineWidth = sel ? 2 : 1.5;
     g.beginPath(); g.moveTo(x, L.y + 12); g.lineTo(x, L.y + L.h - 10); g.stroke();
     g.fillStyle = col; g.beginPath(); g.moveTo(x - 5, L.y + 12); g.lineTo(x + 5, L.y + 12); g.lineTo(x, L.y + 20); g.closePath(); g.fill();
+    if ($("show-breaks").checked && breakAt(o)) {  // a pattern break: a red ring round the head
+      g.strokeStyle = COL.high; g.lineWidth = 2; g.beginPath(); g.arc(x, L.y + 15, 9, 0, 2 * Math.PI); g.stroke();
+    }
   }
   g.lineWidth = 1;
 }
@@ -815,6 +843,8 @@ function drawOverlay() {
     g.beginPath(); g.moveTo(x - 7, L.y + 10); g.lineTo(x + 7, L.y + 10); g.lineTo(x, L.y + 22); g.closePath(); g.stroke();
     g.globalAlpha = 1; g.lineWidth = 1;
     g.font = "10px system-ui, sans-serif"; g.fillStyle = "#ffffff"; g.fillText(`drag to move this ${o.type}`, x + 9, L.y + L.h - 14);
+    const br = breakAt(o);
+    if (br) { g.fillStyle = COL.high; g.fillText(`breaks the pattern: ${Math.round(100 * br.share)}% of bars have a snare here`, x + 9, L.y + L.h - 26); }
   }
   if (S.hoverExp) {
     const e = S.hoverExp, L = LANE[e.type], x = Math.round(t2x(e.time)) + 0.5;
@@ -1345,11 +1375,13 @@ function updateInfo() {
   $("info-checks").innerHTML = iss.length ? `<span class="bad">${iss.length} same-class pairs &lt; ${DUP_WIN * 1000} ms</span> · <a class="link" id="next-issue">next (I)</a>` : `<span class="ok">no same-class pairs &lt; ${DUP_WIN * 1000} ms</span>`;
   const ni = $("next-issue"); if (ni) ni.onclick = nextIssue;
   const nsl = $("next-suspect"); if (nsl) nsl.onclick = nextSuspect;
+  const nbl = $("next-break"); if (nbl) nbl.onclick = nextBreak;
 }
 function susInfo() {
   const bars = susBars(); if (!bars.length) return "";
   const ex = expHits().filter(e => expShown(e)).length;
-  return `<br>suspect bars: <b>${bars.length}</b> · <a class="link" id="next-suspect">next (J)</a>${ex ? ` · ${plural(ex, "expected hit")} to check` : ""}`;
+  const nb = breakLabels().length;
+  return `<br>suspect bars: <b>${bars.length}</b> · <a class="link" id="next-suspect">next (J)</a>${ex ? ` · ${plural(ex, "expected hit")} to check` : ""}${breakHits().length ? `<br>pattern breaks: <b class="${nb ? "" : "ok"}">${nb}</b> of ${breakHits().length} left · <a class="link" id="next-break">next (P)</a>` : ""}`;
 }
 function nextIssue() {
   const iss = findIssues(); if (!iss.length) return toast("no issues");
@@ -1481,6 +1513,7 @@ document.addEventListener("keydown", (e) => {
     case "j": nextSuspect(); break;
     case "g": toggleChk("show-grid", "beat grid"); drawAll(); break;
     case "a": acceptKey(); break;
+    case "p": nextBreak(); break;
     case "PageDown": pageBy(1); break;
     case "PageUp": pageBy(-1); break;
     case "i": nextIssue(); break;
@@ -1513,6 +1546,8 @@ $("review-dlg-save").onclick = saveReviewNote;
 $("review-dlg-skip").onclick = () => { closeReviewDialog(); toast("track reviewed"); };
 $("review-dlg-undo").onclick = () => { closeReviewDialog(); markTrack(false); };
 $("btn-suspect").onclick = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "j" }));
+$("btn-break").onclick = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "p" }));
+$("show-breaks").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 for (const id of ["rate", "loop", "band"]) $(id).addEventListener("change", (e) => { e.target.blur(); restartIfPlaying(); });
 $("ref").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 $("snap-ref").addEventListener("change", (e) => { e.target.blur(); updateInfo(); });
@@ -1520,7 +1555,7 @@ $("show-hats").addEventListener("change", () => drawMain());
 $("show-grid").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 $("show-expected").addEventListener("change", () => drawAll());
 // ---------------------------------------------------------------- settings, help, remembered prefs
-const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid"];
+const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks"];
 const PREF_KEY = "drumReviewer.prefs.v1", HELP_KEY = "drumReviewer.helpSeen.v1";
 function loadPrefs() {
   let p = {};

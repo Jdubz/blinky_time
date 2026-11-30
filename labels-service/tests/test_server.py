@@ -108,6 +108,24 @@ def _suspect_map(schema=2):
     return {"schema": schema, "track": "a", "duration": DUR, "grid": {"bpm": 120.0}, "ranges": [], "bars": bars}
 
 
+def test_the_suspect_map_passes_its_pattern_breaks(web, edm):
+    """Schema 3: each bar's `unexpected` hits. The pattern-break snares of a track whose gate passed go to
+    the page as `breaks` (it rings those labels); a failed gate, or kicks, stay bar-level evidence."""
+    m = _suspect_map(schema=3)
+    m["bars"][1]["unexpected"] = [{"time": 2.37501, "type": "snare", "share": 0.094},
+                                  {"time": 2.9, "type": "kick", "share": 0.05}]
+    m["grid"] = {"bpm": 120.0, "beat_s": 0.5, "origin_s": 0.0, "slots_per_bar": 16,
+                 "pattern": {"snare_slot_share": [0.0] * 16, "off_pattern_share": 0.35, "gate": "passed"}}
+    write_json(edm / "drums_suspect" / "a.json", m)
+    assert web.req("GET", "/api/track?stem=a")[2]["suspect"]["breaks"] == [
+        {"time": 2.375, "type": "snare", "share": 0.09}]
+    m["grid"]["pattern"]["gate"] = "failed: the top snare slot is in 0.20 of the bars (< 0.6)"
+    write_json(edm / "drums_suspect" / "a.json", m)
+    assert web.req("GET", "/api/track?stem=a")[2]["suspect"]["breaks"] == []
+    with pytest.raises(ValueError):
+        srv.suspect_public({**m, "bars": [{**m["bars"][1], "unexpected": [{"time": 1, "type": "snare", "share": 3}]}]})
+
+
 def test_the_suspect_map_passes_its_beat_grid(web, edm):
     """The page draws the map's fitted grid behind the lanes. An older map without beat and origin
     has none; a grid with them out of range is a malformed map."""

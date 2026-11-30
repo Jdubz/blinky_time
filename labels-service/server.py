@@ -274,16 +274,29 @@ def suspect_public(doc: Any) -> dict[str, Any]:
     the high and medium bars with their evidence (the suspect lane, Next suspect), and every bar's
     expected-but-missing hits (schema 2; the hollow markers). A schema-1 map has no expected hits.
     Plus the track's fitted beat grid (``grid``: the reviewer draws it behind the lanes), or None
-    when the map has no complete one. Raises ValueError on a malformed map."""
+    when the map has no complete one, and its pattern-break snares (``breaks``, schema 3: a snare in a
+    16th slot the track's snares rarely use, flagged only when the track passes the map's pattern gate;
+    the page rings those labels). Raises ValueError on a malformed map."""
     if not isinstance(doc, dict) or not isinstance(doc.get("bars"), list):
         raise ValueError("no bars")
     schema = doc.get("schema")
     if not isinstance(schema, int) or schema < 1:
         raise ValueError(f"bad schema {schema!r}")
-    bars, expected = [], []
+    bars, expected, breaks = [], [], []
+    pattern = (doc.get("grid") or {}).get("pattern") if isinstance(doc.get("grid"), dict) else None
+    gated = isinstance(pattern, dict) and pattern.get("gate") == "passed"
     for b in doc["bars"]:
         if not isinstance(b, dict):
             raise ValueError("a bar is not an object")
+        for e in b.get("unexpected") or []:
+            if not isinstance(e, dict) or e.get("type") not in LABEL_TYPES:
+                raise ValueError(f"bad unexpected hit {e!r:.80}")
+            share = _num(e.get("share", 0), "an unexpected hit's share")
+            if not 0 <= share <= 1:
+                raise ValueError(f"an unexpected hit's share {share} is not 0..1")
+            if gated and e["type"] == "snare":  # the pattern break; other unexpected hits stay bar-level evidence
+                breaks.append({"time": round(_num(e["time"], "an unexpected hit's time"), 4), "type": "snare",
+                               "share": round(share, 2)})
         for e in b.get("expected") or []:
             if not isinstance(e, dict) or e.get("type") not in LABEL_TYPES:
                 raise ValueError(f"bad expected hit {e!r:.80}")
@@ -301,7 +314,9 @@ def suspect_public(doc: Any) -> dict[str, Any]:
             bars.append(row)
     bars.sort(key=lambda r: r["start"])
     expected.sort(key=lambda e: e["time"])
-    return {"schema": schema, "bars": bars, "expected": expected, "grid": _grid_public(doc.get("grid"))}
+    breaks.sort(key=lambda e: e["time"])
+    return {"schema": schema, "bars": bars, "expected": expected, "grid": _grid_public(doc.get("grid")),
+            "breaks": breaks}
 
 
 def _grid_public(g: Any) -> dict[str, Any] | None:
