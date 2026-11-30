@@ -564,7 +564,7 @@ function deleteNote(id) {
 function jumpNote(n) {
   if (!n.range || !S.duration) return;
   const [a, b] = n.range, pad = 0.05 * (b - a) + 0.1;
-  S.region = [a, b]; S.cursor = a; setView(a - pad, Math.max(MIN_VIEW, b - a + 2 * pad)); restartIfPlaying(a); updateInfo();
+  S.region = [a, b]; S.regionAnchor = a; S.cursor = a; setView(a - pad, Math.max(MIN_VIEW, b - a + 2 * pad)); restartIfPlaying(a); updateInfo();
 }
 function sortedNotes() { return [...S.notes].sort((x, y) => (x.range ? x.range[0] : -1) - (y.range ? y.range[0] : -1)); }
 function renderNotes() {
@@ -1205,7 +1205,7 @@ async function openTrack(stem) {
   stopPlayback(true);
   let meta;
   try { meta = await api(`/api/track?stem=${encodeURIComponent(stem)}`); } catch (e) { return toast(`open failed: ${e.message}`, 5000); }
-  Object.assign(S, { stem, meta, buf: null, ana: null, duration: 0, onsets: [], reviewed: [], sel: new Set(), undo: [], redo: [], region: null, cursor: 0, lastSnap: null, issueIdx: -1 });
+  Object.assign(S, { stem, meta, buf: null, ana: null, duration: 0, onsets: [], reviewed: [], sel: new Set(), undo: [], redo: [], region: null, regionAnchor: null, cursor: 0, lastSnap: null, issueIdx: -1 });
   S.view = { start: 0, dur: DEFAULT_VIEW };
   history.replaceState(null, "", `#${encodeURIComponent(stem)}`);
   S.onsets = (meta.onsets || []).map(o => ({ id: o.id, time: +o.time, type: o.type }));
@@ -1523,7 +1523,10 @@ window.addEventListener("mouseup", (e) => {
     else { S.cursor = d.hit.time; if (P.playing) restartIfPlaying(d.hit.time - 0.5); }
   } else if (d.moved) { selectInRange(S.region[0], S.region[1], d.lane, d.shift); }
   else if (d.shift && (S.region || S.cursor !== null)) {  // Shift+click: extend the selection to here
-    const a = S.region ? S.regionAnchor ?? S.region[0] : S.cursor, t = clamp(d.t0, 0, S.duration);
+    // The anchor only counts while it is still one of the region's ends (a note jump or a new track sets
+    // the region without one): otherwise extend from the region's start, or from the cursor.
+    const anc = S.region && (S.regionAnchor === S.region[0] || S.regionAnchor === S.region[1]) ? S.regionAnchor : null;
+    const a = S.region ? anc ?? S.region[0] : S.cursor, t = clamp(d.t0, 0, S.duration);
     S.region = [Math.min(a, t), Math.max(a, t)]; S.regionAnchor = a;
     toast(`region ${fmtTime(S.region[0])} – ${fmtTime(S.region[1])} (${(S.region[1] - S.region[0]).toFixed(1)} s): Add note to annotate it`);
   } else {
@@ -1604,7 +1607,7 @@ document.addEventListener("keydown", (e) => {
       break;
     }
     case "Tab": stepSelect(e.shiftKey ? -1 : 1); break;
-    case "Escape": S.sel.clear(); S.region = null; drawAll(); updateInfo(); break;
+    case "Escape": S.sel.clear(); S.region = null; S.regionAnchor = null; drawAll(); updateInfo(); break;
     case "r": markTrack(!e.shiftKey); break;
     case "j": nextSuspect(); break;
     case "g": toggleChk("show-grid", "beat grid"); drawAll(); break;
