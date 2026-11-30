@@ -2017,6 +2017,13 @@ class FleetManager:
         self._discovery_pause_count = max(0, self._discovery_pause_count - 1)
         log.info("Discovery resumed (depth=%d)", self._discovery_pause_count)
 
+    def _flash_owns_port(self, device_id: str) -> bool:
+        """A flash job holds this device (in flight) or its reconnect is held off: nothing
+        else may open its port."""
+        if self.resolve_canonical(device_id) in self._device_in_flight:
+            return True
+        return self._reconnect_blackout.get(device_id, 0.0) > _time.monotonic()
+
     async def release_device(self, device_id: str, hold_seconds: int | None = None) -> bool:
         """Temporarily release a device (e.g., for firmware flashing).
 
@@ -2352,6 +2359,17 @@ class FleetManager:
                     device.rssi = disc.rssi
                 self._devices[device_id] = device
                 self._device_discovery[device_id] = disc
+                if self._flash_owns_port(device_id):
+                    # A flash job (resumed after a restart, when every chip is new to this
+                    # process) owns the port: opening it would toggle DTR under esptool or
+                    # uf2_upload (2026-11-30: an S3 write died mid-app this way). Registered,
+                    # left DISCONNECTED; the reconnect loop connects it once the hold lifts.
+                    log.info(
+                        "New serial device %s on %s: a flash owns its port; not connecting",
+                        device_id[:12],
+                        disc.address,
+                    )
+                    continue
                 await device.connect()
             except Exception as e:
                 log.error(
