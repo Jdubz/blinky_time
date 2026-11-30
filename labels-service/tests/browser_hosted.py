@@ -5,10 +5,11 @@ on another (CORS). CI runs it with Playwright's Chromium:
     python tests/browser_hosted.py --page http://127.0.0.1:8000/ --api http://127.0.0.1:8767
 
 Each person's edit shows up on the other's page within a few seconds, nothing has a Save button,
-and the service's export offers the result to the corpus. The suspect strip, Next suspect, the
-"suspect first" review order and the expected-hit markers work (a clicked marker becomes a label on
-both pages; markers are never saved), reviewer notes sync between pages and are published with the
-labels, and the page still works against an API that doesn't send the suspect map or notes yet.
+and the service's export offers the result to the corpus. The suspect strip, Next suspect and the
+expected-hit markers work (a clicked marker becomes a label on both pages; markers are never saved),
+reviewer notes sync between pages and are published with the labels, marking the track reviewed is
+all or nothing and opens a box for a whole-track note, and the page still works against an API that
+doesn't send the suspect map or notes yet.
 Fails on any page error.
 """
 
@@ -101,22 +102,15 @@ def main() -> None:
         check(a.locator("#btn-suspect").is_visible(), "there's a visible Next suspect button")
         a.click("#btn-suspect")
         bar = a.evaluate("susBars().find(b => Math.abs(b.start - S.cursor) < 1e-6) || null")
-        check(bar is not None and not a.evaluate(f"barReviewed(susBars().find(b => b.start === {bar['start']}))"),
-              "Next suspect jumps to an unreviewed suspect bar")
+        check(bar is not None, "Next suspect jumps to a suspect bar")
         check(a.evaluate("S.view.start <= S.cursor && S.cursor < S.view.start + S.view.dur"), "and shows it")
         a.mouse.move(0, 0)
         box = a.locator("#overlay").bounding_box()
         why = a.evaluate(f"suspectWhy(susBars().find(b => b.start === {bar['start']}))")
         check(why.startswith("Check ") and len(why) > 15, f"its reason in plain words: {why!r}")
 
-        # Review order "suspect first": Reviewed → next goes to the next unreviewed suspect bar.
-        a.click("#btn-settings")
-        a.select_option("#review-order", "suspect")
-        a.click("#btn-settings-close")
-        a.click("#btn-next")
-        check(a.evaluate("susBars().some(b => Math.abs(b.start - S.cursor) < 1e-6 && !barReviewed(b))"),
-              "with suspect first, Reviewed → next lands on an unreviewed suspect bar")
-        a.wait_for_function("!syncPending()", timeout=15000)
+        check(a.evaluate("!isComplete() && document.getElementById('btn-track-review').textContent === 'Mark track reviewed'"),
+              "a range reviewed by the old per-screen marking doesn't count: the track isn't reviewed")
 
         # An expected-hit marker becomes a real label with one click, on both pages.
         ex = a.evaluate("(() => { const e = expHits().find(e => expShown(e)); return e ? { ...e } : null; })()")
@@ -140,16 +134,20 @@ def main() -> None:
         check(c.evaluate("susBars().length === 0 && expHits().length === 0"), "old API: no suspect bars, no markers")
         c.click("#btn-suspect")
         check("no suspect map" in c.inner_text("#toast"), "old API: Next suspect says there's no suspect map")
-        c.evaluate("setView(20, 6); S.cursor = 20")
-        c.click("#btn-settings")
-        c.select_option("#review-order", "suspect")
-        c.click("#btn-settings-close")
-        c.click("#btn-next")
-        check(abs(c.evaluate("S.view.start") - (20 + 0.9 * 6)) < 0.01, "old API: suspect first falls back to the next screen")
-        check("in order" in c.inner_text("#toast"), "and says so")
+        # Old API (no notes): marking the track still works; the note box is off and says why.
+        c.click("#btn-track-review")
+        check(c.locator("#review-dlg").is_visible() and c.locator("#review-note").is_disabled()
+              and "updated reviewer server" in c.inner_text("#review-dlg-msg"), "old API: the note box is off and says why")
+        c.click("#review-dlg-skip")
+        check(c.evaluate("isComplete()"), "old API: the whole track is marked reviewed")
         c.wait_for_function("!syncPending()", timeout=15000)
-        a.wait_for_function("S.reviewed.some(([x, y]) => x <= 21 && y >= 25)", timeout=15000)
-        check(True, "A sees C's review from the old-API page")
+        a.wait_for_function("isComplete()", timeout=15000)
+        check(True, "A sees C mark the whole track reviewed")
+        c.click("#btn-track-review")  # unmark (the confirm is accepted)
+        check(not c.evaluate("isComplete()") and c.evaluate("S.reviewed.length") == 0, "the same button takes the mark off the whole track")
+        c.wait_for_function("!syncPending()", timeout=15000)
+        a.wait_for_function("!isComplete() && S.reviewed.length === 0", timeout=15000)
+        check(True, "A sees C take it off")
         check(c.evaluate("S.onsets.length") == n_final, "C sees the same labels")
 
         # --- reviewer notes
@@ -186,6 +184,17 @@ def main() -> None:
         b.wait_for_function("!syncPending()", timeout=15000)
         a.wait_for_function("S.notes.length === 1", timeout=15000)
         check(True, "A sees B delete a note")
+        # Marking the track reviewed: all at once, then a box for a whole-track note.
+        a.click("#btn-track-review")
+        check(a.locator("#review-dlg").is_visible() and a.evaluate("isComplete()"), "Mark track reviewed marks the whole track and opens the note box")
+        a.fill("#review-note", "kicks in the outro are\nall late")
+        a.click("#review-dlg-save")
+        check(not a.locator("#review-dlg").is_visible(), "saving closes the box")
+        check(a.evaluate("S.notes.some(n => n.text === 'kicks in the outro are all late' && n.range === null)"), "the note is a whole-track note")
+        check(a.inner_text("#btn-track-review") == "✓ Reviewed", "the button shows the track is reviewed")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function("isComplete() && S.notes.some(n => n.text === 'kicks in the outro are all late')", timeout=15000)
+        check(b.inner_text("#btn-track-review") == "✓ Reviewed", "B sees the track reviewed, with the note")
         c.wait_for_timeout(4000)  # a few pulls of note operations
         check(c.locator("#btn-note-add").is_disabled() and "updated reviewer server" in c.inner_text("#notes-hint")
               and c.evaluate("S.notes.length") == 0, "old API: the notes panel is off and says why")

@@ -10,7 +10,7 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
 ## How it works
 
 - **`state.py`: the shared labels.** Each track has one state: hits with stable ids, reviewed ranges, reviewer notes, and a revision number.
-  - The page sends edits as operations as they happen: `add`, `move`, `type` and `del` on hit ids, `review` on a time range, and `note_add`, `note_edit` and `note_del` on note ids. It debounces them by 1 s and sends the difference between what it shows and what the server has.
+  - The page sends edits as operations as they happen: `add`, `move`, `type` and `del` on hit ids, `review` on a time range (the page marks the whole track at once), and `note_add`, `note_edit` and `note_del` on note ids. It debounces them by 1 s and sends the difference between what it shows and what the server has.
   - The server applies operations in order, one revision each.
   - Every page pulls the operations it hasn't seen yet every 3 s and merges them in.
   - Two people never overwrite each other: they change different hits, and on the same hit the later edit wins.
@@ -31,10 +31,10 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
 - **The undo is git history.** A track whose file changes on `main` from outside (an owner's fix or revert) takes `main`'s version, and open pages reload it. That includes a deletion (a `labels-override` revert of the batch that added the file): the track goes back to its seed, even with unpublished edits on top of the deleted file.
 - **Rate limits** apply per client address, on requests, edits and the export. The address is only ever kept as a keyed hash, in the logs.
 - **Suspect bars and expected hits (hints, never labels).** A track's suspect map, `edm/drums_suspect/<stem>.json` in the corpus (blinky-corpus `scripts/drum_suspect.py`), is read from the same corpus checkout as the seeds and the audio.
-  - The page draws its high and medium bars as a red and amber strip above *reviewed* (and in the overview), with the reason on hover. Reviewed bars fade.
-  - **Next suspect** (`J`) jumps to the next unreviewed one. The setting *Review order: suspect first* makes *Reviewed → next* do the same, falling back to in-order when none are left.
+  - The page draws its high and medium bars as a red and amber strip above *reviewed* (and in the overview), with the reason on hover. They fade once the track is reviewed.
+  - **Next suspect** (`J`) jumps to the next one after the cursor, wrapping round.
   - The map's expected hits (schema 2) are hollow markers. One click, or `A` on a region, adds them through the normal `add` op. Markers aren't state: they're never sent, saved or published.
-  - The track list's *suspect left* is the share of the high and medium bars not yet reviewed, and it sorts tracks with work left.
+  - The track list's *suspect left* is the share of the high and medium bars not yet reviewed (all of them until the track is marked reviewed), and it sorts tracks with work left.
   - A page and an API on different versions both work: without `suspect` the page shows no strip or markers, and an older page ignores the field.
 - **Reviewer notes.** Each track's shared state also holds a list of notes: plain text plus an optional time range (`null` for the whole track), for patterns people notice while correcting, e.g. "snares under the filter sweep 1:20–1:45 all dropped".
   - The page's **Notes** panel (*Add note*, Edit, Delete) sends `note_add`, `note_edit` and `note_del`, autosaved and synced like every other edit. Anyone can edit or delete any note. Ranged notes are violet marks on the time ruler and the overview; clicking one in the list jumps there.

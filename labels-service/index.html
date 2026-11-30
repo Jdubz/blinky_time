@@ -123,9 +123,8 @@
   <div class="grp">
     <button id="btn-zout" title="Zoom out (-)">−</button>
     <button id="btn-zin" title="Zoom in (+)">+</button>
-    <button id="btn-review" title="Mark region / visible range reviewed (R)">Mark reviewed</button>
-    <button id="btn-next" title="Mark visible reviewed and go on: the next screen, or the next suspect bar if Settings → Review order is &quot;suspect first&quot; (Enter)">Reviewed → next</button>
-    <button id="btn-suspect" title="Jump to the next suspect bar nobody has marked reviewed yet: red and amber in the suspect strip (J)">Next suspect</button>
+    <button id="btn-suspect" title="Jump to the next suspect bar: red and amber in the suspect strip (J)">Next suspect</button>
+    <button id="btn-track-review" class="primary" title="Mark the whole track reviewed, all at once, then add notes on it (R)">Mark track reviewed</button>
   </div>
 </div>
 <div id="view">
@@ -147,6 +146,13 @@
     <ul id="notes-list"></ul>
   </div>
 </div>
+<div id="review-dlg" class="modal-bg"><div class="modal" role="dialog" aria-label="Track reviewed" style="max-width:560px">
+  <div class="modal-head"><h2>Track reviewed</h2><span class="spacer"></span></div>
+  <p id="review-dlg-msg">The whole track is marked reviewed, for everyone.</p>
+  <p class="dim">Notes on this track (optional): anything you noticed, e.g. "snares under the filter sweep all dropped" or "rim shots read as nothing". Shared with everyone and published with the labels.</p>
+  <textarea id="review-note" rows="4" maxlength="1000" style="width:100%;box-sizing:border-box;padding:6px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;font:inherit" placeholder="Plain text, up to 1000 characters"></textarea>
+  <div class="row" style="display:flex;gap:8px;margin-top:10px"><button class="primary" id="review-dlg-save">Save note (Ctrl+Enter)</button><button id="review-dlg-skip">No note (Esc)</button><span class="spacer"></span><button id="review-dlg-undo" title="Take the reviewed mark back off">Unmark track</button></div>
+</div></div>
 <div id="settings" class="modal-bg"><div class="modal" role="dialog" aria-label="Settings">
   <div class="modal-head"><h2>Settings</h2><span class="dim">remembered in this browser</span><span class="spacer"></span><button id="btn-settings-close">Close (Esc)</button></div>
   <h3>Label clicks</h3>
@@ -159,8 +165,7 @@
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="follow" checked> follow the playhead</label></div><div class="desc"><strong style="color:var(--text)">Follow.</strong> Scroll the view along with playback.</div></div>
     <div class="setting"><div class="ctl"><select id="band"><option value="full">full mix</option><option value="low">low band (kick, 30–150 Hz)</option><option value="mid">mid band (snare, 150 Hz–5 kHz)</option></select></div><div class="desc"><strong style="color:var(--text)">Band solo.</strong> Play only the kick or snare frequency band, to hear one drum under its clicks. Shortcut <kbd>B</kbd> cycles.</div></div>
   <h3>Reviewing</h3>
-    <div class="setting"><div class="ctl"><select id="review-order"><option value="order">in order</option><option value="suspect">suspect first</option></select></div><div class="desc"><strong style="color:var(--text)">Review order.</strong> What <em>Reviewed → next</em> (<kbd>Enter</kbd>) goes to after marking the screen reviewed. "in order": the next screen. "suspect first": the next suspect bar (red or amber in the suspect strip) that isn't reviewed yet; when none are left it goes on in order and says so. <em>Next suspect</em> (<kbd>J</kbd>) jumps there either way.</div></div>
-    <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and in reviewed parts.</div></div>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and once the track is reviewed.</div></div>
   <h3>Editing</h3>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="snap-add" checked> snap new hits</label></div><div class="desc"><strong style="color:var(--text)">Snap on add.</strong> A hit you add moves to the nearest strong attack within ±25 ms. <kbd>N</kbd> snaps selected hits.</div></div>
     <div class="setting"><div class="ctl"><select id="snap-ref"><option value="attack">attack (150 Hz–5 kHz)</option><option value="lane">own lane band</option></select></div><div class="desc"><strong style="color:var(--text)">Snap target.</strong> What snapping aligns to. "attack" is the transient both drums share; a kick's low-frequency energy builds up a few ms after it.</div></div>
@@ -170,11 +175,11 @@
 </div></div>
 <div id="help" class="modal-bg"><div class="modal" role="dialog" aria-label="Help">
   <div class="modal-head"><h2>How this page works</h2><span class="spacer"></span><button id="btn-help-close">Got it (Esc)</button></div>
-  <p>You're checking the <span class="k">kick</span> and <span class="s">snare</span> labels of one track at a time. Each track starts with the best automatic labels available (from a drum transcriber such as ADTOF). Fix what's wrong, mark each screen reviewed, and save. The scorer uses your labels once a track is 100% reviewed and saved.</p>
+  <p>You're checking the <span class="k">kick</span> and <span class="s">snare</span> labels of one track at a time. Each track starts with the best automatic labels available (from a drum transcriber such as ADTOF). Fix what's wrong, then mark the track reviewed. The scorer uses your labels once a track is marked reviewed.</p>
   <h3>Reviewing a track</h3>
   <ol>
     <li><strong>Pick a track</strong> with <em>Tracks</em> (or <kbd>T</kbd>). Tracks with the most suspect bars left to check are listed first.</li>
-    <li><strong>Start with the suspect bars.</strong> The thin strip above <em>reviewed</em> marks the bars where the automatic labels are most likely wrong: <span class="sus-high">red</span> = check first, <span class="sus-med">amber</span> = check next. Hover it to see why (for example "2 snares missing where the pattern expects them"). <em>Next suspect</em> (<kbd>J</kbd>) jumps to the next one nobody has reviewed; reviewed ones fade. To have <em>Reviewed → next</em> jump there too, set <em>⚙ Settings → Review order</em> to "suspect first".</li>
+    <li><strong>Start with the suspect bars.</strong> The thin strip above <em>reviewed</em> marks the bars where the automatic labels are most likely wrong: <span class="sus-high">red</span> = check first, <span class="sus-med">amber</span> = check next. Hover it to see why (for example "2 snares missing where the pattern expects them"). <em>Next suspect</em> (<kbd>J</kbd>) jumps to the next one.</li>
     <li><strong>Play</strong> (<kbd>Space</kbd>). To hear where the labels are, turn on <em>label clicks</em> in <em>⚙ Settings</em>: a low click at each kick label, a high click at each snare label. A click that doesn't sit on its drum is a bad label. Slowing down (<kbd>2</kbd>, <kbd>3</kbd>) makes small offsets easier to hear.</li>
     <li><strong>Fix</strong> what's wrong:
       <ul>
@@ -185,9 +190,9 @@
         <li><em>swap kick ↔ snare:</em> select it and press <kbd>C</kbd>;</li>
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by 1 ms.</li>
       </ul></li>
-    <li><strong>Mark the screen reviewed</strong> with <em>Reviewed → next</em> (<kbd>Enter</kbd>). It moves on one screen. Green in the bottom lane and the overview shows what you've covered; <kbd>U</kbd> jumps to anything skipped.</li>
-    <li><strong>Write down patterns you notice</strong> in <em>Notes</em> (under the lanes), for example "snares under the filter sweep all dropped". <em>Add note</em> attaches it to the selected region, or to the whole track. Notes show as violet marks on the time ruler and the overview; click one in the list to jump there. Everyone sees them and anyone can edit or delete them; they're published with the labels and help tune the automatic labels.</li>
-    <li><strong>That's it: there's no Save.</strong> Every change saves by itself, and everyone works on the same labels: other people's changes show up within a few seconds. The labels are published to the corpus every few minutes; the scorer uses a track once it's 100% reviewed.</li>
+    <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
+    <li><strong>Write down patterns you notice</strong> in <em>Notes</em> (under the lanes), for example "snares under the filter sweep all dropped". <em>Add note</em> attaches it to the selected region, or to the whole track; the box that opens when you mark the track reviewed adds a whole-track note. Notes show as violet marks on the time ruler and the overview; click one in the list to jump there. Everyone sees them and anyone can edit or delete them; they're published with the labels and help tune the automatic labels.</li>
+    <li><strong>That's it: there's no Save.</strong> Every change saves by itself, and everyone works on the same labels: other people's changes show up within a few seconds. The labels are published to the corpus every few minutes; the scorer uses a track once it's marked reviewed.</li>
   </ol>
   <h3>What you're looking at</h3>
   <table class="lanes">
@@ -198,16 +203,16 @@
     <tr><td class="k">kick lane</td><td>The 30–150 Hz band: the fill is its loudness, the line its onset strength. Peaks in the line are likely kicks. Kick labels are the markers.</td></tr>
     <tr><td class="s">snare lane</td><td>The 150 Hz–5 kHz band, drawn the same way, with the snare labels.</td></tr>
     <tr><td>expected hits</td><td>Hollow markers in the kick or snare lane: the pattern expects a hit there and the audio has an attack, but there's no label. Click to add. Only a hint.</td></tr>
-    <tr><td>suspect</td><td>Bars to check first: <span class="sus-high">red</span> high priority, <span class="sus-med">amber</span> medium; faded once reviewed. Hover for the reason. The overview shows the same colours.</td></tr>
-    <tr><td>reviewed</td><td>Green where you've marked reviewed, red where you haven't.</td></tr>
+    <tr><td>suspect</td><td>Bars to check first: <span class="sus-high">red</span> high priority, <span class="sus-med">amber</span> medium; faded once the track is reviewed. Hover for the reason. The overview shows the same colours.</td></tr>
+    <tr><td>reviewed</td><td>Green once the track is marked reviewed, red until then.</td></tr>
   </table>
   <p class="dim">The panels under the lanes show the selection, an <em>offset check</em> (labels consistently early or late against the attack), and <em>checks</em> (two same-drum hits closer than 20 ms; <kbd>I</kbd> jumps to the next).</p>
   <h3>Mouse and keyboard</h3>
   <table id="help-keys">
-    <tr><td><kbd>Space</kbd> play / pause</td><td><kbd>K</kbd> / <kbd>S</kbd> add kick / snare (at mouse when paused, else playhead)</td><td><kbd>R</kbd> mark region (or view) reviewed, <kbd>Shift+R</kbd> unmark</td></tr>
-    <tr><td><kbd>L</kbd> loop region (or view)</td><td><kbd>N</kbd> snap selected to onset peak (±25 ms)</td><td><kbd>Enter</kbd> mark view reviewed + next screen</td></tr>
+    <tr><td><kbd>Space</kbd> play / pause</td><td><kbd>K</kbd> / <kbd>S</kbd> add kick / snare (at mouse when paused, else playhead)</td><td><kbd>R</kbd> mark the track reviewed (+ notes), <kbd>Shift+R</kbd> unmark</td></tr>
+    <tr><td><kbd>L</kbd> loop region (or view)</td><td><kbd>N</kbd> snap selected to onset peak (±25 ms)</td><td></td></tr>
     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> rate 1.0 / 0.75 / 0.5</td><td><kbd>C</kbd> change class kick ↔ snare</td><td><kbd>PgDn</kbd> / <kbd>PgUp</kbd> next / previous screen</td></tr>
-    <tr><td><kbd>Shift+K</kbd> / <kbd>Shift+S</kbd> kick / snare clicks</td><td><kbd>X</kbd> / <kbd>Del</kbd> delete selected</td><td><kbd>U</kbd> next unreviewed gap, <kbd>I</kbd> next check issue</td></tr>
+    <tr><td><kbd>Shift+K</kbd> / <kbd>Shift+S</kbd> kick / snare clicks</td><td><kbd>X</kbd> / <kbd>Del</kbd> delete selected</td><td><kbd>I</kbd> next check issue</td></tr>
     <tr><td><kbd>B</kbd> band solo full → low → mid</td><td><kbd>←</kbd> <kbd>→</kbd> nudge 1 ms, <kbd>Shift</kbd> 5 ms (no selection: pan)</td><td><kbd>+</kbd> / <kbd>−</kbd> zoom, <kbd>0</kbd> whole track, <kbd>Z</kbd> 1 s zoom ↔ back</td></tr>
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
     <tr><td><kbd>J</kbd> next suspect bar</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
@@ -220,10 +225,10 @@
     <strong>Tracks</strong><span class="dim" id="tracks-sum"></span><span class="spacer"></span><button id="btn-tracks-close">Close (Esc)</button>
   </div>
   <table>
-    <thead><tr><th>#</th><th>track</th><th>reviewed</th><th title="The share of the track's suspect bars (red and amber) not yet marked reviewed">suspect left</th><th>labels</th><th class="k">kicks</th><th class="s">snares</th><th title="1 − mean per-class F-measure (±50 ms) between the two best automatic label sets: higher = they disagree more, review first">seed disagreement</th><th>published</th><th>updated</th></tr></thead>
+    <thead><tr><th>#</th><th>track</th><th>reviewed</th><th title="The share of the track's suspect bars (red and amber) left to check: all of them until the track is marked reviewed">suspect left</th><th>labels</th><th class="k">kicks</th><th class="s">snares</th><th title="1 − mean per-class F-measure (±50 ms) between the two best automatic label sets: higher = they disagree more, review first">seed disagreement</th><th>published</th><th>updated</th></tr></thead>
     <tbody id="tracks-body"></tbody>
   </table>
-  <p class="dim">Sorted by work left: tracks with suspect bars to check, most left first; then the other unfinished tracks by seed disagreement; finished ones last. A track is done when 100% of it is marked reviewed.</p>
+  <p class="dim">Sorted by work left: tracks with suspect bars to check, most left first; then the other unfinished tracks by seed disagreement; finished ones last. A track is done once it's marked reviewed.</p>
 </div>
 <div id="toast"></div>
 
@@ -415,7 +420,8 @@ function subRange(a, b) {
   for (const [x, y] of S.reviewed) { if (y <= a || x >= b) out.push([x, y]); else { if (x < a) out.push([x, a]); if (y > b) out.push([b, y]); } }
   S.reviewed = mergeRanges(out);
 }
-function reviewedSeconds() { return S.reviewed.reduce((s, r) => s + (r[1] - r[0]), 0); }
+// What the page shows as reviewed: the whole track or nothing (old partial ranges show as not reviewed).
+function shownReviewed() { return S.duration && isComplete() ? [[0, S.duration]] : []; }
 function isComplete() { const m = mergeRanges(S.reviewed); return m.length === 1 && m[0][0] <= 0.1 && m[0][1] >= S.duration - 0.1; }
 
 // ---------------------------------------------------------------- suspect bars & expected hits (hints, never saved)
@@ -433,44 +439,30 @@ function suspectWhy(b) {
   if (b.filter) parts.push("filter sweep");
   return `${b.tier === "high" ? "Check first" : "Check next"}: ${parts.join(" · ") || "unusual bar"}`;
 }
-function barLeft(b) { return rangeMinus([[b.start, b.end]], S.reviewed).reduce((s, r) => s + r[1] - r[0], 0); }
+function barLeft(b) { return rangeMinus([[b.start, b.end]], shownReviewed()).reduce((s, r) => s + r[1] - r[0], 0); }
 function barReviewed(b) { return barLeft(b) <= 0.05 * (b.end - b.start); }
 function susAt(t) { return susBars().find(b => b.start <= t && t < b.end) || null; }
-function inReviewed(t) { return S.reviewed.some(([a, b]) => a <= t && t <= b); }
+function inReviewed(t) { return shownReviewed().some(([a, b]) => a <= t && t <= b); }
 function hasLabelNear(t, type) {
   for (let i = lowerBound(t - EXP_WIN); i < S.onsets.length && S.onsets[i].time <= t + EXP_WIN; i++) if (S.onsets[i].type === type) return true;
   return false;
 }
 function expShown(e) { return $("show-expected").checked && !inReviewed(e.time) && !hasLabelNear(e.time, e.type); }
-function nextSuspectBar() {
-  const open = susBars().filter(b => !barReviewed(b));
-  return open.find(b => b.start > S.cursor + 1e-3) || open[0] || null;
+function nextSuspectBar() {  // the next one after the cursor, wrapping round to the first
+  const bars = susBars();
+  return bars.find(b => b.start > S.cursor + 1e-3) || bars[0] || null;
 }
 function gotoSuspect(b) {
-  const left = susBars().filter(x => !barReviewed(x)).length;
+  const bars = susBars(), k = bars.indexOf(b) + 1;
   S.cursor = b.start;
   setView(b.start - 0.1, Math.max(S.view.dur, b.end - b.start + 0.3));
   restartIfPlaying(S.cursor); updateInfo();
-  toast(`${fmtTime(b.start)} · ${suspectWhy(b)} · ${plural(left, "suspect bar")} left`, 4500);
+  toast(`${fmtTime(b.start)} · ${suspectWhy(b)} · suspect bar ${k} of ${bars.length}`, 4500);
 }
 function nextSuspect() {
   if (!S.duration) return;
   if (!susBars().length) return toast("this track has no suspect map: review it in order");
-  const b = nextSuspectBar();
-  if (!b) return toast("no suspect bars left: every red and amber bar is reviewed");
-  gotoSuspect(b);
-}
-function reviewedNext() {  // the Enter key and the "Reviewed → next" button
-  const [a, b] = visibleRange();
-  edit(() => addRange(a, b));
-  let why = "";
-  if ($("review-order").value === "suspect") {
-    const nb = susBars().length ? nextSuspectBar() : null;
-    if (nb) return gotoSuspect(nb);
-    why = susBars().length ? "no suspect bars left: going on in order" : "no suspect map for this track: going on in order";
-  }
-  if (b >= S.duration - 0.01) toast((why ? why + " · " : "") + (isComplete() ? "end of track · 100% reviewed" : "end of track · U finds unreviewed gaps"), 4000);
-  else { pageBy(1); if (why) toast(why, 3500); }
+  gotoSuspect(nextSuspectBar());
 }
 function hitExpected(x, lane) {
   if (lane !== "kick" && lane !== "snare") return null;
@@ -708,7 +700,7 @@ function drawLaneEnv(g, lane, A, col) {
 function drawReviewed(g) {
   const L = LANE.rev; g.fillStyle = COL.unrev; g.fillRect(0, L.y + 2, W, L.h - 4);
   g.fillStyle = COL.rev;
-  for (const [a, b] of S.reviewed) { if (b < S.view.start || a > S.view.start + S.view.dur) continue; const x0 = t2x(a), x1 = t2x(b); g.fillRect(x0, L.y + 2, Math.max(1, x1 - x0), L.h - 4); g.globalAlpha = 0.07; g.fillRect(x0, LANE.ruler.y, x1 - x0, LANE.rev.y); g.globalAlpha = 1; }
+  for (const [a, b] of shownReviewed()) { if (b < S.view.start || a > S.view.start + S.view.dur) continue; const x0 = t2x(a), x1 = t2x(b); g.fillRect(x0, L.y + 2, Math.max(1, x1 - x0), L.h - 4); g.globalAlpha = 0.07; g.fillRect(x0, LANE.ruler.y, x1 - x0, LANE.rev.y); g.globalAlpha = 1; }
 }
 function drawNotes(g) {
   const L = LANE.ruler, v0 = S.view.start, v1 = S.view.start + S.view.dur;
@@ -728,7 +720,7 @@ function drawSuspect(g) {
     g.fillStyle = COL[b.tier];
     g.globalAlpha = 0.22; g.fillRect(t2x(b.start), L.y + 2, Math.max(1, t2x(b.end) - t2x(b.start) - 1), L.h - 4);  // reviewed: faded
     g.globalAlpha = 0.95;
-    for (const [a, z] of rangeMinus([[b.start, b.end]], S.reviewed)) g.fillRect(t2x(a), L.y + 2, Math.max(1, t2x(z) - t2x(a) - 1), L.h - 4);
+    for (const [a, z] of rangeMinus([[b.start, b.end]], shownReviewed())) g.fillRect(t2x(a), L.y + 2, Math.max(1, t2x(z) - t2x(a) - 1), L.h - 4);
   }
   g.globalAlpha = 1;
 }
@@ -836,7 +828,7 @@ function drawOverview() {
   g.fillStyle = COL.note;
   for (const n of S.notes) if (n.range) { g.fillRect(ox(n.range[0]), 0, Math.max(2, ox(n.range[1]) - ox(n.range[0])), 3); }
   g.fillStyle = COL.unrev; g.fillRect(0, 31, W, 4); g.fillStyle = COL.rev;
-  for (const [a, b] of S.reviewed) g.fillRect(ox(a), 31, Math.max(1, ox(b) - ox(a)), 4);
+  for (const [a, b] of shownReviewed()) g.fillRect(ox(a), 31, Math.max(1, ox(b) - ox(a)), 4);
   g.strokeStyle = "#ffd75e"; g.lineWidth = 1; g.strokeRect(ox(S.view.start) + 0.5, 0.5, Math.max(2, ox(S.view.dur) - 1), 35);
   const pp = playPos(); g.fillStyle = P.playing ? COL.play : COL.cursor; g.fillRect(ox(pp), 0, 1, 36);
 }
@@ -909,10 +901,42 @@ function snapSelected() {
   S.lastSnap = msg; toast(msg); if (sel.length === 1) { S.cursor = sel[0].time; flash(sel[0].time, ds.length ? fmtMs(ds[0]) : "no peak", sel[0].type); }
   updateInfo();
 }
-function markReviewed(on) {
-  const [a, b] = S.region || visibleRange();
-  edit(() => on ? addRange(a, b) : subRange(a, b));
-  toast(`${on ? "reviewed" : "unmarked"} ${fmtTime(a)} – ${fmtTime(b)} · ${(100 * reviewedSeconds() / S.duration).toFixed(1)}% of track`);
+// Reviewing is all or nothing: the whole track at once (one "review" op over [0, duration]).
+// Marking it opens a box for a whole-track note. A track with only some ranges reviewed (from
+// the old per-screen marking) counts as not reviewed until someone marks the whole track.
+function markTrack(on) {
+  if (!S.duration || viewOnly()) return;
+  if (on) {
+    if (!isComplete()) edit(() => addRange(0, S.duration));
+    updateReviewButton(); openReviewDialog();
+  } else {
+    if (!S.reviewed.length) return toast("the track isn't marked reviewed");
+    if (!window.confirm("Take the reviewed mark off the whole track, for everyone?")) return;
+    edit(() => subRange(0, S.duration));
+    updateReviewButton(); toast("the track is no longer marked reviewed");
+  }
+}
+function openReviewDialog() {
+  const ok = notesOk();
+  $("review-note").value = ""; $("review-note").disabled = !ok; $("review-dlg-save").disabled = !ok;
+  $("review-dlg-msg").textContent = "The whole track is marked reviewed, for everyone." + (ok ? "" : " Notes need the updated reviewer server: reload in a few minutes.");
+  openModal("review-dlg"); if (ok) $("review-note").focus();
+}
+function closeReviewDialog() { closeModal("review-dlg"); $("review-note").blur(); }
+function saveReviewNote() {
+  const text = cleanNote($("review-note").value);
+  if (!text) { closeReviewDialog(); return toast("track reviewed"); }
+  if (text.length > NOTE_MAX) return toast(`a note is at most ${NOTE_MAX} characters`);
+  if (viewOnly()) return;
+  S.notes.push({ id: newId(), text, range: null });
+  closeReviewDialog(); renderNotes(); scheduleSync(); drawAll(); toast("track reviewed · note saved: everyone sees it");
+}
+function updateReviewButton() {
+  const btn = $("btn-track-review"), done = !!S.duration && isComplete();
+  btn.textContent = done ? "✓ Reviewed" : "Mark track reviewed";
+  btn.classList.toggle("primary", !done);
+  btn.title = done ? "The whole track is marked reviewed. Click to take the mark off (Shift+R)" : "Mark the whole track reviewed, all at once, then add notes on it (R)";
+  btn.disabled = !S.duration;
 }
 function selectInRange(a, b, lane, add) {
   if (!add) S.sel.clear();
@@ -1018,15 +1042,15 @@ function renderTracks() {
   // Work left first: unfinished tracks with suspect bars to check (most left first), then by seed
   // disagreement. An API without suspect_left sorts as before.
   const work = (t) => (!t.complete && t.suspect_left > 0 ? t.suspect_left : 0);
-  const rows = [...S.tracks].sort((a, b) => (a.complete - b.complete) || ((work(b) > 0) - (work(a) > 0)) || (work(b) - work(a)) || ((b.disagreement ?? -1) - (a.disagreement ?? -1)) || ((a.reviewed_share ?? 0) - (b.reviewed_share ?? 0)) || a.stem.localeCompare(b.stem));
+  const rows = [...S.tracks].sort((a, b) => (a.complete - b.complete) || ((work(b) > 0) - (work(a) > 0)) || (work(b) - work(a)) || ((b.disagreement ?? -1) - (a.disagreement ?? -1)) || a.stem.localeCompare(b.stem));
   const done = S.tracks.filter(t => t.complete).length;
   $("tracks-sum").textContent = `${done} / ${S.tracks.length} complete`;
   $("tracks-body").innerHTML = "";
   rows.forEach((t, i) => {
-    const tr = document.createElement("tr"), share = t.reviewed_share ?? 0;
+    const tr = document.createElement("tr");
     const cells = [
       String(i + 1), t.stem,
-      `<span class="bar"><i style="width:${(100 * share).toFixed(1)}%"></i></span>${t.complete ? '<span class="ok">done</span>' : (100 * share).toFixed(0) + "%"}`,
+      t.complete ? '<span class="ok">done</span>' : '<span class="dim">not yet</span>',
       t.suspect_left === undefined || t.suspect_left === null ? '<span class="dim">—</span>'
         : `<span class="${t.suspect_left > 0 ? "sus-high" : "ok"}" title="${Math.round(t.suspect_s || 0)} s of suspect bars">${t.suspect_left > 0 ? (100 * t.suspect_left).toFixed(0) + "%" : "none"}</span>`,
       t.label_source === "human" ? '<span class="badge human">human</span>' : t.label_source === "none" ? '<span class="badge empty">none</span>'
@@ -1260,9 +1284,9 @@ function updateInfo() {
   if (!S.meta) return;
   const nk = S.onsets.filter(o => o.type === "kick").length, ns = S.onsets.length - nk;
   $("counts").innerHTML = `<span class="k">${nk} kicks</span> · <span class="s">${ns} snares</span>`;
-  const rs = reviewedSeconds(), share = S.duration ? 100 * rs / S.duration : 0;
   const sf = S.meta.started_from || {};
-  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · reviewed <b class="${isComplete() ? "ok" : ""}">${share.toFixed(1)}%</b>${isComplete() ? " (complete)" : ""}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}`;
+  updateReviewButton();
+  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}`;
   const sel = selected();
   let si = sel.length ? `${sel.length} selected` : "none · Tab selects the next hit";
   if (sel.length === 1) { const o = sel[0], s = snapTime(o.time, o.type); si = `<span class="${o.type[0]}">${o.type}</span> @ ${o.time.toFixed(4)} s<br>onset peak: ${s === null ? "none within ±25 ms" : fmtMs(s - o.time) + " (N snaps)"}`; }
@@ -1278,20 +1302,13 @@ function updateInfo() {
 }
 function susInfo() {
   const bars = susBars(); if (!bars.length) return "";
-  const left = bars.filter(b => !barReviewed(b)).length, ex = expHits().filter(e => expShown(e)).length;
-  return `<br>suspect bars: <b class="${left ? "" : "ok"}">${left}</b> of ${bars.length} left · <a class="link" id="next-suspect">next (J)</a>${ex ? ` · ${plural(ex, "expected hit")} to check` : ""}`;
+  const ex = expHits().filter(e => expShown(e)).length;
+  return `<br>suspect bars: <b>${bars.length}</b> · <a class="link" id="next-suspect">next (J)</a>${ex ? ` · ${plural(ex, "expected hit")} to check` : ""}`;
 }
 function nextIssue() {
   const iss = findIssues(); if (!iss.length) return toast("no issues");
   let k = iss.findIndex(x => x.t > S.cursor + 1e-4); if (k < 0) k = 0;
   const it = iss[k]; S.sel = new Set(it.ids); S.cursor = it.t; setView(it.t - 0.5, Math.min(S.view.dur, 2)); updateInfo(); toast(it.text);
-}
-function nextUnreviewed() {
-  const m = mergeRanges(S.reviewed); let t = S.view.start + S.view.dur * 0.5;
-  const gapAt = (from) => { let p = from; for (const [a, b] of m) { if (b <= p) continue; if (a > p) return p; p = b; } return p < S.duration - 0.1 ? p : null; };
-  let g = gapAt(t); if (g === null) g = gapAt(0);
-  if (g === null) return toast("whole track reviewed");
-  S.cursor = g; setView(g - 0.1 * S.view.dur); updateInfo();
 }
 
 // ---------------------------------------------------------------- mouse
@@ -1376,6 +1393,12 @@ function toggleChk(id, label) { const c = $(id); c.checked = !c.checked; toast(`
 document.addEventListener("keydown", (e) => {
   const tag = e.target.tagName;
   if (tag === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "range") return;
+  if ($("review-dlg").classList.contains("open")) {
+    if (e.key === "Escape") { e.preventDefault(); closeReviewDialog(); toast("track reviewed"); }
+    else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveReviewNote(); }
+    return;
+  }
+  if (tag === "TEXTAREA") return;
   if ($("help").classList.contains("open")) { if (e.key === "Escape" || e.key === "?") { e.preventDefault(); closeModal("help"); } return; }
   if ($("settings").classList.contains("open")) { if (e.key === "Escape") { e.preventDefault(); closeModal("settings"); } return; }
   if ($("tracks").classList.contains("open")) { if (e.key === "Escape" || e.key === "t" || e.key === "T") closeTracks(); return; }
@@ -1408,13 +1431,11 @@ document.addEventListener("keydown", (e) => {
     }
     case "Tab": stepSelect(e.shiftKey ? -1 : 1); break;
     case "Escape": S.sel.clear(); S.region = null; drawAll(); updateInfo(); break;
-    case "r": markReviewed(!e.shiftKey); break;
-    case "Enter": reviewedNext(); break;
+    case "r": markTrack(!e.shiftKey); break;
     case "j": nextSuspect(); break;
     case "a": acceptKey(); break;
     case "PageDown": pageBy(1); break;
     case "PageUp": pageBy(-1); break;
-    case "u": nextUnreviewed(); break;
     case "i": nextIssue(); break;
     case "l": toggleChk("loop", "loop"); restartIfPlaying(); break;
     case "1": case "2": case "3": $("rate").value = { 1: "1", 2: "0.75", 3: "0.5" }[k]; toast(`rate ${$("rate").value}`); restartIfPlaying(); break;
@@ -1440,17 +1461,18 @@ document.addEventListener("keydown", (e) => {
 $("btn-tracks").onclick = openTracks; $("btn-tracks-close").onclick = closeTracks;
 $("btn-play").onclick = togglePlay; $("btn-undo").onclick = undo; $("btn-redo").onclick = redo;
 $("btn-zin").onclick = () => zoomAt(0.5, S.view.start + S.view.dur / 2); $("btn-zout").onclick = () => zoomAt(2, S.view.start + S.view.dur / 2);
-$("btn-review").onclick = () => S.duration && markReviewed(true);
-$("btn-next").onclick = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+$("btn-track-review").onclick = () => markTrack(!isComplete());
+$("review-dlg-save").onclick = saveReviewNote;
+$("review-dlg-skip").onclick = () => { closeReviewDialog(); toast("track reviewed"); };
+$("review-dlg-undo").onclick = () => { closeReviewDialog(); markTrack(false); };
 $("btn-suspect").onclick = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "j" }));
 for (const id of ["rate", "loop", "band"]) $(id).addEventListener("change", (e) => { e.target.blur(); restartIfPlaying(); });
 $("ref").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 $("snap-ref").addEventListener("change", (e) => { e.target.blur(); updateInfo(); });
 $("show-hats").addEventListener("change", () => drawMain());
 $("show-expected").addEventListener("change", () => drawAll());
-$("review-order").addEventListener("change", (e) => { e.target.blur(); toast(e.target.value === "suspect" ? "Reviewed → next now goes to the next suspect bar" : "Reviewed → next now goes to the next screen"); });
 // ---------------------------------------------------------------- settings, help, remembered prefs
-const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-add", "snap-ref", "ref", "show-hats", "review-order", "show-expected"];
+const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-add", "snap-ref", "ref", "show-hats", "show-expected"];
 const PREF_KEY = "drumReviewer.prefs.v1", HELP_KEY = "drumReviewer.helpSeen.v1";
 function loadPrefs() {
   let p = {};
