@@ -432,7 +432,7 @@ jobs:
       # A recent blinky-firmware staging commit: the worker image bakes in its toolchains (every
       # build target's, the ESP32-S3's included), and it is the commit built end to end. Move it
       # when a toolchain pin moves.
-      FIRMWARE_SHA: 122220a26411d8c1353ede58ff7bca1eef2b78b2
+      FIRMWARE_SHA: 7396fb70e068b124ef8ebd972ccbfa5c12e0dab4
       BLINKY_BUILD_BIND: 127.0.0.1
       BLINKY_BUILD_PORT: "18080"
       BLINKY_BUILD_API_IMAGE: blinky-build-api:ci
