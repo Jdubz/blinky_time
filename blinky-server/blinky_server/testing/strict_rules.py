@@ -101,6 +101,17 @@ RULES: tuple[Rule, ...] = (
         (),
         BLOCK,
     ),
+    # Slots a hardware frame clock presented no new frame for (blinky-firmware's 60 fps
+    # PresentClock, the ESP32-S3 first: framesLate in json info). The owner's goal is exactly
+    # 60 fps (2026-11-30): a late slot is a repeated frame. Free-running firmware has no data.
+    Rule(
+        "frames_late",
+        "frame-clock slots with no new frame across the run (framesLate growth)",
+        0.0,
+        "",
+        "max",
+        (),
+    ),
     # Blocking since 2026-11-29 (owner), with stream_dropped above: each passed 5 builds in a
     # row (readiness issues #464, #466, #467, #468). Measured only by the quality suite and
     # dev.py test pace, so they fail dev runs, not a commit status (docs/DEV_LOOP.md 5.1).
@@ -170,6 +181,10 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "max_frame_ms": info.get("maxFrameMs"),
         "overruns": info.get("audioOverruns"),
         "stream_dropped": info.get("streamDropped"),  # firmware before blinky-firmware#85: None
+        # A chip on a hardware frame clock (the ESP32-S3's 60 fps PresentClock) reports its
+        # rate and the slots it presented no new frame for; free-running firmware: None.
+        "frame_clock_hz": info.get("frameClockHz"),
+        "frames_late": info.get("framesLate"),
         "where": where,
     }
     span = window_span(info, t)
@@ -242,6 +257,12 @@ def _frame_time(windows: list[dict[str, Any]]) -> dict[str, Any]:
     return _row(rule, v, _within(rule, v), at=clock(w["t"]), where=w.get("where"), samples=len(got))
 
 
+# A frame-clocked chip's loop runs at exactly its clock's rate, so its fps reads that rate to
+# a window's rounding (60.0 +- 0.02): "at least 60" would flap on 59.99. Within this of the
+# clock it passes; its smoothness is frames_late's to judge.
+FPS_CLOCK_SLACK = 0.5
+
+
 def _fps(windows: list[dict[str, Any]]) -> dict[str, Any]:
     rule = BY_NAME["fps"]
     got = [w for w in windows if w.get("fps") is not None]
@@ -249,6 +270,17 @@ def _fps(windows: list[dict[str, Any]]) -> dict[str, Any]:
         return _row(rule, None, None, samples=0)
     w = min(got, key=lambda x: float(x["fps"]))
     v = float(w["fps"])
+    clock_hz = w.get("frame_clock_hz")
+    if isinstance(clock_hz, int | float) and clock_hz > 0:
+        return _row(
+            rule,
+            v,
+            v >= float(clock_hz) - FPS_CLOCK_SLACK,
+            at=clock(w["t"]),
+            where=w.get("where"),
+            samples=len(got),
+            frame_clock_hz=float(clock_hz),
+        )
     return _row(rule, v, _within(rule, v), at=clock(w["t"]), where=w.get("where"), samples=len(got))
 
 
@@ -281,6 +313,10 @@ def _overruns(windows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _stream_dropped(windows: list[dict[str, Any]]) -> dict[str, Any]:
     return _growth(BY_NAME["stream_dropped"], "stream_dropped", windows)
+
+
+def _frames_late(windows: list[dict[str, Any]]) -> dict[str, Any]:
+    return _growth(BY_NAME["frames_late"], "frames_late", windows)
 
 
 def _music(music: dict[str, Any] | None, pace: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -342,6 +378,7 @@ def evaluate(
         _fps(windows),
         _overruns(windows),
         _stream_dropped(windows),
+        _frames_late(windows),
         *_music(music, pace),
         _detection(latency),
     ]

@@ -327,3 +327,28 @@ def test_the_clock_carries_rounded_milliseconds_into_the_second() -> None:
     t = float(int(T0)) + 59.9996
     assert strict_rules.clock(t) == time.strftime("%H:%M:%S", time.localtime(int(T0) + 60)) + ".000"
     assert strict_rules.clock(float(int(T0)) + 0.25).endswith(".250")
+
+
+# -- a chip on a hardware frame clock (the ESP32-S3's 60 fps PresentClock) ---------------------
+
+
+def clocked(t: float, fps: float, late: int, ms: int | None = None) -> dict[str, Any]:
+    return {**win(t, fps=fps, ms=ms), "frame_clock_hz": 60.0, "frames_late": late}
+
+
+def test_a_frame_clocked_chip_passes_fps_at_its_clock_not_at_least_60() -> None:
+    """At exactly 60 Hz a 5 s window reads 59.98-60.02: judged against the clock (within
+    FPS_CLOCK_SLACK), not ">= 60", which would flap. Free-running chips keep ">= 60"."""
+    got = rows([clocked(T0, 59.98, 0), clocked(T0 + 5, 60.02, 0)])["fps"]
+    assert got["status"] == strict_rules.PASS and got["worst"] == 59.98
+    assert got["frame_clock_hz"] == 60.0
+    assert rows([clocked(T0, 59.0, 0)])["fps"]["status"] == strict_rules.WARNED  # too slow
+    assert rows([win(T0, fps=59.98)])["fps"]["status"] == strict_rules.WARNED  # free-running
+
+
+def test_frames_late_is_the_growth_of_the_clocks_late_slots() -> None:
+    ok = rows([clocked(T0, 60.0, 3), clocked(T0 + 5, 60.0, 3)])["frames_late"]
+    assert ok["status"] == strict_rules.PASS and ok["worst"] == 0
+    late = rows([clocked(T0, 60.0, 3), clocked(T0 + 5, 60.0, 5)])["frames_late"]
+    assert late["status"] == strict_rules.WARNED and late["worst"] == 2
+    assert rows([win(T0), win(T0 + 5)])["frames_late"]["status"] == strict_rules.NO_DATA
