@@ -30,7 +30,7 @@ A new issue gets a label when it's filed. When priorities change, change this pa
 
 ## Quality bars (they hold at every priority)
 
-- **LED smoothness:** dropped frames are never acceptable. "Performance" means accuracy; speed only has to fit the frame budget.
+- **LED smoothness:** exactly 60 fps, consistent (owner, 2026-11-30): one frame per 1/60 s slot, never late and never early or "playing too fast". Dropped frames are never acceptable, and more fps is not a win. "Performance" means accuracy; speed only has to fit the frame budget.
 - **The task is drum hits** (kicks and snares), not beats. Telling kicks from snares doesn't matter; consistent reactivity that follows the music as a person hears it does.
 - **On the nRF52840, SuperFlux is the detector.** The onset NN is shelved there, because a tie goes to flux.
 - **Audio changes** fix a measured root cause with a published method (CLAUDE.md). Research first; don't build, measure and toss.
@@ -62,7 +62,7 @@ Heavy work runs on the Spark or the build host, never on the box.
 - **blinky_time and blinky-firmware are decoupled** (owner, 2026-11-24: "they need to be completely decoupled"): no submodule, no source dependency, and neither repo reads the other's tree (#411, #413, #414 and the submodule's removal). They share three things: blinky-firmware's published artifacts (releases `bN` and staging builds with their manifest), which blinky-server and the console mirror download through blinky-server's own host tools (`blinky-server/hosttools/`); the mel contract files (`ml-training/spec/mel_frontend_v1.json` and `mel_golden_v1.npz`), carried identically by both and checked on each side in CI; and service APIs (the box's `Hardware test (staging)` status and promotion PRs, firmware's `release_promote.py` dispatching the console deploy, its `uf2_upload.py` calling blinky-server's HTTP API). A model reaches the firmware by a blinky-firmware PR that copies ml-training's exported header in.
 
 **Next:**
-- The ESP32-S3 ([blinky-firmware#50](https://github.com/Jdubz/blinky-firmware/issues/50)): flash path and recovery built (esptool through the single flash entry point, `TEST_BOX.md`, "ESP32-S3 flash and recovery"); first flash, enrolment and config done 2026-11-27 (staging build `b211-dev-22fd0774`). Since then: the mic's full-scale reading fixed (blinky-firmware#113, #119); its own camera region map, so PR and staging runs walk its 64 LEDs too (#512, 2026-11-29); b247 (stable 2026-11-29) is the first stable release with its image. Open: arming its USB recovery with a stable deploy to it.
+- The ESP32-S3 ([blinky-firmware#50](https://github.com/Jdubz/blinky-firmware/issues/50)): flash path and recovery built (esptool through the single flash entry point, `TEST_BOX.md`, "ESP32-S3 flash and recovery"); first flash, enrolment and config done 2026-11-27 (staging build `b211-dev-22fd0774`). Since then: the mic's full-scale reading fixed (blinky-firmware#113, #119); its own camera region map, so PR and staging runs walk its 64 LEDs too (#512, 2026-11-29); b247 (stable 2026-11-29) is the first stable release with its image. Its USB recovery is armed (b247 deployed to it 2026-11-29, `recovery-firmware-esp32s3.json`).
 - Per-server device ownership (`TEST_BOX.md`, "Needed: per-server device ownership"): each device belongs to exactly one server; BLE testing on the box waits on it.
 - Camera: the follow test against drum labels, sound-to-light, and a review attached to each staging report.
 - Run the release gate on the box through the server API.
@@ -99,6 +99,17 @@ Umbrella: [blinky-firmware#8](https://github.com/Jdubz/blinky-firmware/issues/8)
 
 ## P2: LED smoothness
 
+- **Exactly 60 fps on both chips** (owner, 2026-11-30: "the leds need to be consistent - our goal is exactly 60 fps"). Research: blinky-firmware `docs/LED_FRAME_PACING_RESEARCH_2026_11.md`.
+  - **Today:** both chips free-run. The nRF52840's frames swing 4–18 ms with the inline audio work. The S3 renders ~984 fps against a ~433 fps wire, so most frames are thrown away.
+  - **The design:**
+    - a 60 Hz hardware frame clock on a crystal;
+    - presentation started by that clock (PPI to the PWM on the nRF52840);
+    - a late-latching renderer that audio can't hold up;
+    - dt = 1/60 exactly;
+    - late frames counted (`framesLate`), never caught up.
+  - **First steps:** measure render worst cases to choose the latch margin, then the S3, then the nRF52840.
+  - **The gate:** `frames_late` = 0 replaces `fps` and `frame_time` as the smoothness gate.
+
 - ~~blinky-firmware#49, a settings save stalls the loop ~85–115 ms~~: fixed 2026-11-26 by the settings journal ([blinky-firmware#83](https://github.com/Jdubz/blinky-firmware/pull/83): saves only write flash, erases happen at boot). On the box, windows with a save went from 115–119 ms to 15–19 ms, the same as windows without one.
 - ~~blinky-firmware#23, JSON streaming stalls the loop~~: fixed 2026-11-26 ([blinky-firmware#85](https://github.com/Jdubz/blinky-firmware/pull/85): printf-exact integer float formatting, and serial output through a RAM buffer drained by a lower-priority task; whole stream lines skipped and counted in `streamDropped` if the host stops reading). On the box, `maxFrameMs` with any stream mode on is 15–18 ms, the same as streaming off (`nn` was 27–28 ms).
 - ~~[blinky-firmware#14](https://github.com/Jdubz/blinky-firmware/issues/14), the LED DMA wait caps fps on large strips~~: fixed 2026-11-26 ([blinky-firmware#89](https://github.com/Jdubz/blinky-firmware/pull/89): `show()` stages the frame and a SEQEND-driven transmit task starts it, newest frame wins). On the box at 384 LEDs, loop time in `show()` dropped from 1.7 ms mean / 9.8 ms max to 0.5 / ≤1 ms, and `minFrameMs` from 12 (the wire time) to 4. At 64 LEDs, fps went from 165 to 182. Still open before the 1024-LED matrices: heap (~71 B/LED, so ~420 LEDs per chip) and render cost (~30 µs/LED). See blinky-firmware `docs/HARDWARE.md`, "LED output".
@@ -111,7 +122,7 @@ Umbrella: [blinky-firmware#50](https://github.com/Jdubz/blinky-firmware/issues/5
 - Bring the build back. Done (2026-11-27).
 - Split the work across the two cores: the renderer never waits on audio. Done: built (blinky-firmware#156) and on (#158, 2026-11-29; in stable since b247).
 - Signed OTA. Done: built (blinky-firmware#149) and proven on the box with a bench-key build over the S3's USB serial link (#507, #508, #509, #511).
-- Render isolation. Done at 64 LEDs (blinky-firmware#166, #167): with audio on the renderer runs at about 984 fps against 1000 with audio disabled. Core 0's load was never slowing core 1; the loop's sleep waited on core 0's tick, and Arduino's `random()` on the hardware RNG (blinky-firmware `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: render isolation"). Open: Gate 1 asks for the largest planned LED count and is shown only at the box's 64; frames with over 1 ms of work still round up to whole ticks (pacing the loop on the LED wire instead is an owner decision, below).
+- Render isolation. Done at 64 LEDs (blinky-firmware#166, #167): with audio on the renderer runs at about 984 fps against 1000 with audio disabled. Core 0's load was never slowing core 1; the loop's sleep waited on core 0's tick, and Arduino's `random()` on the hardware RNG (blinky-firmware `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: render isolation"). Open: Gate 1 asks for the largest planned LED count and is shown only at the box's 64; frames with over 1 ms of work still round up to whole ticks, which the 60 fps frame clock (P2) replaces.
 - Answer whether a frame-level onset NN fits the audio core *and beats SuperFlux on accuracy*. Separately, the NN as a sparse teacher for flux (P1, above) needs no per-frame inference and doesn't have to beat flux as a detector.
 - **Low priority:**
   - **Wi-Fi (owner, 2026-11-29).** Every S3 has an antenna, and we should use it as well as we can. Research and planning come first, no code until a plan is agreed: blinky-firmware `docs/NEXTGEN_ESP32S3_PLAN.md`, "Wi-Fi (roadmap)".
@@ -171,7 +182,9 @@ Decided 2026-11-23: the old SWD Pi is retired; SWD recovery is the test box's XI
 
 Decided 2026-11-24: P0 is done when a full dev loop is iterable with adequate observability. What P0 uses from the platform (surveyed in [#386](https://github.com/Jdubz/blinky_time/issues/386#issuecomment-7225694177)): box logs, metrics and traces go to the existing Grafana stack on the NAS, reports and captures go to the artifact store, and heavy analysis runs as Spark jobs.
 
-Still open:
+Decided 2026-11-30:
+- The LEDs run at exactly 60 fps (P2 above). This replaces the open question of pacing the ESP32-S3's loop on the LED wire.
+- `detection_latency` is graded: good within ±10 ms, a warning to ±30 ms, blocking beyond (`DEV_LOOP.md`, "Strict rules").
 
-- Pacing the ESP32-S3's loop on the LED wire instead of the FreeRTOS tick, so frames with over 1 ms of work stop rounding up to whole ticks: a design change (blinky-firmware `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: render isolation").
+Still open: none.
 
