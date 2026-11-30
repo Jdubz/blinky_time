@@ -65,12 +65,19 @@ def test_the_table_is_the_release_gates_limits() -> None:
     assert got["frame_time"] == (50.0, "block")  # release_gate --max-frame-ms
     assert got["fps"] == (60.0, "block")  # release_gate --min-fps
     assert got["overrun_growth"] == (0.0, "block")
-    assert got["stream_dropped"] == (0.0, "warn")
-    assert got["beat_pace"] == (0.03, "warn")
+    # Blocking since 2026-11-29 (owner): readiness issues #464, #466, #467, #468.
+    assert got["stream_dropped"] == (0.0, "block")
+    assert got["beat_pace"] == (0.03, "block")
+    assert got["music_level"] == (0.05, "block")
+    assert got["music_onsets"] == (1.0, "block")
     assert {r.name for r in REAL_RULES if r.mode == "block"} == {
         "frame_time",
         "fps",
         "overrun_growth",
+        "stream_dropped",
+        "beat_pace",
+        "music_level",
+        "music_onsets",
     }
     # No rule waits on an open firmware issue.
     assert all(r.issues == () for r in REAL_RULES)

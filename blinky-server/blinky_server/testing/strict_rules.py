@@ -90,11 +90,14 @@ RULES: tuple[Rule, ...] = (
         "",
         "max",
         (),
-        WARN,
+        BLOCK,
     ),
-    Rule("beat_pace", "beats counted vs the tempo over 60 s of music", 0.03, "", "max", (), WARN),
-    Rule("music_level", "mean mic level with music playing", 0.05, "", "min", (), WARN),
-    Rule("music_onsets", "pulse onsets with music playing", 1.0, "/s", "min", (), WARN),
+    # Blocking since 2026-11-29 (owner), with stream_dropped above: each passed 5 builds in a
+    # row (readiness issues #464, #466, #467, #468). Measured only by the quality suite and
+    # dev.py test pace, so they fail dev runs, not a commit status (docs/DEV_LOOP.md 5.1).
+    Rule("beat_pace", "beats counted vs the tempo over 60 s of music", 0.03, "", "max", (), BLOCK),
+    Rule("music_level", "mean mic level with music playing", 0.05, "", "min", (), BLOCK),
+    Rule("music_onsets", "pulse onsets with music playing", 1.0, "/s", "min", (), BLOCK),
     # The chip's detection latency within +-10 ms of the rig's calibration (testing/
     # detection_latency.py): per track the music's check minus the measured lag, the median over
     # the run's tracks that caught kickR50 >= 0.5. Calibration spread: sd 2.9 ms per track, so
