@@ -56,6 +56,8 @@ Heavy work runs on the Spark or the build host, never on the box.
 - **Serial:** a quiet device is no longer dropped as dead (#401).
 - **Registry-driven chip config** (2026-11-27): on every connect the box's server checks a chip against its device config entry (`blinky_server/testing/box_config.py`; the entries are private, in the box's `~/.config/blinky/devices/`) and uploads it only if it differs, then reboots once to apply it when the chip is idle and past markStable. A chip with no entry is left alone. `TEST_BOX.md`, "Chip config from the box's entries".
 - **Alerting** (2026-11-26): when the box, its runners or its chip break, the LGTM stack raises an alert from what the box ships, evaluated off the box, and the platform's triage agent files it as an issue in the observability repo (`TEST_BOX.md`, "Alerts"). Strict-rule warnings and scores stay reports.
+  - **Since 2026-11-30:** the stack also alerts when a server drops off the tailnet or its node key nears expiry (observability `TailnetServerOffline`, `TailnetKeyExpiringSoon`). The servers are `tag:server`, whose keys never expire. Separately, the box watches the alerting host itself from outside (`scripts/testbox/fleetwatch.py`, `TEST_BOX.md` "Alerts").
+  - That followed the Spark's 2-hour outage on 2026-11-30, when its key expired and nobody heard.
 - **The box can SSH to the build host** (owner-authorized key, 2026-11-24) and fixed the org's CI runners there (homelab-stacks#10).
 - **blinky_time and blinky-firmware are decoupled** (owner, 2026-11-24: "they need to be completely decoupled"): no submodule, no source dependency, and neither repo reads the other's tree (#411, #413, #414 and the submodule's removal). They share three things: blinky-firmware's published artifacts (releases `bN` and staging builds with their manifest), which blinky-server and the console mirror download through blinky-server's own host tools (`blinky-server/hosttools/`); the mel contract files (`ml-training/spec/mel_frontend_v1.json` and `mel_golden_v1.npz`), carried identically by both and checked on each side in CI; and service APIs (the box's `Hardware test (staging)` status and promotion PRs, firmware's `release_promote.py` dispatching the console deploy, its `uf2_upload.py` calling blinky-server's HTTP API). A model reaches the firmware by a blinky-firmware PR that copies ml-training's exported header in.
 
@@ -85,6 +87,15 @@ Umbrella: [blinky-firmware#8](https://github.com/Jdubz/blinky-firmware/issues/8)
 - **[blinky-firmware#9](https://github.com/Jdubz/blinky-firmware/issues/9):** simulator visual-impact metrics, the "ships when" check for #8.
 - **False onsets when the ESP32-S3's listener lags:** the tracker fires onsets in a quiet room when the listener takes 2+ frames per step. It matters if the onset NN makes the listener heavier (blinky-firmware `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: render isolation").
 - **[blinky-corpus#4](https://github.com/Jdubz/blinky-corpus/issues/4):** hand-curated ground truth for the 18 edm/ tracks (owner time). It anchors absolute recall; repS doesn't need it.
+  - **Progress (2026-11-30):** 4 of 18 complete: edm-trap-electro, reggaeton-fuego-lento, dnb-energetic-breakbeat and techno-machine-drum.
+  - **What the reviews show:** blinky-corpus `docs/DRUM_LABEL_FINDINGS.md`. ADTOF's snares carry four failure modes:
+    - hats labelled snare;
+    - ghost double peaks;
+    - filter-sweep false snares;
+    - kicks also labelled snare.
+
+    The label-free pattern-break rule catches the first three. No corrected ADTOF variant is adopted yet (`scripts/adtof_post.py`; each must beat the hard rule on every complete review).
+  - Rerun the comparisons as reviews land (`scripts/drum_review_diff.py`, `scripts/adtof_post.py`).
 
 ## P2: LED smoothness
 
@@ -128,6 +139,15 @@ Today one app, blinky-console ("Blinky Fleet"), is both the fleet UI (blinky-ser
 - **The label reviewer is a page of the public site, backed by a long-lived service on the build host** (owner, 2026-11-25; prioritised now). Both live in this repo: `labels-service/` (the service and the page) and `deploy/build-host/labels/` (its deployment).
   - **The page:** `https://blinky-time.joshwentworth.com/labels/`, built by the site's deploy from `labels-service/index.html`. Page and service come from the same commit, and the page asks for a reload when the server reports another version. It's ready to fold into the single-device site later.
   - **The API:** `https://blinky-labels-api.joshwentworth.com`. CORS allows only the site's origin.
+  - **Review aids** (2026-11-30):
+    - the track's fitted beat grid behind the lanes;
+    - every hit snaps to the grid, then its attack;
+    - red rings on snares that break the track's pattern, with `P` to step through them;
+    - the view follows the playhead continuously;
+    - marking reviewed is all-or-nothing per track, with a note box;
+    - long sections can be selected for notes.
+
+    `labels-service/README.md`.
   - **Simple by design** (owner: "there shouldn't even be the concept of a user"). There are no users, names, drafts, locks or Save button. Each track has one shared set of labels. Every edit saves by itself as an operation, and everyone's page pulls everyone else's edits within seconds.
   - **Autopublish, pulled by the corpus:** the service holds no credential. blinky-corpus's scheduled workflow pulls the changed tracks from the public API, checks them with `main`'s code, commits them as a `labels/auto-*` batch and auto-merges it. Corpus CI's label checks are anti-vandalism only (the schema, no mass deletion, no empty class). Partial progress is published, and the scorer uses a track once it's complete. Git history is the undo.
   - **Access:** no login (owner: nothing on the page is sensitive; watch the traffic and react). Rate limits per client address, logs and alerts in the LGTM stack.
