@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import random
 from typing import TYPE_CHECKING, Any
 
 from blinky_scoring.types import TestData
@@ -28,7 +29,15 @@ INTER_RUN_GAP_S = 5
 SETTLE_MS = 12000  # ACF convergence time — skip early readings
 
 
-CLOCK_SYNC_SAMPLES = 5  # json info round trips per sync; the one with the shortest RTT is kept
+CLOCK_SYNC_SAMPLES = 8  # json info round trips per sync; the one with the shortest RTT is kept
+# A random pause before each round trip, up to this long. The firmware answers a command when its
+# loop next reads the console (every ~16.7 ms on a 60 fps frame clock, ~5 ms on the nRF52840), and
+# stamps `millis` then. Back-to-back samples arrive at the same phase of that loop, so all wait
+# about as long and the shortest RTT still carries the wait: the device's stamp sits late in the
+# round trip and the midpoint offset is biased (the S3's detection latency read ~10 ms early on its
+# frame clock, 2026-11-30). Random spacing over more than one loop period decorrelates them, so the
+# shortest RTT is one that found the loop ready (Cristian's algorithm: keep the minimum RTT sample).
+CLOCK_SYNC_JITTER_S = 0.020
 # Loop timing the sync's json info carries (last closed 5 s window): kept with the clock so a run
 # records how fast the chip was looping DURING it. Validation streams `debug`+`fast`, which halves
 # the loop rate (~130 -> ~60 fps on the box chip), so a reading taken outside the run understates
@@ -57,6 +66,7 @@ async def _sync_clock(device: Device, samples: int = CLOCK_SYNC_SAMPLES) -> dict
     inside the run (it closed at most 5 s before the sync and spans 5 s)."""
     got = []
     for _ in range(samples):
+        await asyncio.sleep(random.uniform(0.0, CLOCK_SYNC_JITTER_S))
         one = await _sync_clock_sample(device)
         if one is not None:
             got.append(one)
