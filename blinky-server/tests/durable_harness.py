@@ -228,6 +228,7 @@ async def fake_info(device_id: str) -> dict[str, Any]:
         "fps": 120.0,
         "maxFrameMs": 20,
         "audioOverruns": 0,
+        "streamDropped": 0,
     }
 
 
@@ -367,6 +368,7 @@ async def hw_info(device: Any) -> dict[str, Any]:
         "fps": 120.0,
         "maxFrameMs": 20,
         "audioOverruns": 0,
+        "streamDropped": 0,
         "audioSamplesLost": 0,
         "device": {
             "id": device.device_type,

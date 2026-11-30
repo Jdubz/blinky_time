@@ -229,11 +229,14 @@ def test_a_blocking_window_rule_the_firmware_does_not_report_fails_the_hardware_
     assert hardware_checks.strict_checks(fine) == []
 
 
-def test_the_real_blocking_rules_are_all_measured_from_the_windows() -> None:
-    """Every rule the real table blocks is one the hardware checks' reads measure, so an
-    unmeasured one is the firmware's, never a rule the checks can't see."""
+def test_the_real_blocking_rules_are_all_measured_somewhere() -> None:
+    """Every rule the real table blocks is one the hardware checks' reads measure (an
+    unmeasured one is the firmware's, never a rule the checks can't see), or one of the music
+    rules the quality suite and dev.py test pace measure."""
     blocking = {r.name for r in REAL_RULES if r.mode == strict_rules.BLOCK}
-    assert blocking <= set(strict_rules.WINDOW_FIELDS)
+    assert blocking <= set(strict_rules.WINDOW_FIELDS) | strict_rules.MUSIC_RULES
+    assert not set(strict_rules.WINDOW_FIELDS) & strict_rules.MUSIC_RULES
+    assert strict_rules.MUSIC_RULES <= set(strict_rules.BY_NAME)
 
 
 def test_the_metrics_carry_each_rule() -> None:

@@ -380,6 +380,10 @@ WINDOW_FIELDS = {
     "overrun_growth": "audioOverruns",
     "stream_dropped": "streamDropped",
 }
+# The rules only the quality suite and ``dev.py test pace`` measure (music playing). The
+# hardware checks never read them, so no data there is expected, never a failure; a blocking
+# one fails a dev run, not a commit status (docs/DEV_LOOP.md 5.1).
+MUSIC_RULES = frozenset({"beat_pace", "music_level", "music_onsets"})
 
 
 def unmeasured(strict: dict[str, Any] | None) -> list[dict[str, Any]]:
