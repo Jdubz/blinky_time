@@ -111,7 +111,13 @@ def main() -> None:
         grid = a.evaluate("S.meta.suspect.grid")
         check(grid and grid["beat_s"] > 0 and a.evaluate("gridOf() !== null && gridSlots(gridOf()).length > 0"),
               f"the track's beat grid is drawn ({grid and grid['bpm']} BPM)")
+        nbr = a.evaluate("breakHits().length")
+        check(nbr > 0 and a.evaluate("breakLabels().length") > 0, f"the track's pattern breaks are ringed ({nbr} flagged)")
         a.focus("#overlay")
+        a.keyboard.press("p")
+        check(a.evaluate("S.sel.size === 1 && !!breakAt(S.onsets.find(o => S.sel.has(o.id)))"),
+              "P selects a snare that breaks the pattern")
+        a.evaluate("S.sel.clear(); drawAll()")
         a.keyboard.press("g")
         check(a.evaluate("gridOf() === null"), "G hides the grid")
         a.keyboard.press("g")
@@ -139,7 +145,8 @@ def main() -> None:
 
         # The page against an API that doesn't send the suspect map yet.
         c = person("C (old API)", old_api=True)
-        check(c.evaluate("susBars().length === 0 && expHits().length === 0 && gridOf() === null"), "old API: no suspect bars, no markers, no grid")
+        check(c.evaluate("susBars().length === 0 && expHits().length === 0 && gridOf() === null && breakHits().length === 0"),
+              "old API: no suspect bars, no markers, no grid, no pattern breaks")
         c.click("#btn-suspect")
         check("no suspect map" in c.inner_text("#toast"), "old API: Next suspect says there's no suspect map")
         # Old API (no notes): marking the track still works; the note box is off and says why.
