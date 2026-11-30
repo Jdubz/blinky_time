@@ -61,7 +61,7 @@ async def test_the_sync_keeps_the_shortest_round_trip() -> None:
     sync = await test_runner._sync_clock(_Device(proto))  # type: ignore[arg-type]
     assert sync is not None
     assert proto.calls == test_runner.CLOCK_SYNC_SAMPLES
-    assert sync["samples"] == 5
+    assert sync["samples"] == test_runner.CLOCK_SYNC_SAMPLES
     assert sync["rtt_ms"] < 20  # the 4 ms one, not the 60 ms one, and not the 50 ms gap
     assert sync["offset_ms"] == pytest.approx(1_000_000.0, abs=sync["rtt_ms"] / 2 + 2)
 

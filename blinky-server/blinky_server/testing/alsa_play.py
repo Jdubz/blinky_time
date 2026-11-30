@@ -133,7 +133,12 @@ class Alsa:
 def to_epoch_ms(ts: float, clock: str | None = None) -> tuple[float, str] | None:
     """An ALSA timestamp on the host wall clock (epoch ms), and the clock it was on: ``clock``
     when it is known (None if the timestamp is more than a minute from it now: a zero or
-    garbage), else the nearest one now (None if it is more than 1 s from all of them)."""
+    garbage), else the nearest one now (None if it is more than 1 s from all of them). A zero or
+    negative timestamp is never a real one (ALSA leaves it zero when it has none); checked first,
+    since CLOCK_MONOTONIC counts from boot and a host up for under a minute would put 0 "near
+    now" (a CI runner, 2026-11-30)."""
+    if not ts > 0.0:
+        return None
     if clock is not None:
         clk = _CLOCKS[clock]
         if abs(time.clock_gettime(clk) - ts) > 60.0:
