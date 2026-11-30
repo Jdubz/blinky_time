@@ -108,6 +108,23 @@ def _suspect_map(schema=2):
     return {"schema": schema, "track": "a", "duration": DUR, "grid": {"bpm": 120.0}, "ranges": [], "bars": bars}
 
 
+def test_the_suspect_map_passes_its_beat_grid(web, edm):
+    """The page draws the map's fitted grid behind the lanes. An older map without beat and origin
+    has none; a grid with them out of range is a malformed map."""
+    m = _suspect_map()
+    write_json(edm / "drums_suspect" / "a.json", m)
+    assert web.req("GET", "/api/track?stem=a")[2]["suspect"]["grid"] is None  # bpm only: no grid
+    m["grid"] = {"bpm": 139.0007, "beat_s": 0.431652, "origin_s": 0.4797, "slots_per_bar": 16, "fit_within_12ms": 1.0,
+                 "fit_residual_ms_median": 2.73, "bars": 68}
+    write_json(edm / "drums_suspect" / "a.json", m)
+    assert web.req("GET", "/api/track?stem=a")[2]["suspect"]["grid"] == {
+        "beat_s": 0.431652, "origin_s": 0.4797, "slots_per_bar": 16, "bpm": 139.001, "fit": 1.0}
+    for bad in ({"beat_s": 0.0, "origin_s": 0.0}, {"beat_s": 0.5, "origin_s": 0.0, "slots_per_bar": 7},
+                {"beat_s": "x", "origin_s": 0.0}):
+        with pytest.raises(ValueError):
+            srv.suspect_public({**m, "grid": bad})
+
+
 def test_track_without_a_suspect_map(web):
     assert web.req("GET", "/api/track?stem=a")[2]["suspect"] is None
     a = {t["stem"]: t for t in web.req("GET", "/api/tracks")[2]["tracks"]}["a"]
