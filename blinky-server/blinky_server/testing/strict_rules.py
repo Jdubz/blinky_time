@@ -258,8 +258,10 @@ def _frame_time(windows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 # A frame-clocked chip's loop runs at exactly its clock's rate, so its fps reads that rate to
-# a window's rounding (60.0 +- 0.02): "at least 60" would flap on 59.99. Within this of the
-# clock it passes; its smoothness is frames_late's to judge.
+# a window's rounding (60.0 +- 0.02): "at least 60" would flap on 59.99. Such a chip passes at
+# the rule's threshold less this slack: the slack absorbs rounding only. The floor stays the
+# threshold, never the clock the firmware reports, so a build that clocks slower (30 Hz,
+# keeping up, no late slots) still fails. Its smoothness is frames_late's to judge.
 FPS_CLOCK_SLACK = 0.5
 
 
@@ -275,7 +277,7 @@ def _fps(windows: list[dict[str, Any]]) -> dict[str, Any]:
         return _row(
             rule,
             v,
-            v >= float(clock_hz) - FPS_CLOCK_SLACK,
+            v >= rule.threshold - FPS_CLOCK_SLACK,
             at=clock(w["t"]),
             where=w.get("where"),
             samples=len(got),
