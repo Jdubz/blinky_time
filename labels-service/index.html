@@ -1255,7 +1255,12 @@ async function pullOps() {
       // Every operation goes through here in the server's order, our own included: then a slower
       // edit of someone else's that the server applied before ours can't overwrite ours on this page.
       // A hit we've changed but not sent yet keeps our version (ours goes up next and wins).
-      const mine = op.id && (() => { const k = SY.known.get(op.id), o = S.onsets.find(x => x.id === op.id); return (!!k !== !!o) || (k && o && (Math.abs(k.time - o.time) > 5e-5 || k.type !== o.type)); })();
+      // Review ranges the same way: while this page has a review change not sent yet (e.g. the
+      // track unmarked right after marking it), an incoming review op, our own earlier one
+      // included, updates only what the server has; ours goes up next and wins.
+      const mine = op.op === "review"
+        ? rangeMinus(S.reviewed, SY.knownRanges).length > 0 || rangeMinus(SY.knownRanges, S.reviewed).length > 0
+        : op.id && (() => { const k = SY.known.get(op.id), o = S.onsets.find(x => x.id === op.id); return (!!k !== !!o) || (k && o && (Math.abs(k.time - o.time) > 5e-5 || k.type !== o.type)); })();
       knownApply(op);
       if (mine) continue;
       const st = { onsets: S.onsets, reviewed: S.reviewed }; applyOp(st, op); S.reviewed = st.reviewed;

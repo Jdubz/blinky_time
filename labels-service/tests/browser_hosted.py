@@ -146,14 +146,10 @@ def main() -> None:
         c.click("#btn-track-review")  # unmark (the confirm is accepted)
         check(not c.evaluate("isComplete()") and c.evaluate("S.reviewed.length") == 0, "the same button takes the mark off the whole track")
         c.wait_for_function("!syncPending()", timeout=15000)
-        try:
-            a.wait_for_function("!isComplete() && S.reviewed.length === 0", timeout=15000)
-        except Exception:
-            for who, pg in (("A", a), ("B", b), ("C", c)):
-                print(who, pg.evaluate("JSON.stringify({reviewed: S.reviewed, known: SY.knownRanges, dur: S.duration, rev: SY.rev,"
-                                       " sending: SY.sending, pulling: SY.pulling, err: SY.error, vis: document.visibilityState})"))
-            raise
+        a.wait_for_function("!isComplete() && S.reviewed.length === 0", timeout=15000)
         check(True, "A sees C take it off")
+        c.wait_for_timeout(3500)  # C's own mark comes back in its next pull: its unmark must still win
+        check(c.evaluate("S.reviewed.length") == 0 and a.evaluate("S.reviewed.length") == 0, "an unmark right after the mark sticks")
         check(c.evaluate("S.onsets.length") == n_final, "C sees the same labels")
 
         # --- reviewer notes
