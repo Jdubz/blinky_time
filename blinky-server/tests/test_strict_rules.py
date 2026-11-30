@@ -78,6 +78,12 @@ def test_the_table_is_the_release_gates_limits() -> None:
         "beat_pace",
         "music_level",
         "music_onsets",
+        "detection_latency",
+    }
+    # Graded since 2026-11-30 (owner): warns past +-10 ms, blocks only past +-30 ms.
+    assert got["detection_latency"] == (10.0, "block")
+    assert {r.name: r.block_at for r in REAL_RULES if r.block_at is not None} == {
+        "detection_latency": 30.0
     }
     # No rule waits on an open firmware issue.
     assert all(r.issues == () for r in REAL_RULES)
@@ -232,9 +238,11 @@ def test_a_blocking_window_rule_the_firmware_does_not_report_fails_the_hardware_
 def test_the_real_blocking_rules_are_all_measured_somewhere() -> None:
     """Every rule the real table blocks is one the hardware checks' reads measure (an
     unmeasured one is the firmware's, never a rule the checks can't see), or one of the music
-    rules the quality suite and dev.py test pace measure."""
+    rules the quality suite and dev.py test pace measure, or detection_latency, which every
+    scored track measures (the quality suite, dev.py test validate)."""
     blocking = {r.name for r in REAL_RULES if r.mode == strict_rules.BLOCK}
-    assert blocking <= set(strict_rules.WINDOW_FIELDS) | strict_rules.MUSIC_RULES
+    scored = {"detection_latency"}
+    assert blocking <= set(strict_rules.WINDOW_FIELDS) | strict_rules.MUSIC_RULES | scored
     assert not set(strict_rules.WINDOW_FIELDS) & strict_rules.MUSIC_RULES
     assert set(strict_rules.BY_NAME) >= strict_rules.MUSIC_RULES
 
