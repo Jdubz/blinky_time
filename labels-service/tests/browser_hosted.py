@@ -212,8 +212,11 @@ def main() -> None:
     doc = json.loads(next(iter(exp["tracks"].values())))
     check(len(doc["onsets"]) == n_final and "suspect" not in doc and "expected" not in doc,
           f"the published file has the {n_final} labels and no markers or suspect data")
-    check(doc.get("notes") == [{"text": "snares under the filter sweep all dropped", "range": [10.0, 12.0]}],
-          "and the remaining note")
+    notes = sorted(doc.get("notes") or [], key=lambda n: n["text"])
+    check(notes == [{"text": "kicks in the outro are all late", "range": None},
+                    {"text": "snares under the filter sweep all dropped", "range": [10.0, 12.0]}],
+          "and the notes: the remaining ranged one and the whole-track one from Mark track reviewed")
+    check(doc.get("complete") is True, "the published file is complete: the whole track is reviewed")
     check(not errors, "no page errors" + ("" if not errors else ": " + " | ".join(errors[:5])))
     print("browser: all checks passed")
 
