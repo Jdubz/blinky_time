@@ -1,64 +1,62 @@
-#!/bin/bash
-#
-# Pre-push hook: blinky-server lint, format and types before allowing a push
-# (the firmware's cppcheck runs in blinky-firmware, #357)
-# Install with: ./scripts/install-hooks.sh
-#
+#!/usr/bin/env bash
+# Pre-push: for every pushed branch, the fast CI checks on everything it changes
+# (scripts/fast_checks.sh, which also catches commits made with --no-verify), mypy where this
+# machine has the server's venv, and the console's checks when the push touches the console.
+# Install with scripts/install-hooks.sh. Bypass once with `git push --no-verify` (every CI
+# failure the hook would have caught is a wasted round trip).
 
-set -e
+set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+YELLOW=$'\033[1;33m'
+NC=$'\033[0m'
+ZERO=0000000000000000000000000000000000000000
 
-echo -e "${YELLOW}Running pre-push checks...${NC}"
-
-# Find the repository root
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT"
-
-# --- Git pack size check ---
-# The .git pack once grew to 37 GB (repo is 0.2 GB on GitHub). This was caused
-# by unreachable objects from reflog accumulating without gc. Warn if pack
-# exceeds 500 MB — don't run gc synchronously (can take minutes and stall push).
-PACK_SIZE_KB=$(git count-objects -v 2>/dev/null | awk '/size-pack:/ {print $2}')
-PACK_LIMIT_KB=512000  # 500 MB
-if [ -n "$PACK_SIZE_KB" ] && [ "$PACK_SIZE_KB" -gt "$PACK_LIMIT_KB" ] 2>/dev/null; then
-    PACK_MB=$((PACK_SIZE_KB / 1024))
-    echo -e "${YELLOW}⚠️  Git pack is ${PACK_MB} MB (limit: $((PACK_LIMIT_KB / 1024)) MB)${NC}"
-    echo -e "${YELLOW}   Run: git reflog expire --expire=30.days.ago --all && git gc --prune=30.days.ago${NC}"
+# The .git pack once grew to 37 GB (unreachable objects from reflog, no gc): warn past 500 MB.
+PACK_KB=$(git count-objects -v 2>/dev/null | awk '/size-pack:/ {print $2}')
+if [ -n "$PACK_KB" ] && [ "$PACK_KB" -gt 512000 ]; then
+    echo "${YELLOW}! git pack is $((PACK_KB / 1024)) MB: git reflog expire --expire=30.days.ago --all && git gc --prune=30.days.ago${NC}"
 fi
 
-# --- Blinky Server checks (ruff lint, ruff format, mypy) ---
-SERVER_DIR="$REPO_ROOT/blinky-server"
-if [ -d "$SERVER_DIR/venv" ] && [ -f "$SERVER_DIR/venv/bin/python" ]; then
-    SVENV="$SERVER_DIR/venv/bin/python"
-
-    echo "Running blinky-server lint..."
-    if ! "$SVENV" -m ruff check "$SERVER_DIR/blinky_server/" "$SERVER_DIR/tests/" 2>&1; then
-        echo -e "${RED}❌ ruff check failed${NC}"
-        exit 1
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+    [ "$local_sha" = "$ZERO" ] && continue # a branch deletion
+    if [ "$remote_sha" = "$ZERO" ]; then
+        base="$(git merge-base origin/master "$local_sha" 2>/dev/null || echo origin/master)"
+    else
+        base="$remote_sha"
     fi
-    echo -e "${GREEN}✅ ruff check passed${NC}"
+    range="$base..$local_sha"
+    changed="$(git diff --name-only "$range")"
 
-    echo "Running blinky-server format check..."
-    if ! "$SVENV" -m ruff format --check "$SERVER_DIR/blinky_server/" "$SERVER_DIR/tests/" 2>&1; then
-        echo -e "${RED}❌ ruff format failed (run: cd blinky-server && ./venv/bin/python -m ruff format blinky_server/ tests/)${NC}"
-        exit 1
+    scripts/fast_checks.sh --range "$range"
+
+    # mypy: CI's two runs, where this checkout has the server's dev venv (not on the test box,
+    # which keeps no venvs: CI runs it there).
+    if printf '%s\n' "$changed" | grep -qE '^(blinky-server/blinky_server/|scripts/testbox/).*\.py$'; then
+        PY="$ROOT/blinky-server/venv/bin/python"
+        if [ -x "$PY" ] && "$PY" -m mypy --version >/dev/null 2>&1; then
+            (cd blinky-server && "$PY" -m mypy blinky_server/)
+            (cd blinky-server && "$PY" -m mypy --strict --ignore-missing-imports \
+                ../scripts/testbox/deploy.py ../scripts/testbox/staging.py ../scripts/testbox/dev.py \
+                ../scripts/testbox/pr_queue.py ../scripts/testbox/proposals.py ../scripts/testbox/fleetwatch.py)
+        else
+            echo "${YELLOW}! mypy: no blinky-server/venv with mypy here; CI runs it${NC}"
+        fi
     fi
-    echo -e "${GREEN}✅ ruff format passed${NC}"
 
-    echo "Running blinky-server type check..."
-    if ! (cd "$SERVER_DIR" && "$SVENV" -m mypy blinky_server/) 2>&1; then
-        echo -e "${RED}❌ mypy failed${NC}"
-        exit 1
+    # The console: format, lint, types and build (the Firebase deploy's own checks).
+    if printf '%s\n' "$changed" | grep -q '^blinky-console/'; then
+        if [ -d blinky-console/node_modules ]; then
+            (
+                cd blinky-console
+                npm run format:check || { echo "Prettier: run cd blinky-console && npm run format"; exit 1; }
+                npm run lint
+                npm run typecheck
+                npm run build
+            )
+        else
+            echo "${YELLOW}! blinky-console/node_modules missing (npm ci there): CI checks the console${NC}"
+        fi
     fi
-    echo -e "${GREEN}✅ mypy passed${NC}"
-else
-    echo -e "${YELLOW}⚠️  blinky-server venv not found, skipping server checks${NC}"
-fi
-
-echo -e "${GREEN}✅ All pre-push checks passed${NC}"
-exit 0
+done

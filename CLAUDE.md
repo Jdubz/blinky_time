@@ -13,6 +13,10 @@ This file contains **critical behavior rules only**. Architecture, status, and h
   - **Service APIs:** the box posts the "Hardware test (staging)" status on blinky-firmware and opens its promotion PRs, and posts "Hardware test (PR)" and a report comment on each firmware PR to `staging` (`scripts/testbox/pr_queue.py`: PRs from a branch of the repo only, never a fork's; the blocking yes/no hardware checks: upload, lights, audio, response, interfaces; a rig fault stays pending, never red; docs/TEST_BOX.md, "Hardware checks"). For the staging head it confirms them (same tree as a PR head that passed) or runs them, then runs the quality suite, whose "Quality suite (staging)" status is always success: scores never block; blinky-firmware's `release_promote.py` dispatches this repo's console deploy workflow; its `uf2_upload.py` calls blinky-server's HTTP API.
 - **Cross-repo changes are a PR in each.** Wire protocols (`json info`, BLE, record, OTA) are mirrored by hand in blinky-server and blinky-console, which cite blinky-firmware's headers as their source: a protocol change is a firmware PR plus a PR here. A model from ml-training ships as a PR to blinky-firmware that copies the exported header in (`ml-training/README.md`, "Exporting a model").
 
+## Git hooks: the fast CI checks run before every commit
+
+Run `./scripts/install-hooks.sh` in every clone, scratch clones included: `hooks/pre-commit` and `hooks/pre-push` run `scripts/fast_checks.sh`, CI's lint, format and topology checks on just the changed files, with CI's pinned ruff (`docs/DEVELOPMENT.md`, "First-time setup"). A hook failure is a CI failure caught early: fix it, don't `--no-verify` past it.
+
 ## CRITICAL: Upload Safety (nRF52840)
 
 **NEVER use `arduino-cli upload` or `adafruit-nrfutil dfu serial` on nRF52840.** The DFU serial protocol has race conditions that can brick devices, requiring SWD hardware to recover.

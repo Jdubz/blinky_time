@@ -450,7 +450,7 @@ jobs:
     - name: Lint and unit tests (trust check, bundles, auth, cache, toolchain mismatch)
       working-directory: build-service
       run: |
-        pip install ruff pytest pyyaml
+        pip install "ruff==$(../scripts/fast_checks.sh --ruff-version)" pytest pyyaml
         ruff check .
         python -m pytest -v tests
 
