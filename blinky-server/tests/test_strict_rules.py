@@ -236,7 +236,7 @@ def test_the_real_blocking_rules_are_all_measured_somewhere() -> None:
     blocking = {r.name for r in REAL_RULES if r.mode == strict_rules.BLOCK}
     assert blocking <= set(strict_rules.WINDOW_FIELDS) | strict_rules.MUSIC_RULES
     assert not set(strict_rules.WINDOW_FIELDS) & strict_rules.MUSIC_RULES
-    assert strict_rules.MUSIC_RULES <= set(strict_rules.BY_NAME)
+    assert set(strict_rules.BY_NAME) >= strict_rules.MUSIC_RULES
 
 
 def test_the_metrics_carry_each_rule() -> None:
