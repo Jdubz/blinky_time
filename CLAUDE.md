@@ -229,6 +229,7 @@ Private config lives in `~/.config/blinky/` (dir 700, files 600; `KEY=value`, pa
 | `observability.env` (template `scripts/testbox/observability.env.example`) | `LOKI_PUSH_URL`, `PROM_RW_URL`, `TEMPO_OTLP_ENDPOINT` (test box Alloy) |
 | `spark.env` | `SPARK_JOB_API`, `SPARK_API_KEY`, `SPARK_WEBHOOK_SECRET` |
 | `build.env` | `BLINKY_BUILD_URL`, `BLINKY_BUILD_TOKEN` (build service, `docs/DEV_LOOP.md`) |
+| `fleetwatch.env` | `FLEETWATCH_NODE`, `FLEETWATCH_URLS`, `FLEETWATCH_REPO` (the box watching the alerting host, `docs/TEST_BOX.md` "Alerts") |
 
 blinky-console's dev proxy target is `BLINKY_DEV_PROXY_TARGET` in its gitignored `.env.local` (template `blinky-console/.env.example`; unset, localhost). `scripts/check_topology.py` runs in CI (Documentation Check) in all three repos; a justified exception goes in `.topology-allowlist` with its reason.
 
