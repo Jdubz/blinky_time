@@ -3,7 +3,8 @@
 
 A report's ``strict`` is {"rules": [one row per rule], "devices": {...}}; each row has its rule,
 mode (warn | block), status (pass | warn | fail | no data), worst value and where it was read,
-the threshold, the blinky-firmware issues it waits on, and for detection_latency the tracks it
+the threshold (and a graded rule's ``block_at``: it warns past the threshold, fails past
+that), the blinky-firmware issues it waits on, and for detection_latency the tracks it
 left out (``left_out``: too few
 kicks detected for the music's check). Warn rows never change a status; the description may say
 how many.
@@ -43,9 +44,14 @@ def _num(v: Any) -> str:
 
 
 def limit(r: dict[str, Any]) -> str:
+    """The rule's limit, and for a graded rule its block level: "±10 ms, blocks past ±30 ms"."""
     op = {"max": "≤", "min": "≥", "abs": "±"}.get(str(r.get("worst_is")), "≥")
     sep = "" if op == "±" else " "
-    return f"{op}{sep}{_num(r.get('threshold'))} {r.get('unit') or ''}".rstrip()
+    unit = f" {r.get('unit')}" if r.get("unit") else ""
+    out = f"{op}{sep}{_num(r.get('threshold'))}{unit}"
+    if r.get("block_at") is not None:
+        out += f", blocks past {op}{sep}{_num(r.get('block_at'))}{unit}"
+    return out
 
 
 def worst(r: dict[str, Any]) -> str:
@@ -68,10 +74,21 @@ def where(r: dict[str, Any]) -> str:
 
 
 def title(strict: dict[str, Any] | None) -> str:
-    blocking = [r["rule"] for r in rows(strict) if r.get("mode") == "block"]
-    if not blocking:
+    """The section's title, e.g. strict rules (fps block; detection_latency blocks past ±30 ms)."""
+    rs = rows(strict)
+    plain = [r["rule"] for r in rs if r.get("mode") == "block" and r.get("block_at") is None]
+    graded = [
+        f"{r['rule']} blocks past {limit(r).split('blocks past ')[-1]}"
+        for r in rs
+        if r.get("mode") == "block" and r.get("block_at") is not None
+    ]
+    if not plain and not graded:
         return "⚠ strict rules (non-blocking)"
-    return f"strict rules ({', '.join(blocking)} block; the rest warn)"
+    parts = [f"{', '.join(plain)} block"] if plain else []
+    parts += graded
+    if any(r.get("mode") != "block" for r in rs):
+        parts.append("the rest warn")
+    return f"strict rules ({'; '.join(parts)})"
 
 
 def left_out_lines(strict: dict[str, Any] | None) -> list[str]:
@@ -111,7 +128,8 @@ def md_lines(strict: dict[str, Any] | None) -> list[str]:
         lines += [*(f"- {e}" for e in ex), ""]
     lines.append(
         "A warning never changes a status (owner, 2026-11-25); a rule blocks only once the owner "
-        "sets its mode to block in blinky-server `testing/strict_rules.py`."
+        "sets its mode to block in blinky-server `testing/strict_rules.py`. A graded rule warns "
+        "past its limit and blocks only past its block level."
     )
     return lines
 
