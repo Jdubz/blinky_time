@@ -130,9 +130,10 @@ def test_the_summary_names_the_worst_device_by_distance_either_way() -> None:
     assert set(out["devices"]) == {"A", "B"}
 
 
-def test_the_table_has_the_detection_latency_rule_warning() -> None:
+def test_the_table_has_the_detection_latency_rule_graded() -> None:
     r = strict_rules.BY_NAME["detection_latency"]
-    assert (r.threshold, r.unit, r.worst, r.mode) == (10.0, "ms", "abs", strict_rules.WARN)
+    assert (r.threshold, r.unit, r.worst, r.mode) == (10.0, "ms", "abs", strict_rules.BLOCK)
+    assert r.block_at == 30.0
     assert detection_latency.MIN_KICK_R50 == 0.5
 
 
