@@ -367,6 +367,22 @@ def test_a_stable_from_another_setup_doesnt_count() -> None:
     assert p.base == [] and p.need is not None and p.need["key"].startswith("base:b217")
 
 
+def test_a_stable_scored_at_another_audio_path_doesnt_count() -> None:
+    """A recalibration of the rig's audio path moves every lag (2026-11-30: 45 -> 55 ms), so
+    the stable runs again under the new value; a line without the field was scored at 45."""
+    cand = line(CAND_SHA, 0.6, run="c")
+    cand["audioPathMs"] = 55.0
+    legacy = line(STABLE_SHA, 0.5, run="s", release="b217")  # no audioPathMs: 45 ms
+    p = make_plan([cand, legacy])
+    assert p.base == [] and p.need is not None and p.need["key"].startswith("base:b217")
+    same = line(STABLE_SHA, 0.5, run="s2", release="b217")
+    same["audioPathMs"] = 55.0
+    assert make_plan([cand, legacy, same]).base == [same]
+    explicit = line(STABLE_SHA, 0.5, run="s3", release="b217")
+    explicit["audioPathMs"] = proposals.LEGACY_AUDIO_PATH_MS
+    assert proposals.setup_key(explicit) == proposals.setup_key(legacy)
+
+
 def test_without_repeat_runs_the_stable_is_run_again_for_the_noise_up_to_a_cap() -> None:
     cand, base = line(CAND_SHA, 0.6, run="c"), line(STABLE_SHA, 0.5, run="s", release="b217")
     p = make_plan([cand, base])

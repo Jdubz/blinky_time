@@ -121,7 +121,7 @@ RULES: tuple[Rule, ...] = (
     #   that is physically impossible for the chip, so a measuring or scoring bug.
     Rule(
         "detection_latency",
-        "detection latency vs the 45 ms calibration: median lagCheckMs - lagMs over tracks "
+        "detection latency vs the rig's calibration: median lagCheckMs - lagMs over tracks "
         "with kickR50 >= 0.5",
         10.0,
         "ms",
