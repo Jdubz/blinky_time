@@ -169,7 +169,8 @@
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-breaks" checked> ring pattern breaks</label></div><div class="desc"><strong style="color:var(--text)">Pattern breaks.</strong> A red ring on each snare that sits in a 16th of the bar the track's snares almost never use (under 35% of the bars). On the first reviewed tracks almost every such snare was a false one: a hi-hat, percussion or a double hit. <em>Next break</em> (<kbd>P</kbd>) selects the next one still labelled: listen, then <kbd>X</kbd> deletes it or <kbd>P</kbd> moves on. Only on tracks with one clear snare pattern; a hint, never saved.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and once the track is reviewed.</div></div>
   <h3>Editing</h3>
-    <div class="setting"><div class="ctl"><label><input type="checkbox" id="snap-add" checked> snap new hits</label></div><div class="desc"><strong style="color:var(--text)">Snap on add.</strong> A hit you add moves to the nearest strong attack within ±25 ms. <kbd>N</kbd> snaps selected hits.</div></div>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="snap-grid" checked> snap to the grid</label></div><div class="desc"><strong style="color:var(--text)">Snap to the grid.</strong> Every hit you add, drag or nudge lands on the nearest 16th of the track's beat grid. Hold <kbd>Shift</kbd> while dragging to place it freely; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> nudges 1 ms off the grid. Tracks without a grid place hits where you click.</div></div>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="snap-add" checked> then snap to the attack</label></div><div class="desc"><strong style="color:var(--text)">Snap to the attack.</strong> After the grid, a hit moves to the strongest attack within ±15 ms of its grid line (±25 ms of where you clicked with grid snap off), so its time is the drum's real onset, not the grid's: on swung tracks the two differ by a few ms. With no attack there it stays on the grid line. <kbd>N</kbd> snaps selected hits to their attack.</div></div>
     <div class="setting"><div class="ctl"><select id="snap-ref"><option value="attack">attack (150 Hz–5 kHz)</option><option value="lane">own lane band</option></select></div><div class="desc"><strong style="color:var(--text)">Snap target.</strong> What snapping aligns to. "attack" is the transient both drums share; a kick's low-frequency energy builds up a few ms after it.</div></div>
   <h3>Display</h3>
     <div class="setting"><div class="ctl"><select id="ref"><option value="">none</option></select></div><div class="desc"><strong style="color:var(--text)">Reference ticks.</strong> Faint ghost ticks at the bottom of each lane from another label set, for comparison. They're not editable.</div></div>
@@ -188,12 +189,12 @@
     <li><strong>Play</strong> (<kbd>Space</kbd>). To hear where the labels are, turn on <em>label clicks</em> in <em>⚙ Settings</em>: a low click at each kick label, a high click at each snare label. A click that doesn't sit on its drum is a bad label. Slowing down (<kbd>2</kbd>, <kbd>3</kbd>) makes small offsets easier to hear.</li>
     <li><strong>Fix</strong> what's wrong:
       <ul>
-        <li><em>add:</em> double-click in the kick or snare lane, or press <kbd>K</kbd> / <kbd>S</kbd> at the mouse;</li>
+        <li><em>add:</em> double-click in the kick or snare lane, or press <kbd>K</kbd> / <kbd>S</kbd> at the mouse. It lands on the nearest 16th of the beat grid, then on the attack beside it;</li>
         <li><em>add an expected hit:</em> hollow markers show where the track's pattern expects a kick or snare that has no label. Listen; if it's really there, click the marker and it becomes a label (or select a region and press <kbd>A</kbd> to add every expected hit in it). Markers you leave alone are never saved;</li>
         <li><em>move:</em> hover a marker until the pointer turns into a hand and the marker lights up, then drag. In the kick lane you grab kicks, in the snare lane snares, in the waveform either. Dragging empty space selects a region instead;</li>
         <li><em>delete:</em> select it and press <kbd>X</kbd>;</li>
         <li><em>swap kick ↔ snare:</em> select it and press <kbd>C</kbd>;</li>
-        <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by 1 ms.</li>
+        <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one 16th of the grid; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
       </ul></li>
     <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
     <li><strong>Write down patterns you notice</strong> in <em>Notes</em> (under the lanes), for example "snares under the filter sweep all dropped". <em>Add note</em> attaches it to the selected region, or to the whole track; the box that opens when you mark the track reviewed adds a whole-track note. Notes show as violet marks on the time ruler and the overview; click one in the list to jump there. Everyone sees them and anyone can edit or delete them; they're published with the labels and help tune the automatic labels.</li>
@@ -220,11 +221,11 @@
     <tr><td><kbd>L</kbd> loop region (or view)</td><td><kbd>N</kbd> snap selected to onset peak (±25 ms)</td><td></td></tr>
     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> rate 1.0 / 0.75 / 0.5</td><td><kbd>C</kbd> change class kick ↔ snare</td><td><kbd>PgDn</kbd> / <kbd>PgUp</kbd> next / previous screen</td></tr>
     <tr><td><kbd>Shift+K</kbd> / <kbd>Shift+S</kbd> kick / snare clicks</td><td><kbd>X</kbd> / <kbd>Del</kbd> delete selected</td><td><kbd>I</kbd> next check issue</td></tr>
-    <tr><td><kbd>B</kbd> band solo full → low → mid</td><td><kbd>←</kbd> <kbd>→</kbd> nudge 1 ms, <kbd>Shift</kbd> 5 ms (no selection: pan)</td><td><kbd>+</kbd> / <kbd>−</kbd> zoom, <kbd>0</kbd> whole track, <kbd>Z</kbd> 1 s zoom ↔ back</td></tr>
+    <tr><td><kbd>B</kbd> band solo full → low → mid</td><td><kbd>←</kbd> <kbd>→</kbd> move one grid 16th, <kbd>Shift</kbd> 1 ms off the grid (no selection: pan)</td><td><kbd>+</kbd> / <kbd>−</kbd> zoom, <kbd>0</kbd> whole track, <kbd>Z</kbd> 1 s zoom ↔ back</td></tr>
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
     <tr><td><kbd>J</kbd> next suspect bar, <kbd>P</kbd> next pattern break, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
     <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
-    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move · drag empty space = region (selects its hits; in a lane, that lane's class) · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
+    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space = region (selects its hits; in a lane, that lane's class) · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
   </table>
 </div></div>
 <div id="tracks">
@@ -505,8 +506,8 @@ function hitExpected(x, lane) {
 function acceptExpected(list) {  // markers → real labels, through the normal edit (an "add" op)
   if (!list.length) return;
   if (list.length === 1) { addOnset(list[0].time, list[0].type); return; }
-  const snap = $("snap-add").checked, ids = [];
-  edit(() => { for (const e of list) { const s = snap ? snapTime(e.time, e.type) : null, id = newId(); ids.push(id); S.onsets.push({ id, time: s === null ? e.time : s, type: e.type }); } S.sel = new Set(ids); });
+  const ids = [];
+  edit(() => { for (const e of list) { const id = newId(); ids.push(id); S.onsets.push({ id, time: placeTime(e.time, e.type).time, type: e.type }); } S.sel = new Set(ids); });
   toast(`added ${plural(list.length, "expected hit")} as labels`);
 }
 function acceptKey() {
@@ -900,13 +901,13 @@ function drawOverview() {
 }
 
 // ---------------------------------------------------------------- snapping & checks
-function snapTime(t, type) {
+function snapTime(t, type, win = SNAP_WIN) {
   if (!S.ana) return null;
   // Default target is the transient (mid band) for both classes: on the corpus, ADTOF kicks sit
   // within ~1 ms of the 150 Hz-5 kHz onset peak (IQR ~±3 ms) but 4-6 ms before the 30-150 Hz
   // one (IQR ~10 ms), because a kick's low-frequency energy builds up after its attack.
   const A = type === "kick" && $("snap-ref").value === "lane" ? S.ana.low : S.ana.mid, os = A.os, h = S.ana.hopSec;
-  const i0 = Math.max(1, Math.ceil((t - SNAP_WIN) / h - 0.5)), i1 = Math.min(os.length - 2, Math.floor((t + SNAP_WIN) / h - 0.5));
+  const i0 = Math.max(1, Math.ceil((t - win) / h - 0.5)), i1 = Math.min(os.length - 2, Math.floor((t + win) / h - 0.5));
   const peaks = []; let vmax = 0;
   for (let i = i0; i <= i1; i++) if (os[i] > 0 && os[i] >= os[i - 1] && os[i] > os[i + 1]) { peaks.push(i); vmax = Math.max(vmax, os[i]); }
   if (!peaks.length || vmax < 0.02 * A.osScale) return null;
@@ -916,6 +917,18 @@ function snapTime(t, type) {
   const p = den < 0 ? clamp(0.5 * (a - c) / den, -0.5, 0.5) : 0;
   return (best + 0.5 + p) * h;
 }
+// Grid snap: the nearest 16th of the track's fitted grid (the suspect map's, any octave: the grid is a
+// repeating slot structure), then optionally the attack beside that line. Placement only: labels keep the
+// drum's real onset time, which can sit a few ms off a straight grid line (swing).
+const GRID_ATTACK_WIN = 0.015;   // attack search around a grid line: +-15 ms
+function snapGrid() { return $("snap-grid").checked && S.meta && S.meta.suspect && S.meta.suspect.grid ? S.meta.suspect.grid : null; }
+function gridLine(t, gr) { const st = gr.beat_s / 4; return clamp(gr.origin_s + Math.round((t - gr.origin_s) / st) * st, 0, S.duration); }
+function placeTime(t, type, free) {
+  const gr = free ? null : snapGrid(), base = gr ? gridLine(t, gr) : t;
+  const a = $("snap-add").checked ? snapTime(base, type, gr ? GRID_ATTACK_WIN : SNAP_WIN) : null;
+  return { time: a === null ? base : a, how: a !== null ? (gr ? "grid + attack" : "attack") : gr ? "grid" : "as clicked" };
+}
+
 function offsetStats() {
   if (!S.ana) return null;
   const out = {};
@@ -947,16 +960,19 @@ function flash(t, text, lane) { S.flash = { t, text, y: LANE[lane].y + 34, until
 function addOnset(t, type) {
   if (!S.duration) return;
   t = clamp(t, 0, S.duration);
-  let snapped = null;
-  if ($("snap-add").checked) snapped = snapTime(t, type);
-  const time = snapped === null ? t : snapped, id = newId();
+  const pl = placeTime(t, type), time = pl.time, id = newId();
   edit(() => { S.onsets.push({ id, time, type }); S.sel = new Set([id]); });
   S.cursor = time;
-  const msg = snapped === null ? ($("snap-add").checked ? "no peak within ±25 ms, placed as clicked" : "placed (snap off)") : `snapped ${fmtMs(snapped - t)}`;
-  S.lastSnap = `${type} @ ${fmtTime(time)}: ${msg}`;
-  flash(time, snapped === null ? "unsnapped" : fmtMs(snapped - t), type); updateInfo();
+  S.lastSnap = `${type} @ ${fmtTime(time)}: ${pl.how} (${fmtMs(time - t)})`;
+  flash(time, pl.how === "as clicked" ? "unsnapped" : `${pl.how} ${fmtMs(time - t)}`, type); updateInfo();
 }
 function deleteSelected() { if (!S.sel.size) return toast("nothing selected"); const n = S.sel.size; edit(() => { S.onsets = S.onsets.filter(o => !S.sel.has(o.id)); S.sel.clear(); }); toast(`deleted ${n}`); }
+function nudgeSlot(sgn) {  // one 16th of the grid, then the attack beside it
+  const sel = selected(), gr = snapGrid(); if (!sel.length || !gr) return;
+  const st = gr.beat_s / 4;
+  edit(() => { for (const o of sel) o.time = placeTime(gridLine(o.time, gr) + sgn * st, o.type).time; });
+  if (sel.length === 1) S.cursor = sel[0].time;
+}
 function nudge(d) { const sel = selected(); if (!sel.length) return; edit(() => { for (const o of sel) o.time = clamp(o.time + d, 0, S.duration); }); if (sel.length === 1) S.cursor = sel[0].time; }
 function toggleClass() { const sel = selected(); if (!sel.length) return toast("nothing selected"); edit(() => { for (const o of sel) o.type = o.type === "kick" ? "snare" : "kick"; }); }
 function snapSelected() {
@@ -1421,7 +1437,14 @@ window.addEventListener("mousemove", (e) => {
   if (d && d.kind === "move") cvOv.style.cursor = "grabbing";
   if (d && d.kind === "move") {
     if (!d.moved && Math.abs(x - d.x0) > 2) { if (viewOnly()) { S.drag = null; drawOverlay(); return; } d.moved = true; checkpoint(); }
-    if (d.moved) { const dt = (x - d.x0) * S.view.dur / W; for (const o of S.onsets) if (d.orig.has(o.id)) o.time = clamp(d.orig.get(o.id) + dt, 0, S.duration); drawMain(); }
+    if (d.moved) {
+      let dt = (x - d.x0) * S.view.dur / W;
+      const gr = e.shiftKey ? null : snapGrid();
+      if (gr) { const h0 = d.orig.get(d.hit.id); dt = gridLine(h0 + dt, gr) - h0; }  // the grabbed hit lands on a line
+      d.free = !gr;
+      for (const o of S.onsets) if (d.orig.has(o.id)) o.time = clamp(d.orig.get(o.id) + dt, 0, S.duration);
+      drawMain();
+    }
   } else if (d && d.kind === "region") {
     if (Math.abs(x - d.x0) > 3) { d.moved = true; const t = clamp(x2t(x), 0, S.duration); S.region = [Math.min(d.t0, t), Math.max(d.t0, t)]; drawMain(); }
   }
@@ -1430,7 +1453,10 @@ window.addEventListener("mousemove", (e) => {
 window.addEventListener("mouseup", (e) => {
   const d = S.drag; if (!d) return; S.drag = null;
   if (d.kind === "move") {
-    if (d.moved) { edited(); const o = d.hit; S.lastSnap = `moved to ${o.time.toFixed(4)} s (N to snap)`; }
+    if (d.moved) {
+      if (!d.free && snapGrid()) { const gr = snapGrid(); for (const o of S.onsets) if (d.orig.has(o.id)) o.time = placeTime(gridLine(o.time, gr), o.type).time; }
+      edited(); const o = d.hit; S.lastSnap = `moved to ${o.time.toFixed(4)} s${d.free ? " (free; N snaps to the attack)" : " (grid)"}`;
+    }
     else { S.cursor = d.hit.time; if (P.playing) restartIfPlaying(d.hit.time - 0.5); }
   } else if (d.moved) { selectInRange(S.region[0], S.region[1], d.lane, d.shift); }
   else {
@@ -1504,7 +1530,8 @@ document.addEventListener("keydown", (e) => {
     case "x": case "Delete": case "Backspace": deleteSelected(); break;
     case "ArrowLeft": case "ArrowRight": {
       const sgn = k === "ArrowLeft" ? -1 : 1;
-      if (S.sel.size) nudge(sgn * (e.shiftKey ? 0.005 : 0.001)); else setView(S.view.start + sgn * S.view.dur * 0.1);
+      if (S.sel.size) { if (snapGrid() && !e.shiftKey) nudgeSlot(sgn); else nudge(sgn * 0.001); }
+      else setView(S.view.start + sgn * S.view.dur * 0.1);
       break;
     }
     case "Tab": stepSelect(e.shiftKey ? -1 : 1); break;
@@ -1555,7 +1582,7 @@ $("show-hats").addEventListener("change", () => drawMain());
 $("show-grid").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 $("show-expected").addEventListener("change", () => drawAll());
 // ---------------------------------------------------------------- settings, help, remembered prefs
-const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks"];
+const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-grid", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks"];
 const PREF_KEY = "drumReviewer.prefs.v1", HELP_KEY = "drumReviewer.helpSeen.v1";
 function loadPrefs() {
   let p = {};

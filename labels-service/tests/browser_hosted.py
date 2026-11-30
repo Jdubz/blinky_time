@@ -111,6 +111,11 @@ def main() -> None:
         grid = a.evaluate("S.meta.suspect.grid")
         check(grid and grid["beat_s"] > 0 and a.evaluate("gridOf() !== null && gridSlots(gridOf()).length > 0"),
               f"the track's beat grid is drawn ({grid and grid['bpm']} BPM)")
+        pt = a.evaluate("(() => { const g = S.meta.suspect.grid, st = g.beat_s / 4, t = g.origin_s + 40.4 * st,"
+                        " p = placeTime(t, 'snare'), k = Math.round((p.time - g.origin_s) / st);"
+                        " return { k, off: Math.abs(p.time - (g.origin_s + k * st)), how: p.how }; })()")
+        check(pt["k"] == 40 and pt["off"] <= 0.0151,
+              f"a hit placed between grid lines lands on the nearest 16th (or the attack within 15 ms of it): {pt}")
         nbr = a.evaluate("breakHits().length")
         check(nbr > 0 and a.evaluate("breakLabels().length") > 0, f"the track's pattern breaks are ringed ({nbr} flagged)")
         a.focus("#overlay")
