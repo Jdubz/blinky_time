@@ -4,15 +4,24 @@ This guide covers the tooling in this repo: blinky-server, blinky-console and th
 
 ## First-time setup
 
-Clone, then check out the one submodule, `corpus` (`git submodule update --init corpus`): blinky-server imports its scorers. There is no firmware submodule; blinky-server's release client and UF2 flash tool are its own (`blinky-server/hosttools/`). Then install the git pre-push hook so blinky-server ruff (lint + format) and mypy run before every push. Without this, format-only failures only get caught on CI, costing a round-trip.
+Clone, then check out the one submodule, `corpus` (`git submodule update --init corpus`): blinky-server imports its scorers. There is no firmware submodule; blinky-server's release client and UF2 flash tool are its own (`blinky-server/hosttools/`). Then install the git hooks, once per clone:
 
 ```bash
 ./scripts/install-hooks.sh
 ```
 
-The hook source is in `hooks/pre-push`; the script copies it into `.git/hooks/`. It also warns when the `.git` pack exceeds 500 MB. Bypass for a single push with `git push --no-verify` (use sparingly — every CI failure that the hook would have caught is a wasted round-trip).
+It points `core.hooksPath` at `hooks/` and installs ruff at CI's pinned version (Astral's standalone binary, sha256-checked, in `~/.cache/blinky-tools/`; no venv). The hooks run `scripts/fast_checks.sh`, which mirrors CI's fast checks exactly, on just the changed files, so a lint or format failure never costs a CI round trip:
 
-The console has a separate husky setup; `cd blinky-console && npm install` installs its hooks. See `README.md`.
+- **pre-commit**, on the staged files, in well under a second:
+  - ruff check and format for `blinky-server/` and `scripts/testbox/`, ruff check for `build-service/`;
+  - shellcheck for `deploy/build-host/`;
+  - the topology check;
+  - blinky-console's lint-staged (eslint, prettier).
+- **pre-push**, on everything each pushed branch changes (so it also catches a commit made with `--no-verify`): the same checks, then mypy (where `blinky-server/venv` has it; the test box keeps no venvs, so CI runs it there) and the console's format, lint, typecheck and build. It also warns when the `.git` pack passes 500 MB.
+
+**One pin:** ruff's version lives only in `blinky-server/pyproject.toml` (`ruff==X`). CI installs that pin, and `scripts/fast_checks.sh --ruff-version` prints it for the hooks and the build-service job. To move to a new ruff, change the pin, rerun `install-hooks.sh`, and run `scripts/fast_checks.sh --all` to see whether the new version formats anything differently.
+
+A missing tool is said on every run, never skipped silently: ruff is required, the others are noted. Bypass once with `--no-verify` (sparingly: every CI failure the hook would have caught is a wasted round trip). `cd blinky-console && npm install` also sets `core.hooksPath` (the console's old husky hooks are folded into `hooks/`).
 
 ## Flashing
 

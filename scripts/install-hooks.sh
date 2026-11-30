@@ -1,43 +1,42 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Install the git hooks (hooks/pre-commit, hooks/pre-push: scripts/fast_checks.sh) and the tool
+# they need: ruff at CI's pinned version, as Astral's standalone binary (no venv), checked
+# against the release's sha256, in ~/.cache/blinky-tools/ruff-<version>/.
 #
-# Install git hooks for blinky_time project
-#
-# Usage: ./scripts/install-hooks.sh
-#
+# Usage: scripts/install-hooks.sh   (once per clone; blinky-console's `npm install` runs it too)
 
-set -e
+set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(dirname "$SCRIPT_DIR")"
-HOOKS_SRC="$REPO_ROOT/hooks"
-HOOKS_DST="$REPO_ROOT/.git/hooks"
+git config core.hooksPath hooks
+chmod +x hooks/* scripts/fast_checks.sh
+echo "hooks: core.hooksPath = hooks ($(ls hooks | tr '\n' ' '))"
 
-echo "Installing git hooks..."
-
-# Check if we're in a git repository
-if [ ! -d "$REPO_ROOT/.git" ]; then
-    echo "Error: Not a git repository"
-    exit 1
+VER="$(scripts/fast_checks.sh --ruff-version)"
+DEST="$HOME/.cache/blinky-tools/ruff-$VER"
+if [ -x "$DEST/ruff" ] && [ "$("$DEST/ruff" --version | awk '{print $2}')" = "$VER" ]; then
+    echo "ruff $VER: $DEST/ruff"
+    exit 0
 fi
 
-# Create hooks directory if it doesn't exist
-mkdir -p "$HOOKS_DST"
+case "$(uname -s)-$(uname -m)" in
+Linux-aarch64) TRIPLE=aarch64-unknown-linux-gnu ;;
+Linux-x86_64) TRIPLE=x86_64-unknown-linux-gnu ;;
+Darwin-arm64) TRIPLE=aarch64-apple-darwin ;;
+Darwin-x86_64) TRIPLE=x86_64-apple-darwin ;;
+*) echo "no ruff binary known for $(uname -s)-$(uname -m): install ruff==$VER yourself and set RUFF_BIN" >&2; exit 1 ;;
+esac
 
-# Install each hook
-for hook in "$HOOKS_SRC"/*; do
-    if [ -f "$hook" ]; then
-        hook_name=$(basename "$hook")
-        echo "  Installing $hook_name..."
-        cp "$hook" "$HOOKS_DST/$hook_name"
-        chmod +x "$HOOKS_DST/$hook_name"
-    fi
-done
-
-echo ""
-echo "✅ Git hooks installed successfully!"
-echo ""
-echo "Installed hooks:"
-ls -la "$HOOKS_DST" | grep -v "\.sample$" | tail -n +4
-
-echo ""
-echo "To skip hooks temporarily, use: git push --no-verify"
+URL="https://github.com/astral-sh/ruff/releases/download/$VER/ruff-$TRIPLE.tar.gz"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+curl -fsSL "$URL" -o "$TMP/ruff.tar.gz"
+curl -fsSL "$URL.sha256" -o "$TMP/ruff.sha256"
+want="$(awk '{print $1}' "$TMP/ruff.sha256")"
+got="$(sha256sum "$TMP/ruff.tar.gz" 2>/dev/null | awk '{print $1}' || shasum -a 256 "$TMP/ruff.tar.gz" | awk '{print $1}')"
+[ -n "$want" ] && [ "$want" = "$got" ] || { echo "ruff download: sha256 $got, release says $want" >&2; exit 1; }
+tar -xzf "$TMP/ruff.tar.gz" -C "$TMP"
+mkdir -p "$DEST"
+install -m 755 "$(find "$TMP" -type f -name ruff | head -1)" "$DEST/ruff"
+echo "ruff $VER: $DEST/ruff ($("$DEST/ruff" --version))"

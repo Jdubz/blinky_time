@@ -55,7 +55,7 @@ venv/bin/python -m pytest tests/
 **blinky-console:**
 ```bash
 cd blinky-console
-npm install          # dependencies and git hooks (husky)
+npm install          # dependencies (and points git at the repo hooks: ../scripts/install-hooks.sh)
 npm run dev          # dev server with hot reload
 npm run test         # unit tests
 npm run lint

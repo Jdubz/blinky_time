@@ -36,7 +36,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "httpx>=0.27",           # FastAPI TestClient async support
     "mypy>=1.11,<1.20",  # 1.20.0 compiled mypyc builds segfault (https://github.com/python/mypy/issues/19353)
-    "ruff>=0.7",
+    "ruff==0.17.6",  # one pin: CI and the git hooks (scripts/fast_checks.sh --ruff-version)
 ]
 
 [project.scripts]

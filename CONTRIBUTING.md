@@ -22,7 +22,7 @@ Setup and tests for each part:
 | Part | Setup | Tests |
 |------|-------|-------|
 | blinky-server | `cd blinky-server && python -m venv venv && venv/bin/pip install -e '.[dev,ble]'` | `venv/bin/python -m pytest tests/` |
-| blinky-console | `cd blinky-console && npm install` (also installs the git hooks) | `npm run test`, `npm run lint` |
+| blinky-console | `cd blinky-console && npm install` (git hooks: `./scripts/install-hooks.sh`) | `npm run test`, `npm run lint` |
 | test box scripts | the server's venv | `pytest scripts/testbox/test_deploy.py scripts/testbox/test_staging.py` |
 | ml-training | see `ml-training/README.md` | `python -m pytest tests/` in `ml-training/` |
 
