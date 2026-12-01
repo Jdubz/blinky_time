@@ -87,6 +87,17 @@ def report(**extra: Any) -> dict[str, Any]:
     }
 
 
+def test_the_score_line_has_each_scored_platforms_audio_path() -> None:
+    """Each scored chip's path by its platform (its score's audioStart): the ESP32-S3 has its
+    own calibration, so its scores mustn't be recorded at the nRF52840's (review of #531)."""
+    r = report()
+    scores = r["validation"]["results"][0]["scores"]
+    scores["CHIP"]["audioStart"] = {"pathMs": 55.0, "platform": "nrf52840"}
+    scores["S3CHIP"] = {"drums": {}, "audioStart": {"pathMs": 35.0, "platform": "esp32s3"}}
+    rec = staging.score_record(r)
+    assert rec["audioPathMsByPlatform"] == {"nrf52840": 55.0, "esp32s3": 35.0}
+
+
 def test_the_score_line_has_the_run_build_tempo_and_health() -> None:
     rec = staging.score_record(report())
     assert rec["run"] == "job1" and rec["build"] == "h" * 40 and "release" not in rec

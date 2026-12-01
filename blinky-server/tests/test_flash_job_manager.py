@@ -2471,6 +2471,52 @@ async def test_a_release_hold_survives_usb_re_enumeration(
     assert device.state is DeviceState.CONNECTED
 
 
+@pytest.mark.asyncio
+async def test_the_reconnect_loop_leaves_an_in_flight_device_alone(
+    fleet: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery skips a device a flash job holds and leaves it DISCONNECTED; the reconnect
+    loop used to open its port anyway ~10 s later, before the write's own hold was taken
+    (review of #530). It waits until the job is no longer in flight."""
+    from blinky_server.device import manager as mgr_mod
+    from blinky_server.device.device import Device, DeviceState
+    from blinky_server.transport.discovery import DiscoveredDevice
+
+    from .mock_transport import MockTransport
+
+    sn = "AABBCCDDEEFF0013"
+    transport = MockTransport(transport_type="serial")
+    device = Device(
+        device_id=sn,
+        port="/dev/ttyACM0",
+        platform="nrf52840",
+        transport=transport,  # type: ignore[arg-type]
+    )
+    device.state = DeviceState.DISCONNECTED
+    fleet._devices[sn] = device
+    disc = DiscoveredDevice(
+        device_id=sn, platform="nrf52840", transport_type="serial", address="/dev/ttyACM0"
+    )
+    fleet._device_discovery[sn] = disc
+    monkeypatch.setattr("blinky_server.transport.discovery.discover_serial_devices", lambda: [disc])
+    opened: list[MockTransport] = []
+
+    def fake_create_transport(d: DiscoveredDevice) -> Any:
+        opened.append(MockTransport(transport_type="serial"))
+        return opened[-1]
+
+    monkeypatch.setattr(mgr_mod, "_create_transport", fake_create_transport)
+
+    fleet._device_in_flight.add(fleet.resolve_canonical(sn))
+    await fleet._reconnect_disconnected()
+    assert device.state is DeviceState.DISCONNECTED
+    assert opened == [] and not transport.is_connected  # the port was never touched
+
+    fleet._device_in_flight.discard(fleet.resolve_canonical(sn))
+    await fleet._reconnect_disconnected()
+    assert device.state is DeviceState.CONNECTED
+
+
 # --- USB bootloader (usb_dfu) recovery --------------------------------------
 
 
