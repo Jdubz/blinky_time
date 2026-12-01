@@ -22,7 +22,7 @@ The NAS's RAID is production's only redundant backup: read from the archive, nev
 
 `gpu_task` inputs are object-store key prefixes, never host paths, and nothing reads the data over ssh.
 
-- `datasets/blinky-corpus/`: `audio/fma` (6,093 mp3s), the label sets, and `rir`/`noise`/`calibration` (my-spark #1545). A job that declares it gets a copy in its workspace.
+- `datasets/blinky-corpus/`: `audio/<id>.mp3` (6,093 mp3s, FMA-medium's 30 s clips, flat; `MANIFEST.json` lists every key), the label sets, and `rir`/`noise`/`calibration` (my-spark #1545). A job that declares it gets a copy in its workspace.
 - `datasets/blinky-stems/htdemucs/`: the 172 GB archive stems, copied as-is with a manifest (my-spark #1558), laid out `<track>/<stem>.wav`. Not re-separated: that would spend about 9 h of GPU and replace the stems the existing `kick_weighted` labels came from.
 - `blinky/stems/<model>/`: output of the Spark `separate` job, for tracks the archive lacks or a new separator. Never reaped.
 

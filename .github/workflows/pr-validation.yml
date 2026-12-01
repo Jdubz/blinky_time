@@ -324,6 +324,13 @@ jobs:
       working-directory: ml-training
       run: python -m pytest -v tests/test_drum_label_suite.py
 
+    - name: ADTOF refined labels (decoder check, the Spark job's resume, the bundle)
+      # Version-2 labels from blinky-corpus's blinky_scoring.adtof_refine (the corpus submodule), the
+      # gpu_task entry point adtof_corpus_job.py under the worker's environment, and its code bundle.
+      # The real-model test skips here: it runs in the adtof-labeler job.
+      working-directory: ml-training
+      run: python -m pytest -v tests/test_adtof_refined.py
+
   adtof-labeler:
     name: ADTOF drum labeler (#284)
     # The labels' generator: ADTOF's Frame_RNN through the PyTorch port, pinned, as the Spark's
@@ -361,6 +368,12 @@ jobs:
       env:
         BLINKY_REQUIRE_ADTOF: "1"
       run: python -m pytest -v tests/test_drum_label_suite.py -k adtof
+
+    - name: Refined labels from the real model match the corpus's stored activations
+      working-directory: ml-training
+      env:
+        BLINKY_REQUIRE_ADTOF: "1"
+      run: python -m pytest -v tests/test_adtof_refined.py -k real_adtof
 
     - name: The committed evidence is ADTOF's
       # Re-scores ADTOF on the synthetic set and edm/'s 18 mixes. A difference means

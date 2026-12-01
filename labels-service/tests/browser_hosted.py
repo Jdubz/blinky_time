@@ -47,7 +47,10 @@ def main() -> None:
             if time.monotonic() > deadline:
                 check(False, "the API answered within 180 s")
             time.sleep(2)
-    stem = next(t["stem"] for t in tracks if not t["has_human"])
+    # A track with no human file, else an untouched draft: since the reviewer's autosave every corpus
+    # track has a human file, most of them drafts nobody has reviewed.
+    stem = next((t["stem"] for t in tracks if not t["has_human"]), None) or next(
+        t["stem"] for t in tracks if not t["complete"] and not t["reviewed_share"])
 
     errors: list[str] = []
     with sync_playwright() as p:

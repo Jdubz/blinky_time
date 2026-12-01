@@ -75,7 +75,10 @@ def main() -> None:
                extra={"Access-Control-Request-Method": "POST"})[0] == 403, "CORS refused for another origin")
 
     tracks = call("GET", "/api/tracks")[2]["tracks"]
-    stem = next(t["stem"] for t in tracks if not t["has_human"])
+    # A track with no human file, else an untouched draft: since the reviewer's autosave every corpus
+    # track has a human file, most of them drafts nobody has reviewed.
+    stem = next((t["stem"] for t in tracks if not t["has_human"]), None) or next(
+        t["stem"] for t in tracks if not t["complete"] and not t["reviewed_share"])
     t = call("GET", f"/api/track?stem={stem}")[2]
     base = {"audio_sha256": t["audio_sha256"], "duration": t["manifest_duration"]}
     h1, h2 = t["onsets"][0]["id"], t["onsets"][1]["id"]

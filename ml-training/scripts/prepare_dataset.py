@@ -824,6 +824,10 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
             kw_data = json.load(f)
         if kw_data.get("skipped"):
             return []
+        # Labels that record their decoder (ADTOF refined, version 2) must have read the audio exactly as
+        # this prep does, or every label sits an mp3 encoder delay off the mel frames.
+        from scripts.adtof_labels import check_decoder
+        check_decoder(kw_data.get("generator"))
         n_ks = kw_data.get("kick_count", 0) + kw_data.get("snare_count", 0)
         if n_ks < 10:
             print(f"  WARNING: Skipping {audio_path.stem}: only {n_ks} kick+snare events "
@@ -966,6 +970,8 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
             )
         with open(kw_path) as f:
             kw_data = json.load(f)
+        from scripts.adtof_labels import check_decoder
+        check_decoder(kw_data.get("generator"))
         # Build per-instrument time/type arrays (used later by make_instrument_targets)
         beat_times = np.array([o["time"] for o in kw_data["onsets"]])
         beat_types = [o["type"] for o in kw_data["onsets"]]
@@ -989,6 +995,8 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
         if kw_path.exists() and len(beat_times) > 0:
             with open(kw_path) as f:
                 kw_data = json.load(f)
+            from scripts.adtof_labels import check_decoder
+            check_decoder(kw_data.get("generator"))
             kw_times = np.array([o["time"] for o in kw_data["onsets"]])
             kw_types = [o["type"] for o in kw_data["onsets"]]
             if len(kw_times) > 0:
