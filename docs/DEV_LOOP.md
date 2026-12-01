@@ -137,7 +137,7 @@ The bench release gate's limits that don't block on the box yet (owner, 2026-11-
 | Rule | Limit | Measured | Waits on |
 |---|---|---|---|
 | `frame_time` (**block**) | longest frame ≤ 50 ms in every 5 s loop window | every `json info` read of the run | — |
-| `fps` (**block**) | ≥ 60 in every window; a chip on a hardware frame clock (`frameClockHz` in `json info`, the ESP32-S3's 60 fps clock) ≥ 59.5 instead, since an exact 60 Hz reads 59.98–60.02 (the floor is the threshold, never the reported clock: a slower clock still fails) | the same reads | — |
+| `fps` (**block**) | ≥ 60 in every window; a chip on a hardware frame clock (`frameClockHz` in `json info`, the ESP32-S3's 60 fps clock) ≥ 59.9 instead, since an exact 60 Hz reads 59.98–60.02 and one missed frame slot in a 5 s window reads 59.80 (the floor is the threshold, never the reported clock: a slower clock still fails) | the same reads | — |
 | `frames_late` | no growth in `framesLate` across the run: frame-clock slots with no new frame, so a repeated frame (owner, 2026-11-30: exactly 60 fps); free-running firmware has no data | the same reads | — |
 | `overrun_growth` (**block**) | no `audioOverruns` growth across the run | the same reads | — |
 | `stream_dropped` | no stream line skipped (`streamDropped` growth across the run; firmware since blinky-firmware#85, older firmware: no data) | the same reads | — |

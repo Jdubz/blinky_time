@@ -343,6 +343,11 @@ def test_a_frame_clocked_chip_passes_fps_at_its_clock_not_at_least_60() -> None:
     assert got["status"] == strict_rules.PASS and got["worst"] == 59.98
     assert got["frame_clock_hz"] == 60.0
     assert rows([clocked(T0, 59.0, 0)])["fps"]["status"] == strict_rules.WARNED  # too slow
+    # One missed frame slot in a 5 s window (300 frames over 5017 ms) reads 59.80: it fails.
+    # Rounding alone (59.98, a millisecond over 5 s) passes (review of #535).
+    assert rows([clocked(T0, 59.8, 0)])["fps"]["status"] == strict_rules.WARNED
+    assert rows([clocked(T0, 59.6, 0)])["fps"]["status"] == strict_rules.WARNED
+    assert rows([clocked(T0, 59.98, 0)])["fps"]["status"] == strict_rules.PASS
     # A slower clock that keeps up still fails: the floor is the rule's threshold, never the
     # rate the firmware reports (review of #533).
     slow = {**win(T0, fps=30.0), "frame_clock_hz": 30.0, "frames_late": 0}
