@@ -31,7 +31,7 @@ The ESP32-S3's second core is the only place an NN is being considered (blinky-f
 | Item | State |
 |---|---|
 | [#305](https://github.com/Jdubz/blinky_time/issues/305) Submit training as a `gpu_task` | Open, paused. The client is built and tested; the platform side is ready (my-spark #1550 closed). Resumes for the ESP32-S3 or once blinky-corpus#4 gives a reason to expect a model to beat flux. |
-| [#324](https://github.com/Jdubz/blinky_time/issues/324) Drum labels from GPU-runnable transcription models | Open. ADTOF (PyTorch port) is the baseline; the label move waits until labels are needed again. |
+| [#324](https://github.com/Jdubz/blinky_time/issues/324) Drum labels from GPU-runnable transcription models | Labels made (2026-12-01): ADTOF generator v2 on all 6,093 clips (#539, `ml-training/scripts/adtof_corpus_submit.py`), refined with V2 only; the evidence and the flags are in blinky-corpus `docs/DRUM_LABEL_FINDINGS.md`. Next: the three-way training comparison (ROADMAP, P1). |
 | [blinky-corpus#4](https://github.com/Jdubz/blinky-corpus/issues/4) Hand-curated ground truth for edm/ | Open (owner). Tooling is done (`ml-training/tools/label-reviewer/`, `.onsets_human.json` overlays); curation isn't. |
 | [#284](https://github.com/Jdubz/blinky_time/issues/284) Late, mislabelled drum labels | Closed: the generator was replaced by ADTOF. Corpus labels made before that are not training targets. |
 | [#288](https://github.com/Jdubz/blinky_time/issues/288) Spark submit/poll client | Closed: done, in blinky-server (`blinky_server/spark/`). |
