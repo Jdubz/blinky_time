@@ -824,6 +824,10 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
             kw_data = json.load(f)
         if kw_data.get("skipped"):
             return []
+        # Labels that record their decoder (ADTOF refined, version 2) must have read the audio exactly as
+        # this prep does, or every label sits an mp3 encoder delay off the mel frames.
+        from scripts.adtof_labels import check_decoder
+        check_decoder(kw_data.get("generator"))
         n_ks = kw_data.get("kick_count", 0) + kw_data.get("snare_count", 0)
         if n_ks < 10:
             print(f"  WARNING: Skipping {audio_path.stem}: only {n_ks} kick+snare events "
