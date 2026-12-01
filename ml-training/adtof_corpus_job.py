@@ -7,6 +7,11 @@ Environment (the gpu_task contract, my-spark api.md):
   SPARK_INPUT_AUDIO*    the clips, <id>.mp3: one or more narrow prefixes of datasets/blinky-corpus/audio/
                         (inputs named audio, audio_2, ...)
   SPARK_INPUT_STEMS*    optional: HT-Demucs stems, <id>/drums.wav, for the stem_missing flag
+
+The platform stages each input relative to its key prefix, so a prefix that ends inside a name
+(audio/0101 for 010100.mp3 ... 010199.mp3) strips those characters from the staged names (00.mp3).
+`--prefix NAME=REST` gives them back: the clip id is REST plus the staged name (adtof_corpus_submit.py
+passes one per input).
   SPARK_OUTPUT_LABELS   published: <id>.kick_weighted.json, <id>.act.npz, PROVENANCE.json
   SPARK_CHECKPOINT_DIR  finished clips are kept here, so a preempted run resumes where it was
 
@@ -14,7 +19,7 @@ Per clip: the version-2 labels (V2 applied, every change and flag recorded), the
 (float16, and the stem's beside them), the copied picker's parity with adtof-pytorch's own, and the
 wall time. `STEP n/total` per clip; SIGTERM exits 42 after the clip in hand (each write is atomic).
 
-    python3 adtof_corpus_job.py [--limit N]
+    python3 adtof_corpus_job.py [--prefix audio=0101 ...] [--limit N]
 """
 
 from __future__ import annotations
@@ -39,15 +44,16 @@ def _on_term(*_: object) -> None:
     _stop = True
 
 
-def input_dirs(prefix: str) -> list[Path]:
-    """Every staged input whose name starts with prefix (SPARK_INPUT_AUDIO, SPARK_INPUT_AUDIO_2, ...)."""
+def input_dirs(prefix: str) -> list[tuple[str, Path]]:
+    """Every staged input whose name starts with prefix, as (input name, dir): SPARK_INPUT_AUDIO is
+    "audio", SPARK_INPUT_AUDIO_2 is "audio_2"."""
     out = []
     for k in sorted(os.environ):
         if k == prefix or k.startswith(prefix + "_"):
             p = Path(os.environ[k])
             if not p.is_dir():
                 raise SystemExit(f"{k}={p} is not a directory")
-            out.append(p)
+            out.append((k[len("SPARK_INPUT_"):].lower(), p))
     return out
 
 
@@ -57,32 +63,40 @@ def atomic_write(path: Path, data: bytes) -> None:
     tmp.replace(path)
 
 
-def clips(audio: list[Path]) -> list[Path]:
-    found = sorted((p for d in audio for p in d.rglob("*.mp3")), key=lambda p: p.stem)
+def clips(audio: list[tuple[str, Path]], rest: dict[str, str]) -> list[tuple[str, Path]]:
+    """(clip id, file) for every mp3: the id is the input's stripped prefix plus the staged name."""
+    found = []
+    for name, d in audio:
+        for f in d.rglob("*.mp3"):
+            rel = f.relative_to(d).with_suffix("").as_posix()
+            if "/" in rel:
+                raise SystemExit(f"{f}: clips are flat <id>.mp3, not in subdirectories")
+            found.append((rest.get(name, "") + rel, f))
     if not found:
-        raise SystemExit(f"no .mp3 under {[str(d) for d in audio]}")
-    names = [p.stem for p in found]
-    if len(set(names)) != len(names):
-        raise SystemExit("duplicate clip names across the audio inputs")
-    return found
+        raise SystemExit(f"no .mp3 under {[str(d) for _, d in audio]}")
+    ids = [i for i, _ in found]
+    if len(set(ids)) != len(ids):
+        raise SystemExit("duplicate clip ids across the audio inputs")
+    return sorted(found)
 
 
-def stem_for(stems: list[Path], name: str) -> Path:
-    for d in stems:
-        for f in (d / name / "drums.wav", d / "htdemucs" / name / "drums.wav"):
-            if f.is_file():
-                return f
-    raise FileNotFoundError(f"{name}: no drums.wav under any stems input")
+def stem_index(stems: list[tuple[str, Path]], rest: dict[str, str]) -> dict[str, Path]:
+    """clip id -> its drums.wav: the input's stripped prefix plus the staged directory (<id>/drums.wav)."""
+    out = {}
+    for name, d in stems:
+        for f in d.rglob("drums.wav"):
+            rel = f.parent.relative_to(d).as_posix()
+            out[rest.get(name, "") + ("" if rel == "." else rel)] = f
+    return out
 
 
-def label_one(src: Path, stems: list[Path], done: Path) -> dict:
+def label_one(clip: str, src: Path, stem: Path | None, done: Path) -> dict:
     import io
 
     import numpy as np
     from scripts import adtof_labels as A
 
     t0 = time.monotonic()
-    stem = stem_for(stems, src.stem) if stems else None
     doc, act, stem_act = A.refined_labels(src, stem)
     if act is not None:
         buf = io.BytesIO()
@@ -91,9 +105,9 @@ def label_one(src: Path, stems: list[Path], done: Path) -> dict:
         if stem_act is not None:
             arrays["stem_act"] = stem_act.astype(np.float16)
         np.savez_compressed(buf, **arrays)
-        atomic_write(done / f"{src.stem}.act.npz", buf.getvalue())
+        atomic_write(done / f"{clip}.act.npz", buf.getvalue())
     doc["wall_seconds"] = round(time.monotonic() - t0, 3)
-    atomic_write(done / f"{src.stem}.kick_weighted.json", (json.dumps(doc) + "\n").encode())
+    atomic_write(done / f"{clip}.kick_weighted.json", (json.dumps(doc) + "\n").encode())
     return doc
 
 
@@ -120,35 +134,47 @@ def summarise(done: Path, names: list[str]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--limit", type=int, default=0, help="label only the first N clips (a pilot)")
+    ap.add_argument("--prefix", action="append", default=[], metavar="NAME=REST",
+                    help="the characters an input's key prefix strips from its staged names")
     a = ap.parse_args(argv)
     signal.signal(signal.SIGTERM, _on_term)
     audio = input_dirs("SPARK_INPUT_AUDIO")
     if not audio:
         raise SystemExit("no SPARK_INPUT_AUDIO*: run as a Spark gpu_task (see the docstring)")
     stems = input_dirs("SPARK_INPUT_STEMS")
+    rest = {}
+    for item in a.prefix:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            raise SystemExit(f"--prefix {item!r}: expected NAME=REST")
+        rest[name] = value
     raw_out, raw_ckpt = os.environ.get("SPARK_OUTPUT_LABELS", ""), os.environ.get("SPARK_CHECKPOINT_DIR", "")
     if not raw_out.strip() or not raw_ckpt.strip():
         raise SystemExit("SPARK_OUTPUT_LABELS and SPARK_CHECKPOINT_DIR must be set")
     out, ckpt = Path(raw_out), Path(raw_ckpt)
     done = ckpt / "labels"
     done.mkdir(parents=True, exist_ok=True)
-    todo = clips(audio)
+    todo = clips(audio, rest)
     if a.limit:
         todo = todo[:a.limit]
-    names = [p.stem for p in todo]
+    names = [i for i, _ in todo]
+    stem_of = stem_index(stems, rest) if stems else {}
+    missing = [i for i in names if stems and i not in stem_of]
+    if missing:
+        raise SystemExit(f"{len(missing)} clip(s) have no drums.wav under the stems inputs, e.g. {missing[:3]}")
     total = len(todo)
     print(f"STEP 0/{total} clips from {len(audio)} input(s); stems: {bool(stems)}", flush=True)
 
     from scripts import adtof_labels as A  # torch-free import; the model loads on the first clip
 
     t_run = time.monotonic()
-    for i, src in enumerate(todo, 1):
-        if (done / f"{src.stem}.kick_weighted.json").exists():
-            print(f"STEP {i}/{total} {src.stem} (done before)", flush=True)
+    for i, (clip, src) in enumerate(todo, 1):
+        if (done / f"{clip}.kick_weighted.json").exists():
+            print(f"STEP {i}/{total} {clip} (done before)", flush=True)
             continue
-        doc = label_one(src, stems, done)
+        doc = label_one(clip, src, stem_of.get(clip), done)
         r = doc.get("refinement") or {}
-        print(f"STEP {i}/{total} {src.stem} snares {r.get('v0_snare_count')}->{doc['snare_count']} "
+        print(f"STEP {i}/{total} {clip} snares {r.get('v0_snare_count')}->{doc['snare_count']} "
               f"gated={r.get('gated')} {doc['wall_seconds']}s", flush=True)
         if _stop:
             print(f"SIGTERM: {i}/{total} done, exiting {PREEMPTED} to resume", flush=True)

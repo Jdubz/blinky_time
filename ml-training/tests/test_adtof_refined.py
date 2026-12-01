@@ -79,10 +79,11 @@ def test_refined_labels_are_corpus_refine_on_the_activations(monkeypatch):
 
 
 def _job_env(tmp: Path, n: int) -> dict[str, str]:
+    """Staged as the platform stages audio/00: the key prefix's "00" is stripped from each name."""
     audio = tmp / "inputs" / "audio"
     audio.mkdir(parents=True)
     for i in range(n):
-        (audio / f"00{i:04d}.mp3").write_bytes(b"not audio: refined_labels is stubbed")
+        (audio / f"{i:04d}.mp3").write_bytes(b"not audio: refined_labels is stubbed")
     return {"SPARK_INPUT_AUDIO": str(audio), "SPARK_OUTPUT_LABELS": str(tmp / "out"),
             "SPARK_CHECKPOINT_DIR": str(tmp / "ckpt"), "SPARK_JOB_ID": "test"}
 
@@ -110,7 +111,7 @@ def test_the_job_labels_every_clip_publishes_and_records_provenance(tmp_path, mo
     for k, v in _job_env(tmp_path, 3).items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(J, "_stop", False)
-    assert J.main([]) == 0
+    assert J.main(["--prefix=audio=00"]) == 0
     out = tmp_path / "out"
     assert sorted(p.name for p in out.glob("*.kick_weighted.json")) == [f"00{i:04d}.kick_weighted.json" for i in range(3)]
     assert len(list(out.glob("*.act.npz"))) == 3
@@ -119,7 +120,7 @@ def test_the_job_labels_every_clip_publishes_and_records_provenance(tmp_path, mo
     prov = json.loads((out / "PROVENANCE.json").read_text())
     assert prov["generator"]["version"] == 2 and prov["generator"]["refine"]["automatic"] == ["V2"]
     assert prov["summary"]["clips"] == 3 and prov["summary"]["stock_parity_matched_port_copy"]["snare"] == [15, 15, 15]
-    assert calls == ["000000", "000001", "000002"]
+    assert calls == ["0000", "0001", "0002"]  # refined_labels sees the staged files
 
 
 def test_sigterm_exits_42_after_the_clip_in_hand_and_the_rerun_resumes(tmp_path, monkeypatch):
@@ -129,11 +130,11 @@ def test_sigterm_exits_42_after_the_clip_in_hand_and_the_rerun_resumes(tmp_path,
     for k, v in _job_env(tmp_path, 3).items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(J, "_stop", True)  # SIGTERM arrived during the first clip
-    assert J.main([]) == J.PREEMPTED
-    assert calls == ["000000"] and not (tmp_path / "out").exists()
+    assert J.main(["--prefix=audio=00"]) == J.PREEMPTED
+    assert calls == ["0000"] and not (tmp_path / "out").exists()
     monkeypatch.setattr(J, "_stop", False)
-    assert J.main([]) == 0
-    assert calls == ["000000", "000001", "000002"]  # the first clip is not labelled again
+    assert J.main(["--prefix=audio=00"]) == 0
+    assert calls == ["0000", "0001", "0002"]  # the first clip is not labelled again
 
 
 def test_a_job_without_its_inputs_refuses_to_start(tmp_path, monkeypatch):
@@ -216,3 +217,19 @@ def test_job_state_records_terminal_outcomes_and_survives_pruning(tmp_path, monk
     assert S.job_state(Fake({"b": None}), {"job_id": "b"}, {}) == "unknown"
     assert S.job_state(Fake({"c": "running"}), {"job_id": "c"}, outcomes) == "running"
     assert len(S.ledger()) == 1  # a live state isn't recorded
+
+
+def test_stripped_prefixes_give_back_the_clip_ids_and_their_stems(tmp_path, monkeypatch):
+    """audio/0101 stages 010100.mp3 as 00.mp3 and stems/0101 stages 010100/drums.wav as 00/drums.wav."""
+    import adtof_corpus_job as J
+    a, s2 = tmp_path / "a", tmp_path / "s"
+    (a).mkdir()
+    (a / "00.mp3").write_bytes(b"x")
+    (a / "57.mp3").write_bytes(b"x")
+    for d in ("00", "57"):
+        (s2 / d).mkdir(parents=True)
+        (s2 / d / "drums.wav").write_bytes(b"x")
+    rest = {"audio": "0101", "stems": "0101"}
+    assert [i for i, _ in J.clips([("audio", a)], rest)] == ["010100", "010157"]
+    idx = J.stem_index([("stems", s2)], rest)
+    assert sorted(idx) == ["010100", "010157"] and idx["010157"] == s2 / "57" / "drums.wav"

@@ -160,9 +160,13 @@ def submit(c, prefixes: list[str], stems: bool, limit: int, name: str | None, b:
     if stems:
         inputs.update({("stems" if i == 0 else f"stems_{i + 1}"): STEMS_PREFIX + p for i, p in enumerate(prefixes)})
     key = batch_key(b["sha256"], prefixes, stems, limit)
+    # Staging strips each input's key prefix from the names (audio/0101 -> 010100.mp3 arrives as 00.mp3):
+    # the job puts it back.
+    args = [f"--prefix={name}={key_prefix.rsplit('/', 1)[1]}" for name, key_prefix in inputs.items()]
+    args += ["--limit", str(limit)] if limit else []
     resp = c.submit({"type": "gpu_task",
                      "payload": {"code": code, "entry_point": ENTRY_POINT,
-                                 "args": ["--limit", str(limit)] if limit else [],
+                                 "args": args,
                                  "inputs": inputs, "outputs": {"labels": True}, "runtime": RUNTIME,
                                  "output_prefix": OUTPUT_PREFIX},
                      "memory_estimate_gb": MEMORY_GB, "priority": PRIORITY, "idempotency_key": key,
