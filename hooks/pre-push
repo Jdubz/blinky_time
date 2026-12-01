@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Pre-push: for every pushed branch, the fast CI checks on everything it changes
-# (scripts/fast_checks.sh, which also catches commits made with --no-verify), mypy where this
-# machine has the server's venv, and the console's checks when the push touches the console.
+# Pre-push: for every pushed branch, the fast CI checks on everything it changes, as pushed
+# (scripts/fast_checks.sh checks the pushed commit's tree; it also catches commits made with
+# --no-verify), mypy where this machine has the server's venv, and the console's checks when
+# the push touches the console.
 # Install with scripts/install-hooks.sh. Bypass once with `git push --no-verify` (every CI
 # failure the hook would have caught is a wasted round trip).
 
@@ -21,7 +22,9 @@ fi
 
 while read -r _local_ref local_sha _remote_ref remote_sha; do
     [ "$local_sha" = "$ZERO" ] && continue # a branch deletion
-    if [ "$remote_sha" = "$ZERO" ]; then
+    # A new branch, or a remote tip this repo doesn't have (pushed from elsewhere, not
+    # fetched): everything since the branch left origin/master.
+    if [ "$remote_sha" = "$ZERO" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
         base="$(git merge-base origin/master "$local_sha" 2>/dev/null || echo origin/master)"
     else
         base="$remote_sha"
