@@ -94,7 +94,7 @@ Code reads the location from config and never has a default address.
   - `health --minutes N`;
   - `validate --tracks …`;
   - `pace`;
-  - `camera --tracks …` (`dev.py try --camera`: the existing `camera_review.py`, which submits its own validation job);
+  - `camera --tracks …` (`dev.py try --camera`: the existing `camera_review.py`, which submits its own validation job; a secondary review, never a gate, so a review that can't run, such as a chip with no region map, is a line in the report and never changes the run's verdict);
   - `commands …` (no reboot or config write: those aren't checks).
 
   These are the staging suite's own functions; the suite becomes the "everything" set. A durable job (`test.dev-run`): the audio lock and the LEDs lit for the whole run, runtime settings restored once at the start (so a `commands` check's `set` holds for the checks after it), streaming only while a track plays. No reboot and the end-of-run asserts (no `[ASSERT]`/`[FALLBACK]`) set pass/fail; the strict rules (below) warn; scores are reported, never gating.
@@ -105,7 +105,7 @@ Code reads the location from config and never has a default address.
   - `fetch BUILD_ID [--out DIR]`: the build's package files (e.g. the ESP32-S3 app, to sign with the bench key);
   - `flash BUILD_ID [--otam FILE]` (`--otam`: ESP32-S3s take the build's app by signed OTA with that manifest);
   - `test <checks>`: `info`, `health[=MIN]`, `validate=a,b`, `pace`, `cmd=c1;c2`; `test --hw`: the hardware checks on the chip as it is (`POST /api/dev/hardware-checks`);
-  - `try [REF] [--hw] [--tracks a,b] [--health MIN] [--pace] [--camera] [--wip]`: the one command (`--hw`: the hardware checks after the flash). It enters dev mode itself if needed and says so, builds, flashes, runs the info check plus the ones asked for, and prints a short report (version, flash result, each check, the info timers). The box stays in dev mode afterwards.
+  - `try [REF] [--hw] [--tracks a,b] [--health MIN] [--pace] [--camera] [--wip]`: the one command (`--hw`: the hardware checks after the flash). It enters dev mode itself if needed and says so, builds, flashes, runs the info check plus the ones asked for, and prints a short report (version, flash result, each check, the info timers). `--device` takes a chip's id or a unique prefix of it, as the server does. The box stays in dev mode afterwards.
 - **No push needed.** `dev.py` sends an unpushed commit as a git bundle of `<base>..<sha>`, where base is the merge-base with a fetched `origin/staging` (or `origin/master`). If the service answers 409 (it lacks the base), it tries the merge-base with the other branch, then says what to push. A commit already on a branch goes by sha.
 - **`--wip`.** A dirty tree is refused, unless `--wip`: the working tree, untracked files that git doesn't ignore included, becomes a throwaway commit on HEAD, through a temporary index and `git commit-tree -p HEAD`, kept at `refs/dev/wip`. The branch, index and stash are never touched, and the build is still of a commit (see "Trust").
 - **The 60 s rule.** A dev deploy is refused, with Retry-After, until each target chip has run 60 s since its last reset; `dev.py` waits that out once.
@@ -137,7 +137,7 @@ The bench release gate's limits that don't block on the box yet (owner, 2026-11-
 | Rule | Limit | Measured | Waits on |
 |---|---|---|---|
 | `frame_time` (**block**) | longest frame ≤ 50 ms in every 5 s loop window | every `json info` read of the run | — |
-| `fps` (**block**) | ≥ 60 in every window; a chip on a hardware frame clock (`frameClockHz` in `json info`, the ESP32-S3's 60 fps clock) ≥ 59.5 instead, since an exact 60 Hz reads 59.98–60.02 (the floor is the threshold, never the reported clock: a slower clock still fails) | the same reads | — |
+| `fps` (**block**) | ≥ 60 in every window; a chip on a hardware frame clock (`frameClockHz` in `json info`, the ESP32-S3's 60 fps clock) ≥ 59.9 instead, since an exact 60 Hz reads 59.98–60.02 and one missed frame slot in a 5 s window reads 59.80 (the floor is the threshold, never the reported clock: a slower clock still fails) | the same reads | — |
 | `frames_late` | no growth in `framesLate` across the run: frame-clock slots with no new frame, so a repeated frame (owner, 2026-11-30: exactly 60 fps); free-running firmware has no data | the same reads | — |
 | `overrun_growth` (**block**) | no `audioOverruns` growth across the run | the same reads | — |
 | `stream_dropped` | no stream line skipped (`streamDropped` growth across the run; firmware since blinky-firmware#85, older firmware: no data) | the same reads | — |

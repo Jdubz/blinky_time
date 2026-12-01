@@ -12,12 +12,12 @@ Clone, then check out the one submodule, `corpus` (`git submodule update --init 
 
 It points `core.hooksPath` at `hooks/` and installs ruff at CI's pinned version (Astral's standalone binary, sha256-checked, in `~/.cache/blinky-tools/`; no venv). The hooks run `scripts/fast_checks.sh`, which mirrors CI's fast checks exactly, on just the changed files, so a lint or format failure never costs a CI round trip:
 
-- **pre-commit**, on the staged files, in well under a second:
+- **pre-commit**, on the staged files as staged (a snapshot of the index, so a partly staged file is checked as it will be committed), in well under a second:
   - ruff check and format for `blinky-server/` and `scripts/testbox/`, ruff check for `build-service/`;
   - shellcheck for `deploy/build-host/`;
   - the topology check;
   - blinky-console's lint-staged (eslint, prettier).
-- **pre-push**, on everything each pushed branch changes (so it also catches a commit made with `--no-verify`): the same checks, then mypy (where `blinky-server/venv` has it; the test box keeps no venvs, so CI runs it there) and the console's format, lint, typecheck and build. It also warns when the `.git` pack passes 500 MB.
+- **pre-push**, on everything each pushed branch changes, as pushed (a snapshot of the pushed commit's tree, so pushing a branch that isn't checked out checks that branch; a remote tip this clone lacks is diffed from the merge-base with `origin/master`), which also catches a commit made with `--no-verify`: the same checks, then mypy (where `blinky-server/venv` has it; the test box keeps no venvs, so CI runs it there) and the console's format, lint, typecheck and build. It also warns when the `.git` pack passes 500 MB. The snapshots live in a temporary directory, never `git stash` (shared by every worktree and session).
 
 **One pin:** ruff's version lives only in `blinky-server/pyproject.toml` (`ruff==X`). CI installs that pin, and `scripts/fast_checks.sh --ruff-version` prints it for the hooks and the build-service job. To move to a new ruff, change the pin, rerun `install-hooks.sh`, and run `scripts/fast_checks.sh --all` to see whether the new version formats anything differently.
 

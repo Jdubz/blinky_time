@@ -364,6 +364,7 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
         "lagMs": 250.0,
         "dacOffsetMs": 180.0,
         "pathMs": 70.0,
+        "platform": "nrf52840",
         "error": None,
     }
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)

@@ -492,9 +492,29 @@ def test_devices(server: Server) -> list[str]:
     ]
 
 
+def resolve_ids(listed: list[dict[str, Any]], named: list[str]) -> list[str]:
+    """Each named chip's full id, resolved the way the server resolves one
+    (``FleetManager.get_device``): the id itself, else the one id it is a prefix of. An unknown
+    or ambiguous name is an error, said before anything runs: everything after the server
+    (scores, the camera's region maps) is keyed by the full id."""
+    ids = [str(d["id"]) for d in listed]
+    out = []
+    for name in named:
+        if name in ids:
+            out.append(name)
+            continue
+        hits = [i for i in ids if i.startswith(name)]
+        if len(hits) != 1:
+            why = "matches no chip" if not hits else f"matches {len(hits)} chips: {', '.join(hits)}"
+            raise DevError(f"--device {name!r} {why} on the box")
+        out.append(hits[0])
+    return out
+
+
 def chips(server: Server, named: list[str] | None) -> list[str]:
-    """The chips named, or every test chip on the box; none is an error, said plainly."""
-    devices = named or test_devices(server)
+    """The chips named (full ids), or every test chip on the box; none is an error, said
+    plainly."""
+    devices = resolve_ids(server("GET", "/api/devices"), named) if named else test_devices(server)
     if not devices:
         raise DevError("no connected, configured test chip on the box")
     return devices
@@ -839,10 +859,12 @@ def cmd_status(server: Server) -> int:
 def camera(server: Server, devices: list[str], tracks: list[str]) -> int:
     """camera_review.py: its own validation job, the chips lit, each chip against its own grid's
     region map (CAMERA_REGIONS by device type), one review per map. A chip with no map known is
-    an error, said plainly: a wrong map finds no LEDs following anything."""
-    types = {d["id"]: d.get("device_type") for d in server("GET", "/api/devices")}
+    an error, said plainly: a wrong map finds no LEDs following anything. A chip may be named by
+    a prefix of its id, as the server takes it (resolve_ids)."""
+    listed = server("GET", "/api/devices")
+    types = {d["id"]: d.get("device_type") for d in listed}
     by_map: dict[Path, list[str]] = {}
-    for dev in devices:
+    for dev in resolve_ids(listed, devices):
         regions = CAMERA_REGIONS.get(str(types.get(dev)))
         if regions is None:
             raise DevError(f"no camera region map for {dev} (device type {types.get(dev)!r})")
@@ -859,6 +881,18 @@ def camera(server: Server, devices: list[str], tracks: list[str]) -> int:
         say("camera review (secondary, never a gate): " + " ".join(args[1:]))
         rc = rc or subprocess.run(args, check=False).returncode
     return rc
+
+
+def camera_step(server: Server, devices: list[str], tracks: list[str]) -> str:
+    """The camera review as a step of ``try``: one line for the report, whatever happens. The
+    camera is a secondary review, never a gate, so a failure to run it (no region map, the
+    review won't start) is that line, never an exception that would lose the run's report or
+    change its verdict."""
+    try:
+        rc = camera(server, devices, tracks)
+    except (DevError, OSError) as e:
+        return f"camera review: not run: {e} (not a gate)"
+    return f"camera review: {'done' if rc == 0 else f'exit {rc}'} (not a gate)"
 
 
 def cmd_try(args: argparse.Namespace, server: Server, svc: BuildService, repo: Repo) -> int:
@@ -889,8 +923,7 @@ def cmd_try(args: argparse.Namespace, server: Server, svc: BuildService, repo: R
         report += report_run(run)
         ok = bool(run.get("passed"))
         if args.camera:
-            rc = camera(server, devices, tracks)
-            report.append(f"camera review: {'done' if rc == 0 else f'exit {rc}'} (not a gate)")
+            report.append(camera_step(server, devices, tracks))
     report += report_mode(server("GET", "/api/box/mode"))
     say()
     for line in report:

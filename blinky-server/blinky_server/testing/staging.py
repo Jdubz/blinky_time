@@ -390,8 +390,14 @@ def score_record(report: dict[str, Any]) -> dict[str, Any]:
     """One line of the score record: the commit, version, corpus pin and setup, and each
     track's drum, tempo and repetition scores per device with where its lag came from."""
     rows = []
+    # The audio path each scored chip's drum scores were taken at, by its platform: each
+    # platform has its own calibration (audio_player.AUDIO_PATH_MS_BY_PLATFORM).
+    paths: dict[str, Any] = {}
     for r in (report.get("validation") or {}).get("results") or []:
         for dev, s in (r.get("scores") or {}).items():
+            start = s.get("audioStart") or {}
+            if start.get("platform"):
+                paths[str(start["platform"])] = start.get("pathMs")
             drums = s.get("drums") or {}
             tempo = s.get("tempo") or {}
             rep = s.get("repetition") or {}
@@ -416,9 +422,12 @@ def score_record(report: dict[str, Any]) -> dict[str, Any]:
         "corpus": report.get("corpus"),
         "devices": report.get("devices"),
         "limits": report.get("limits"),
-        # The rig's calibrated audio path these scores were taken at: lines scored with
-        # different values aren't compared (scripts/testbox/proposals.py, setup_key).
+        # The rig's calibrated audio path (the nRF52840's) and, per platform of a scored chip,
+        # the path its scores were taken at: lines scored with different values aren't
+        # compared (scripts/testbox/proposals.py, setup_key, which adds a platform only where
+        # it differs from audioPathMs, so lines whose chips share it keep their key).
         "audioPathMs": audio_player.audio_path_ms(),
+        "audioPathMsByPlatform": paths,
         "at": round(time.time(), 1),
         "tracks": rows,
         # Per device: the median offset and how many tracks it counted (detection_latency).

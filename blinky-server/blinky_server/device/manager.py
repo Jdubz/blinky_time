@@ -2836,6 +2836,12 @@ class FleetManager:
                     continue
                 del self._reconnect_blackout[device_id]
 
+            # A flash job owns the device: discovery leaves it DISCONNECTED and so must this
+            # loop. Its hold covers only the write itself; the steps before it (the bootloader
+            # entry, the esptool/uf2 preparation) need the port free too.
+            if self.resolve_canonical(device_id) in self._device_in_flight:
+                continue
+
             disc = self._device_discovery.get(device_id)
             if not disc:
                 continue
