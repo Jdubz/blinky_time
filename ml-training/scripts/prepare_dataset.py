@@ -970,6 +970,8 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
             )
         with open(kw_path) as f:
             kw_data = json.load(f)
+        from scripts.adtof_labels import check_decoder
+        check_decoder(kw_data.get("generator"))
         # Build per-instrument time/type arrays (used later by make_instrument_targets)
         beat_times = np.array([o["time"] for o in kw_data["onsets"]])
         beat_types = [o["type"] for o in kw_data["onsets"]]
@@ -993,6 +995,8 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
         if kw_path.exists() and len(beat_times) > 0:
             with open(kw_path) as f:
                 kw_data = json.load(f)
+            from scripts.adtof_labels import check_decoder
+            check_decoder(kw_data.get("generator"))
             kw_times = np.array([o["time"] for o in kw_data["onsets"]])
             kw_types = [o["type"] for o in kw_data["onsets"]]
             if len(kw_times) > 0:

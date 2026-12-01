@@ -126,10 +126,10 @@ def main(argv: list[str] | None = None) -> int:
     if not audio:
         raise SystemExit("no SPARK_INPUT_AUDIO*: run as a Spark gpu_task (see the docstring)")
     stems = input_dirs("SPARK_INPUT_STEMS")
-    out = Path(os.environ.get("SPARK_OUTPUT_LABELS") or "")
-    ckpt = Path(os.environ.get("SPARK_CHECKPOINT_DIR") or "")
-    if not str(out) or not str(ckpt):
+    raw_out, raw_ckpt = os.environ.get("SPARK_OUTPUT_LABELS", ""), os.environ.get("SPARK_CHECKPOINT_DIR", "")
+    if not raw_out.strip() or not raw_ckpt.strip():
         raise SystemExit("SPARK_OUTPUT_LABELS and SPARK_CHECKPOINT_DIR must be set")
+    out, ckpt = Path(raw_out), Path(raw_ckpt)
     done = ckpt / "labels"
     done.mkdir(parents=True, exist_ok=True)
     todo = clips(audio)

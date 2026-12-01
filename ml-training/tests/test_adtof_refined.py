@@ -183,3 +183,36 @@ def test_real_adtof_refined_labels_match_the_stored_activations():
         assert refine.match(a, b, 0.010) >= 0.99 * len(b) and abs(len(a) - len(b)) <= 1
     for c, (m, port, copy) in doc["stock_parity"].items():
         assert m == port == copy, (c, m, port, copy)
+
+
+def test_empty_output_or_checkpoint_variables_are_refused(tmp_path, monkeypatch):
+    import adtof_corpus_job as J
+    env = _job_env(tmp_path, 1)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("SPARK_CHECKPOINT_DIR", "")
+    with pytest.raises(SystemExit, match="must be set"):
+        J.main([])
+
+
+def test_job_state_records_terminal_outcomes_and_survives_pruning(tmp_path, monkeypatch):
+    from scripts import adtof_corpus_submit as S  # puts blinky-server on the path
+    from blinky_server.spark.client import NotFound
+    monkeypatch.setattr(S, "LEDGER", tmp_path / "ledger.jsonl")
+
+    class Fake:
+        def __init__(self, states):
+            self.states = states
+
+        def job(self, jid):
+            if self.states[jid] is None:
+                raise NotFound(jid)
+            return {"state": self.states[jid]}
+    outcomes: dict[str, str] = {}
+    assert S.job_state(Fake({"a": "succeeded"}), {"job_id": "a"}, outcomes) == "succeeded"
+    assert [r["outcome"] for r in S.ledger()] == ["succeeded"]
+    # pruned later: the recorded outcome answers; a job that ended unrecorded is unknown, not an error
+    assert S.job_state(Fake({"a": None}), {"job_id": "a"}, outcomes) == "succeeded"
+    assert S.job_state(Fake({"b": None}), {"job_id": "b"}, {}) == "unknown"
+    assert S.job_state(Fake({"c": "running"}), {"job_id": "c"}, outcomes) == "running"
+    assert len(S.ledger()) == 1  # a live state isn't recorded

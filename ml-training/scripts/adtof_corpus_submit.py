@@ -39,7 +39,7 @@ ML = Path(__file__).resolve().parents[1]
 REPO = ML.parent
 sys.path.insert(0, str(REPO / "blinky-server"))
 
-AUDIO_PREFIX = "datasets/blinky-corpus/audio/"
+AUDIO_PREFIX = "datasets/blinky-corpus/audio/"  # flat <id>.mp3 (the store's MANIFEST.json; docs/ML_STORAGE_LAYOUT.md)
 STEMS_PREFIX = "datasets/blinky-stems/htdemucs/"
 MANIFEST = "datasets/blinky-corpus/MANIFEST.json"
 OUTPUT_PREFIX = "blinky/adtof-labels-v2"
@@ -114,6 +114,25 @@ def record(row: dict) -> None:
         f.write(json.dumps(row) + "\n")
 
 
+TERMINAL = ("succeeded", "failed", "canceled")
+
+
+def job_state(c, row: dict, outcomes: dict[str, str]) -> str:
+    """A job's state from the Spark, recording a terminal one in the ledger; the recorded outcome once the
+    Spark has pruned the job (24 h after it ends), or "unknown" if it ended unrecorded."""
+    from blinky_server.spark.client import NotFound
+    if row["job_id"] in outcomes:
+        return outcomes[row["job_id"]]
+    try:
+        state = c.job(row["job_id"]).get("state") or "unknown"
+    except NotFound:
+        return "unknown"
+    if state in TERMINAL:
+        record({"t": time.time(), "job_id": row["job_id"], "outcome": state})
+        outcomes[row["job_id"]] = state
+    return state
+
+
 def manifest_clips(c) -> list[str]:
     m = json.loads(c.get_artifact(MANIFEST, 256 * 1024 * 1024))
     return sorted(f["key"][len(AUDIO_PREFIX):-4] for f in m["files"]
@@ -124,12 +143,19 @@ def batch_key(sha: str, prefixes: list[str], stems: bool, limit: int) -> str:
     return "adtof-v2-" + hashlib.sha256(json.dumps([sha, sorted(prefixes), stems, limit]).encode()).hexdigest()[:32]
 
 
-def submit(c, prefixes: list[str], stems: bool, limit: int, name: str | None) -> dict:
+def current_bundle(c) -> dict:
+    """The bundle for HEAD, uploaded once per sha (inputs/ is never reaped)."""
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         b = build_bundle(Path(tmp) / "adtof-labels-bundle.tar.gz")
-        code = next((r["code"] for r in ledger() if r.get("code_sha256") == b["sha256"]), None) \
+        b["code"] = next((r["code"] for r in ledger() if r.get("code_sha256") == b["sha256"]), None) \
             or c.upload(Path(b["path"]))
+    return b
+
+
+def submit(c, prefixes: list[str], stems: bool, limit: int, name: str | None, b: dict | None = None) -> dict:
+    b = b or current_bundle(c)
+    code = b["code"]
     inputs = {("audio" if i == 0 else f"audio_{i + 1}"): AUDIO_PREFIX + p for i, p in enumerate(prefixes)}
     if stems:
         inputs.update({("stems" if i == 0 else f"stems_{i + 1}"): STEMS_PREFIX + p for i, p in enumerate(prefixes)})
@@ -169,19 +195,33 @@ def main() -> None:
     elif a.cmd == "submit":
         print(json.dumps(submit(c, a.prefixes, a.stems, a.limit, a.name), indent=1))
     elif a.cmd == "all":
-        live = {tuple(r["prefixes"]) for r in ledger()
-                if c.job(r["job_id"]).get("state") in ("queued", "running", "succeeded")}
+        # A batch is done or in hand only for this exact bundle and options (its idempotency key): a pilot
+        # (--limit), a run without stems or an older bundle doesn't count.
+        b = current_bundle(c)
+        rows = [r for r in ledger() if "prefixes" in r]
+        outcomes = {r["job_id"]: r["outcome"] for r in ledger() if "outcome" in r}
+        live = {r["idempotency_key"] for r in rows
+                if job_state(c, r, outcomes) in ("queued", "running", "succeeded")}
         for p in sorted({x[:2] for x in manifest_clips(c)}):
-            if (p,) not in live:
-                r = submit(c, [p], a.stems, 0, None)
+            if batch_key(b["sha256"], [p], a.stems, 0) not in live:
+                r = submit(c, [p], a.stems, 0, None, b)
                 print(p, r["job_id"], r["state"], flush=True)
     elif a.cmd == "status":
-        for r in ledger():
-            j = c.job(r["job_id"])
+        from blinky_server.spark.client import NotFound
+        outcomes = {r["job_id"]: r["outcome"] for r in ledger() if "outcome" in r}
+        for r in (r for r in ledger() if "prefixes" in r):
+            try:
+                j = c.job(r["job_id"])
+            except NotFound:
+                j = {"state": outcomes.get(r["job_id"], "unknown"), "note": "pruned by the Spark"}
+            if j.get("state") in TERMINAL and r["job_id"] not in outcomes:
+                record({"t": time.time(), "job_id": r["job_id"], "outcome": j["state"]})
+                outcomes[r["job_id"]] = j["state"]
             res = j.get("result") or {}
-            print(json.dumps({"job": r["job_id"], "prefixes": r["prefixes"], "state": j.get("state"),
-                              "hold": j.get("hold_reason"), "progress": j.get("progress"),
-                              "artifacts": len(res.get("artifacts") or []), "error": (j.get("error") or "")[:300]}))
+            print(json.dumps({"job": r["job_id"], "prefixes": r["prefixes"], "stems": r["stems"], "limit": r["limit"],
+                              "state": j.get("state"), "hold": j.get("hold_reason"), "progress": j.get("progress"),
+                              "artifacts": len(res.get("artifacts") or []), "note": j.get("note"),
+                              "error": (j.get("error") or "")[:300]}))
 
 
 if __name__ == "__main__":
