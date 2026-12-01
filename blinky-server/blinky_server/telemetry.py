@@ -222,6 +222,27 @@ _INFO_FIELDS: tuple[tuple[str, str, str, float], ...] = (
     ("loopStackFree", "loop_stack_free_bytes", "Least free loop-task stack ever seen.", 1.0),
     ("onsetUs", "onset_us", "Onset path time per frame, µs.", 1.0),
     ("onsetMaxUs", "onset_max_us", "Longest onset path time per frame, µs.", 1.0),
+    # The whole audio frame (blinky-firmware#190): the mic read per update, the spectral front
+    # end and one spectral frame end to end, mean / max over the last closed 5 s window.
+    ("micUs", "mic_us", "Mic read time per audio update, µs.", 1.0),
+    ("spectralUs", "spectral_us", "Spectral front end time per frame, µs.", 1.0),
+    ("frameUs", "audio_frame_us", "One spectral frame end to end, µs.", 1.0),
+    ("frameMaxUs", "audio_frame_max_us", "Longest spectral frame end to end, µs.", 1.0),
+    ("acfSliceUs", "acf_slice_us", "Tempo work per spectral frame, µs.", 1.0),
+    # The frame clock (blinky-firmware#187): repeated frames since boot, the renderer's work per
+    # frame, the render lead, and the clock's two faults (null without the clock).
+    ("framesLate", "frames_late", "Frame-clock slots with no new frame since boot.", 1.0),
+    ("renderMaxUs", "render_max_us", "Longest render + show() in the last closed window, µs.", 1.0),
+    ("renderLeadUs", "render_lead_us", "Frame clock render lead, µs.", 1.0),
+    (
+        "pastSlotWakes",
+        "past_slot_wakes",
+        "Renders moved past a slot already gone, since boot.",
+        1.0,
+    ),
+    ("clockWaitTimeouts", "clock_wait_timeouts", "Frame clock render waits that timed out.", 1.0),
+    # The ESP32-S3's PSRAM heap (blinky-firmware#188).
+    ("psramUsed", "psram_used_bytes", "PSRAM heap in use.", 1.0),
 )
 
 
@@ -249,6 +270,18 @@ class FleetCollector(Collector):
             key: GaugeMetricFamily(f"blinky_device_{suffix}", help_, labels=["device"])
             for key, suffix, help_, _ in _INFO_FIELDS
         }
+        # Per core and per task (blinky-firmware#188, ESP32-S3): json info cpuLoad [core0, core1]
+        # and taskCpu {name: percent of one core}, each over the firmware's last 5 s window.
+        cpu = GaugeMetricFamily(
+            "blinky_device_cpu_load_percent",
+            "Busy share of each core over the firmware's last 5 s window.",
+            labels=["device", "core"],
+        )
+        task_cpu = GaugeMetricFamily(
+            "blinky_device_task_cpu_percent",
+            "The busiest tasks' share of one core over the firmware's last 5 s window.",
+            labels=["device", "task"],
+        )
         now = time.monotonic()
         for d in self._get_devices():
             state = getattr(d.state, "value", str(d.state))
@@ -274,10 +307,22 @@ class FleetCollector(Collector):
                 v = last.get(key)
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     fields[key].add_metric([d.id], float(v) * scale)
+            loads = last.get("cpuLoad")
+            if isinstance(loads, list):
+                for core, v in enumerate(loads):
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        cpu.add_metric([d.id, str(core)], float(v))
+            tasks = last.get("taskCpu")
+            if isinstance(tasks, dict):
+                for name, v in tasks.items():
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        task_cpu.add_metric([d.id, str(name)], float(v))
         yield up
         yield info
         yield info_age
         yield from fields.values()
+        yield cpu
+        yield task_cpu
 
 
 _fleet_collector: FleetCollector | None = None
