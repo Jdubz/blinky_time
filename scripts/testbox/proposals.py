@@ -150,16 +150,24 @@ LEGACY_AUDIO_PATH_MS = 45.0
 def setup_key(rec: dict[str, Any]) -> str:
     """What makes two score lines comparable besides the corpus pin: the chips, the limits and
     the rig's calibrated audio path the drum scores were taken at (a recalibration moves every
-    lag, so the stable runs again under the new one)."""
+    lag, so the stable runs again under the new one).
+
+    Each platform has its own path (blinky-server audio_player.AUDIO_PATH_MS_BY_PLATFORM): a
+    line records the path of each scored chip's platform (``audioPathMsByPlatform``, since
+    2026-11-30). The key names a platform only where its path differs from the line's
+    ``audioPathMs`` (the rig's, the nRF52840's), so a line whose chips all share that path keeps
+    the key lines had before the field existed: the nRF52840's history stays one setup, and a
+    line whose ESP32-S3 scores were taken at its own path is another."""
     path = rec.get("audioPathMs", LEGACY_AUDIO_PATH_MS)
-    return json.dumps(
-        {
-            "devices": sorted(rec.get("devices") or []),
-            "limits": rec.get("limits") or {},
-            "audioPathMs": path,
-        },
-        sort_keys=True,
-    )
+    key: dict[str, Any] = {
+        "devices": sorted(rec.get("devices") or []),
+        "limits": rec.get("limits") or {},
+        "audioPathMs": path,
+    }
+    own = {p: v for p, v in (rec.get("audioPathMsByPlatform") or {}).items() if v != path}
+    if own:
+        key["audioPathMsByPlatform"] = own
+    return json.dumps(key, sort_keys=True)
 
 
 def build_key(rec: dict[str, Any]) -> str:

@@ -273,6 +273,8 @@ def _score(data: Any, playback: Any, gt: Any, platform: str | None) -> dict[str,
         "lagMs": start["lag_ms"],
         "dacOffsetMs": start["dac_offset_ms"],
         "pathMs": start["path_ms"],
+        # Whose calibrated path pathMs is: the score record keeps it per platform (staging.py).
+        "platform": platform,
         "error": start.get("error") or start.get("note"),
     }
     return summary

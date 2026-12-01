@@ -383,6 +383,26 @@ def test_a_stable_scored_at_another_audio_path_doesnt_count() -> None:
     assert proposals.setup_key(explicit) == proposals.setup_key(legacy)
 
 
+def test_a_platforms_own_audio_path_splits_only_the_lines_it_differs_in() -> None:
+    """Each platform's chips are scored at its own path (audioPathMsByPlatform). A line whose
+    chips all share the rig's path keeps the key it had without the field (the nRF52840's
+    history stays one setup); one whose ESP32-S3 was scored at its own path is another."""
+    old = line(STABLE_SHA, 0.5, run="s", release="b217")
+    old["audioPathMs"] = 55.0
+    shared = line(STABLE_SHA, 0.5, run="s2", release="b217")
+    shared["audioPathMs"] = 55.0
+    shared["audioPathMsByPlatform"] = {"nrf52840": 55.0, "esp32s3": 55.0}
+    assert proposals.setup_key(shared) == proposals.setup_key(old)
+    own = line(STABLE_SHA, 0.5, run="s3", release="b217")
+    own["audioPathMs"] = 55.0
+    own["audioPathMsByPlatform"] = {"nrf52840": 55.0, "esp32s3": 35.0}
+    assert proposals.setup_key(own) != proposals.setup_key(old)
+    cand = line(CAND_SHA, 0.6, run="c")
+    cand["audioPathMs"] = 55.0
+    cand["audioPathMsByPlatform"] = {"nrf52840": 55.0, "esp32s3": 35.0}
+    assert make_plan([cand, old, shared, own]).base == [own]
+
+
 def test_without_repeat_runs_the_stable_is_run_again_for_the_noise_up_to_a_cap() -> None:
     cand, base = line(CAND_SHA, 0.6, run="c"), line(STABLE_SHA, 0.5, run="s", release="b217")
     p = make_plan([cand, base])
