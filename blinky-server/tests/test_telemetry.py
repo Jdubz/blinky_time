@@ -100,6 +100,32 @@ def test_device_health_comes_from_the_last_json_info() -> None:
     assert v("blinky_device_info", info) == 1
 
 
+def test_the_s3_load_and_frame_clock_fields_are_exported() -> None:
+    reg = CollectorRegistry()
+    s3 = _device(
+        last_info={
+            "cpuLoad": [27.4, 11.8],
+            "taskCpu": {"audio": 27.3, "loopTask": 10.5},
+            "frameUs": 3971,
+            "renderLeadUs": 7000,
+            "framesLate": 0,
+            "psramUsed": 79192,
+            "pastSlotWakes": None,  # null without the frame clock: no number
+        },
+        last_info_at=0.0,
+    )
+    reg.register(telemetry.FleetCollector(lambda: [s3]))
+    v = reg.get_sample_value
+    assert v("blinky_device_cpu_load_percent", {"device": s3.id, "core": "0"}) == 27.4
+    assert v("blinky_device_cpu_load_percent", {"device": s3.id, "core": "1"}) == 11.8
+    assert v("blinky_device_task_cpu_percent", {"device": s3.id, "task": "audio"}) == 27.3
+    assert v("blinky_device_audio_frame_us", {"device": s3.id}) == 3971
+    assert v("blinky_device_render_lead_us", {"device": s3.id}) == 7000
+    assert v("blinky_device_frames_late", {"device": s3.id}) == 0
+    assert v("blinky_device_psram_used_bytes", {"device": s3.id}) == 79192
+    assert v("blinky_device_past_slot_wakes", {"device": s3.id}) is None
+
+
 def test_log_lines_carry_the_trace_id_only_inside_a_span() -> None:
     f = telemetry.TraceIdFilter()
     rec = logging.LogRecord("t", logging.INFO, __file__, 1, "msg", None, None)
