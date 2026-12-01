@@ -67,10 +67,16 @@ AUDIO_PATH_MS: float | None = 55.0
 LEGACY_AUDIO_PATH_MS = 45.0
 # Per platform, where a chip's own path differs from the calibration above (which is the
 # nRF52840's): the mic front end and the analysis cadence are the platform's, so is part of
-# the path. 2026-11-30: the ESP32-S3's frame-sized mic DMA (blinky-firmware#182) made it
-# detect ~19 ms before the nRF52840; its entry is set from a measurement once that firmware
-# (and ESP-DSP's FFT, #184) is what the box runs. Until then it equals the nRF52840's.
-AUDIO_PATH_MS_BY_PLATFORM: dict[str, float] = {"esp32s3": 55.0}
+# the path.
+# - esp32s3, 2026-11-30: 34 ms. Its frame-sized mic DMA (blinky-firmware#182) and ESP-DSP's
+#   FFT (#184) make it detect earlier than the nRF52840. Measured on the box's S3 with
+#   staging 0e1e9ab5 (b211-dev-0e1e9ab5), scored at 55 ms: lagCheckMs - lagMs over 12 track
+#   runs (two rounds of 6 tracks, kickR50 >= 0.73 on all) read -17.4 to -25.6 ms, median -20.9
+#   (-20.7, sd 2.6, without one outlier: techno-minimal-01 at -76.9, the check locked onto its
+#   hats, loneHat 0.97). 55 - 20.9, rounded. docs/TEST_BOX.md, "Audio start".
+#   Re-measure when the S3's 60 fps frame clock (blinky-firmware#187) reaches staging: it
+#   changes the loop's cadence and so may move the onset stamp.
+AUDIO_PATH_MS_BY_PLATFORM: dict[str, float] = {"esp32s3": 34.0}
 
 
 def audio_path_ms(platform: str | None = None) -> float | None:
