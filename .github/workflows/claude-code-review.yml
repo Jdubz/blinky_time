@@ -148,3 +148,35 @@ jobs:
           STRUCTURED: ${{ steps.claude-review.outputs.structured_output }}
           CHANGED_FILES: ${{ steps.diff.outputs.files }}
         run: bash scripts/post-review-verdict.sh
+
+      # The review is advisory (continue-on-error above), EXCEPT for authentication. An expired Claude
+      # token silently disabled every review from ~2026-11-07 to 2026-12-01 while this job stayed green:
+      # the action ran, Claude returned `is_error: true` with zero turns, and continue-on-error hid it.
+      # So a rejected or missing token fails the job; any other review failure stays advisory.
+      - name: Fail on a Claude authentication error
+        if: ${{ !cancelled() && steps.claude-review.outcome != 'skipped' }}
+        env:
+          EXEC_FILE: ${{ steps.claude-review.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          TOKEN_SET: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          # Forks and Dependabot never receive Actions secrets: an empty token there is expected.
+          GETS_SECRETS: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+        run: |
+          renew="Renew with \`claude setup-token\`, store it in 1Password (Development, \"Anthropic API (Job Finder)\", field \"long-lived key\"), then \`gh secret set CLAUDE_CODE_OAUTH_TOKEN\` in every repo that runs this review."
+          if [ "$TOKEN_SET" != true ]; then
+            if [ "$GETS_SECRETS" = true ]; then
+              echo "::error title=Claude review: no token::The CLAUDE_CODE_OAUTH_TOKEN secret is empty or missing. $renew"
+              exit 1
+            fi
+            exit 0
+          fi
+          [ -s "$EXEC_FILE" ] || exit 0   # the action stopped before Claude ran: not an auth signal
+          # Only the final `result` message: tool output elsewhere in the log can quote any text.
+          res=$(jq -c '[.[] | select(.type == "result")] | last // {}' "$EXEC_FILE" 2>/dev/null) || exit 0
+          if jq -e '.api_error_status == 401 or .api_error_status == 403
+                    or (.is_error == true and ((.result // "") | tostring
+                        | test("Failed to authenticate|authentication_error|OAuth (access )?token|invalid x-api-key"; "i")))' \
+               <<<"$res" >/dev/null; then
+            msg=$(jq -r '(.result // "authentication error") | tostring | .[0:300]' <<<"$res")
+            echo "::error title=Claude review: token rejected::$msg. $renew"
+            exit 1
+          fi
