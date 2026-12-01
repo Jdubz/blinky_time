@@ -686,3 +686,69 @@ def test_the_camera_review_uses_each_boards_own_region_map(
     assert maps == {str(grid): "NRF", str(s3): "S3"}
     with pytest.raises(dev.DevError, match="no camera region map for ODD"):
         dev.camera(server, ["ODD"], ["trance-party"])
+
+
+def test_a_named_chip_resolves_by_prefix_as_the_server_does() -> None:
+    """The server takes a unique prefix of an id (FleetManager.get_device); dev.py resolves it
+    the same way up front, so everything keyed by the full id (scores, region maps) finds it."""
+    listed = [{"id": "0123456789ABCDEF"}, {"id": "0123FFFF"}, {"id": "90:70:69:11:F8:10"}]
+    assert dev.resolve_ids(listed, ["0123456", "90:70"]) == [
+        "0123456789ABCDEF",
+        "90:70:69:11:F8:10",
+    ]
+    assert dev.resolve_ids(listed, ["0123FFFF"]) == ["0123FFFF"]  # exact wins over prefix
+    with pytest.raises(dev.DevError, match="matches 2 chips"):
+        dev.resolve_ids(listed, ["0123"])
+    with pytest.raises(dev.DevError, match="matches no chip"):
+        dev.resolve_ids(listed, ["ZZ"])
+    box = Box("dev")
+    assert dev.chips(box, ["0123"]) == [DEV]
+
+
+def _try_args(**over: Any) -> Any:
+    args = dict(
+        ref=None, wip=False, ota_bench_key=False, note=None, preempt=False, device=None,
+        health=None, tracks="techno", pace=False, camera=False, info=False, hw=False,
+    )  # fmt: skip
+    args.update(over)
+    return dev.main.__globals__["argparse"].Namespace(**args)
+
+
+def test_try_camera_with_a_short_id_reviews_the_full_id(
+    repo: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    grid = tmp_path / "grid.npz"
+    grid.write_bytes(b"x")
+    monkeypatch.setattr(dev, "CAMERA_REGIONS", {"testbox_grid": grid})
+    runs: list[list[str]] = []
+    real = dev.subprocess.run
+
+    def run(args: list[str], **kw: Any) -> Any:
+        if str(dev.CAMERA_REVIEW) not in args:
+            return real(args, **kw)  # git, for the build
+        runs.append(args)
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr(dev.subprocess, "run", run)
+    box = Box("dev")
+    assert dev.cmd_try(_try_args(device=["0123"], camera=True), box, FakeService(), repo) == 0
+    deploy = next(c for c in box.calls if c[1] == "/api/dev/deploy")
+    assert deploy[2]["device_ids"] == [DEV]
+    assert runs and runs[0][runs[0].index("--device") + 1] == DEV
+    assert "camera review: done (not a gate)" in capsys.readouterr().out
+
+
+def test_a_camera_failure_is_a_report_line_never_the_verdict(
+    repo: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The camera is a secondary review: a missing region map (or no map for the board) is said
+    in the report, and the run's report, box-mode lines and verdict are kept (review of #536)."""
+    monkeypatch.setattr(dev, "CAMERA_REGIONS", {"testbox_grid": tmp_path / "missing.npz"})
+    box = Box("dev")
+    assert dev.cmd_try(_try_args(device=["0123"], camera=True), box, FakeService(), repo) == 0
+    out = capsys.readouterr().out
+    assert "camera review: not run: no camera region map at" in out
+    assert "verdict (health + asserts): PASSED" in out and "box: DEV mode since" in out
+    monkeypatch.setattr(dev, "CAMERA_REGIONS", {})
+    assert dev.cmd_try(_try_args(camera=True), box, FakeService(), repo) == 0
+    assert "camera review: not run: no camera region map for" in capsys.readouterr().out
