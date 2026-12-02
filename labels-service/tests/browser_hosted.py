@@ -215,6 +215,24 @@ def main() -> None:
         b.wait_for_function(f"S.onsets.length === {cp['n1']}", timeout=15000)
         check(True, "B sees the pastes within seconds")
 
+        # Copying one drum: kicks only, pasted over the bar after the last paste, replace the kicks there and
+        # leave every snare exactly where it was.
+        kc = a.evaluate(f"""(() => {{
+            const g = S.meta.suspect.grid, half = g.beat_s / 8, a0 = {a0}, bar = {bar}, t0 = a0 + 8 * bar;
+            const inSpan = (a, e, ty) => S.onsets.filter(o => o.type === ty && o.time >= a - half && o.time < e - half);
+            const snaresBefore = inSpan(t0, t0 + bar, "snare").map(o => o.time).sort((x, y) => x - y);
+            const kicksSrc = inSpan(a0, a0 + bar, "kick").length;
+            document.getElementById("copy-what").value = "kick";
+            S.region = [a0, a0 + bar]; copyPattern();
+            S.region = null; S.cursor = t0; pastePattern();
+            const snaresAfter = inSpan(t0, t0 + bar, "snare").map(o => o.time).sort((x, y) => x - y);
+            document.getElementById("copy-what").value = "both";
+            return {{ classes: S.clip.classes, kicksSrc, kicksAfter: inSpan(t0, t0 + bar, "kick").length,
+                     same: JSON.stringify(snaresBefore) === JSON.stringify(snaresAfter), nSnares: snaresAfter.length }};
+        }})()""")
+        check(kc["classes"] == ["kick"] and kc["kicksAfter"] == kc["kicksSrc"] and kc["same"],
+              f"copying kicks only replaces the kicks ({kc['kicksSrc']}) and leaves the bar's {kc['nSnares']} snares alone")
+
         # Alt+drag starts a selection on a hit without moving the hit.
         h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + bar}); "
                        "return { id: o.id, time: o.time, type: o.type }; })()")
@@ -231,9 +249,9 @@ def main() -> None:
         check(alt["region"] is not None and abs(alt["time"] - h["time"]) < 1e-9 and alt["region"][0] <= h["time"] + 0.13,
               f"Alt+drag on a hit makes a selection from there and leaves the hit where it was: {alt}")
 
-        for _ in range(3):
+        for _ in range(4):
             a.keyboard.press("Control+z")
-        check(a.evaluate(f"S.onsets.length === {cp['n0']}"), "three Ctrl+Z take the three pastes back")
+        check(a.evaluate(f"S.onsets.length === {cp['n0']}"), "four Ctrl+Z take the four pastes back")
         a.wait_for_function("!syncPending()", timeout=15000)
         b.wait_for_function(f"S.onsets.length === {cp['n0']}", timeout=15000)
         check(True, "and B sees the undo")
