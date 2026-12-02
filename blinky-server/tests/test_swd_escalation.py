@@ -207,3 +207,24 @@ async def test_an_armed_chip_is_restored_through_the_single_entry_point(
     await box._auto_recover_swd_devices()
     assert called == [{"device_id": CHIP, "path": hexfile, "force": False, "swd": True}]
     assert box.get_device(CHIP) is not None  # a placeholder for a chip off USB since start
+
+
+@pytest.mark.asyncio
+async def test_no_placeholder_until_a_restore_may_start(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """While the cascade guard or the SWD budget holds the restore off, no placeholder is made: one
+    made early has no port yet, so the reconnect loop drops it after 20 tries and the next cycle
+    made another, every few minutes (2026-12-01 live test)."""
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: False))
+    monkeypatch.setattr(box, "_maybe_reload_recovery_whitelist", lambda: None)
+    hexfile = tmp_path / "b247.hex"
+    hexfile.write_text(":00000001FF\n")
+    box._recovery_firmware_path = str(hexfile)
+    box._recovery_device_ids = {CHIP}
+    image = type("Img", (), {"stable": True, "platform": "nrf52840", "version": "b247"})()
+    monkeypatch.setattr(mgr.images, "load", lambda p: image)
+    box._recent_swd_attempts[CHIP] = time.time()  # the budget is spent
+    await box._auto_recover_swd_devices()
+    assert box.get_device(CHIP) is None
