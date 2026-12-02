@@ -153,6 +153,14 @@ def refine_module() -> Any:
                       "run `git submodule update --init corpus`")
 
 
+def adapt_module() -> Any:
+    """blinky_scoring.adtof_adapt (the training-label method, with its frozen model), found as
+    refine_module() finds adtof_refine."""
+    refine_module()  # puts the bundle root or the submodule on sys.path when needed
+    from blinky_scoring import adtof_adapt
+    return adtof_adapt
+
+
 def decoder_identity() -> dict[str, Any]:
     """What turns an mp3 into samples here. librosa.load reads through soundfile (libsndfile's mpg123);
     the encoder delay it trims, or doesn't, is libsndfile's."""
@@ -182,9 +190,17 @@ def check_decoder(generator: dict[str, Any] | None, here: dict[str, Any] | None 
 
 
 def generator_refined(refine: Any, decoder: dict[str, Any]) -> dict[str, Any]:
-    return {**GENERATOR, "version": 2,
+    """Version 3 (2026-12-02): snares by V2 on clips whose pattern passes the gate and by the per-track
+    teacher on clips with a grid that fail it (blinky_scoring.adtof_adapt.label(): the method that scores
+    highest on the owner's complete reviews cut into 30 s clips); kicks and hats ADTOF's."""
+    adapt = adapt_module()
+    fitted = adapt.load_model()["fitted"]
+    return {**GENERATOR, "version": 3,
             "refine": {"module": "blinky_scoring.adtof_refine", "version": refine.REFINE_VERSION,
-                       "automatic": ["V2"],
+                       "automatic": ["V2 (gated clips)", "teacher (clips with a grid that fail the gate)"],
+                       "adapt": {"module": "blinky_scoring.adtof_adapt", "version": adapt.ADAPT_VERSION,
+                                 "model_fitted_on": fitted["on"], "model_fitted_at": fitted["at"],
+                                 "audio_sr": adapt.SR},
                        "flags": ["pattern_break", "pattern_break_uncapped", "kick_pattern_break", "stem_missing"],
                        "picker": "adtof-pytorch NotePeakPickingProcessor (copied)", "fps": refine.FPS},
             "decoder": decoder}
@@ -239,14 +255,17 @@ def refined_labels(path: Path, stem: Path | None = None) -> tuple[dict[str, Any]
                  "skipped": True, "skip_reason": f"silent audio (RMS={rms:.6f} < {MIN_RMS})"}, None, None)
     act = activations(path)
     stem_act = activations(stem) if stem is not None else None
-    r = refine.refine(act, stem_act=stem_act)
+    adapt = adapt_module()
+    y_adapt, _ = librosa.load(str(path), sr=adapt.SR, mono=True)  # the teacher's sound features
+    r = adapt.label(act, y_adapt, stem_act)
     onsets = sorted(({"time": round(float(t), 4), "weight": CLASSES[m][1], "type": CLASSES[m][0]}
                      for m, name in ((35, "kick"), (38, "snare"), (42, "hihat")) for t in r["labels"][name]),
                     key=lambda o: (o["time"], o["type"]))
     counts = {k: sum(1 for o in onsets if o["type"] == k) for k in ("kick", "snare", "hihat")}
     doc = {**base, "onsets": onsets, "kick_count": counts["kick"], "snare_count": counts["snare"],
            "hihat_count": counts["hihat"], "total": len(onsets),
-           "refinement": {"rule": r["rule"], "refine_version": r["refine_version"], "gated": r["gated"],
+           "refinement": {"rule": r["rule"], "method": r["method"], "refine_version": r["refine_version"],
+                          "adapt_version": r["adapt_version"], "gated": r["gated"],
                           "gate": r["gate"], "grid": r["grid"], "snare_slot_share": r.get("snare_slot_share"),
                           "v0_snare_count": int(len(r["v0_snare"])), "changed_share": r["changed_share"],
                           "changes": r["changes"], "flags": r["flags"]},
