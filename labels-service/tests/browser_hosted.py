@@ -171,6 +171,45 @@ def main() -> None:
         check(st["hits"] == a.evaluate("S.onsets.length") and st["max_ms"] <= half_slot_ms + 15.1,
               f"snapping the track to the grid moves each hit at most half a 16th plus the attack window: {st}")
 
+        # Copy a section's pattern and paste it over others: 4 bars copied, pasted over the next 8 (twice),
+        # replacing every label there; each pasted hit sits at its copied place in the bar (or on the attack
+        # within 15 ms of it). One undo takes the whole paste back, and the other page gets the result.
+        a.evaluate("S.region = null; S.sel.clear(); drawAll()")
+        cp = a.evaluate("""(() => {
+            const g = S.meta.suspect.grid, bar = g.beat_s / 4 * g.slots_per_bar, half = g.beat_s / 8;
+            const b0 = Math.max(1, Math.ceil((S.duration * 0.25 - g.origin_s) / bar)), a0 = g.origin_s + b0 * bar;
+            const inSpan = (a, e) => S.onsets.filter(o => o.time >= a - half && o.time < e - half);
+            const src = inSpan(a0, a0 + 4 * bar).map(o => ({ dt: o.time - a0, type: o.type }));
+            S.region = [a0 + 0.3 * bar, a0 + 3.8 * bar];   // rough ends: copy snaps them to bars
+            copyPattern();
+            const n0 = S.onsets.length, t0 = a0 + 4 * bar, t1 = t0 + 8 * bar, before = inSpan(t0, t1).length;
+            S.region = [t0 + 0.2 * bar, t1 - 0.2 * bar];
+            pastePattern();
+            const got = inSpan(t0, t1), off = [];
+            for (const x of [...src.map(s => ({ ...s, t: t0 + s.dt })), ...src.map(s => ({ ...s, t: t0 + 4 * bar + s.dt }))]) {
+                const m = got.filter(o => o.type === x.type).reduce((b, o) => Math.min(b, Math.abs(o.time - x.t)), Infinity);
+                off.push(m);
+            }
+            return { bars: S.clip.bars, copied: src.length, before, after: got.length, maxOff: Math.max(0, ...off), n0, n1: S.onsets.length,
+                     region: S.region, want: [t0, t1] };
+        })()""")
+        check(cp["bars"] == 4 and cp["copied"] > 0, f"Ctrl+C copies the region snapped to whole bars: {cp['bars']} bars, {cp['copied']} hits")
+        check(cp["after"] == 2 * cp["copied"] and cp["maxOff"] <= 0.0151,
+              f"Ctrl+V repeats it to fill 8 bars, replacing the {cp['before']} labels there with {cp['after']}, each in place "
+              f"(worst {1000 * cp['maxOff']:.1f} ms)")
+        check(abs(cp["region"][0] - cp["want"][0]) < 1e-6 and abs(cp["region"][1] - cp["want"][1]) < 1e-6,
+              "the paste snaps the target region to bar lines")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        n_paste = cp["n1"]
+        b.wait_for_function(f"S.onsets.length === {n_paste}", timeout=15000)
+        check(True, "B sees the paste within seconds")
+        a.keyboard.press("Control+z")
+        check(a.evaluate(f"S.onsets.length === {cp['n0']}"), "one Ctrl+Z takes the whole paste back")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"S.onsets.length === {cp['n0']}", timeout=15000)
+        check(True, "and B sees the undo")
+        a.evaluate("S.region = null; S.sel.clear(); drawAll()")
+
         # The page against an API that doesn't send the suspect map yet.
         c = person("C (old API)", old_api=True)
         check(c.evaluate("susBars().length === 0 && expHits().length === 0 && gridOf() === null && breakHits().length === 0"),
