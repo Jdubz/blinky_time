@@ -1,0 +1,209 @@
+"""SWD escalation (docs/TEST_BOX.md, "Recovery chain"): the box's nRF52840 in its SWD probe is
+restored over SWD only when asked for, only on the test box, when USB recovery has given up on it
+or it has been off USB for SWD_ABSENT_S, at most once per SWD_RETRY_WINDOW_S (across restarts),
+and through the single flash entry point."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from blinky_server.device import manager as mgr
+from blinky_server.device.manager import (
+    MAX_AUTO_RECOVERY_ATTEMPTS,
+    SWD_ABSENT_S,
+    SWD_RETRY_WINDOW_S,
+    FleetManager,
+    _RecoveryRetryEntry,
+)
+from blinky_server.firmware.flash_job import (
+    FlashTransport,
+    NoReachableTransport,
+    TransportProbe,
+    select_transport,
+)
+from blinky_server.testing import box_config
+
+CHIP = "87DE9B58C90AFE2D"
+
+
+def probe(**kw: object) -> TransportProbe:
+    base = dict(has_usb_app=False, has_ble_dfu_advert=False)
+    base.update(kw)
+    return TransportProbe(**base)  # type: ignore[arg-type]
+
+
+# --- the transport selector -------------------------------------------------
+
+
+def test_swd_is_chosen_only_when_asked_for() -> None:
+    # A chip in the probe with its USB app up takes UF2 as always: SWD is never picked on its own.
+    assert select_transport(probe(has_usb_app=True, has_swd_probe=True)) is FlashTransport.UF2
+    assert select_transport(probe(swd_requested=True, has_swd_probe=True)) is FlashTransport.SWD
+
+
+def test_swd_asked_for_never_falls_back() -> None:
+    with pytest.raises(NoReachableTransport, match="SWD probe"):
+        select_transport(probe(swd_requested=True, has_usb_app=True, has_swd_probe=False))
+    with pytest.raises(NoReachableTransport, match="nRF52840 only"):
+        select_transport(probe(swd_requested=True, has_swd_probe=True, platform="esp32s3"))
+
+
+# --- swd_chips.json ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "want"),
+    [
+        (None, set()),
+        (json.dumps({"chips": [CHIP.lower()]}), {CHIP}),
+        (json.dumps({"chips": [CHIP, "0011223344556677"]}), set()),  # one probe only
+        (json.dumps([CHIP]), set()),
+        ("{not json", set()),
+    ],
+)
+def test_swd_chips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str | None, want: set[str]
+) -> None:
+    monkeypatch.setattr(box_config, "CONFIG_DIR", tmp_path)
+    if content is not None:
+        (tmp_path / box_config.SWD_FILE).write_text(content)
+    assert box_config.swd_chips() == want
+
+
+def test_a_fleet_server_has_no_swd_chip(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(box_config, "swd_chips", lambda: {CHIP})
+    assert FleetManager(enable_ble=False, enable_serial=False, staging=False)._swd_chips() == set()
+    assert FleetManager(enable_ble=False, enable_serial=False, staging=True)._swd_chips() == {CHIP}
+
+
+# --- when it escalates --------------------------------------------------------
+
+
+@pytest.fixture
+def box(monkeypatch: pytest.MonkeyPatch) -> FleetManager:
+    monkeypatch.setattr(box_config, "swd_chips", lambda: {CHIP})
+    return FleetManager(enable_ble=False, enable_serial=False, staging=True)
+
+
+def test_a_chip_on_usb_is_never_a_candidate(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: True))
+    assert box._swd_candidates() == []
+
+
+def test_a_chip_off_usb_becomes_a_candidate_after_the_grace(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: False))
+    now = [1000.0]
+    monkeypatch.setattr(mgr._time, "monotonic", lambda: now[0])
+    assert box._swd_candidates() == []  # starts the clock
+    now[0] += SWD_ABSENT_S - 1
+    assert box._swd_candidates() == []
+    now[0] += 2
+    assert [c for c, _ in box._swd_candidates()] == [CHIP]
+    # Back on USB: the clock starts over.
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: True))
+    assert box._swd_candidates() == [] and CHIP not in box._swd_absent_since
+
+
+def test_usb_recovery_giving_up_makes_it_a_candidate_at_once(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: True))
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    got = box._swd_candidates()
+    assert [c for c, _ in got] == [CHIP] and "gave up" in got[0][1]
+
+
+def test_a_chip_being_flashed_is_left_alone(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: False))
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    box._device_in_flight.add(CHIP)
+    assert box._swd_candidates() == []
+
+
+# --- the SWD budget -----------------------------------------------------------
+
+
+def test_one_swd_restore_per_window_and_usb_giving_up_doesnt_block_it(box: FleetManager) -> None:
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    assert not box.should_attempt_auto_recovery(CHIP)  # USB recovery is done
+    assert box.should_attempt_auto_recovery(CHIP, swd=True)  # SWD is its next tier
+    box._recent_swd_attempts[CHIP] = time.time() - 60
+    assert not box.should_attempt_auto_recovery(CHIP, swd=True)
+    box._recent_swd_attempts[CHIP] = time.time() - SWD_RETRY_WINDOW_S - 1
+    assert box.should_attempt_auto_recovery(CHIP, swd=True)
+
+
+def test_the_swd_budget_survives_a_restart(
+    box: FleetManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "flash_attempts.jsonl"
+    finished = time.time() - 3600  # older than the dedup and cascade windows, inside the SWD one
+    log.write_text(
+        json.dumps(
+            {
+                "job_id": "j1",
+                "device_id": CHIP,
+                "canonical_id": CHIP,
+                "transport": "swd",
+                "finished_at": finished,
+                "state": "failed",
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(box, "_flash_audit_log_path", lambda: log)
+    box._load_recent_flash_attempts_from_audit_log()
+    assert box._recent_swd_attempts.get(CHIP) == finished
+    assert not box.should_attempt_auto_recovery(CHIP, swd=True)
+
+
+@pytest.mark.asyncio
+async def test_an_unarmed_chip_is_not_restored(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: True))
+    monkeypatch.setattr(box, "_maybe_reload_recovery_whitelist", lambda: None)
+    called: list[object] = []
+
+    async def no_flash(*a: object, **k: object) -> None:
+        called.append((a, k))
+
+    monkeypatch.setattr(box, "flash_device", no_flash)
+    box._recovery_firmware_path = None
+    await box._auto_recover_swd_devices()
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_an_armed_chip_is_restored_through_the_single_entry_point(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: False))
+    monkeypatch.setattr(box, "_maybe_reload_recovery_whitelist", lambda: None)
+    hexfile = tmp_path / "b247.hex"
+    hexfile.write_text(":00000001FF\n")
+    box._recovery_firmware_path = str(hexfile)
+    box._recovery_device_ids = {CHIP}
+    image = type("Img", (), {"stable": True, "platform": "nrf52840", "version": "b247"})()
+    monkeypatch.setattr(mgr.images, "load", lambda p: image)
+    called: list[dict[str, object]] = []
+
+    async def fake_flash(device_id: str, path: Path, **kw: object) -> None:
+        called.append({"device_id": device_id, "path": path, **kw})
+
+    monkeypatch.setattr(box, "flash_device", fake_flash)
+    await box._auto_recover_swd_devices()
+    assert called == [{"device_id": CHIP, "path": hexfile, "force": False, "swd": True}]
+    assert box.get_device(CHIP) is not None  # a placeholder for a chip off USB since start

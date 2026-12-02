@@ -80,6 +80,7 @@ The box's server keeps each enrolled chip on its device config entry (`blinky_se
 - **Where.** On the box, in `~/.config/blinky/devices/` (700, files 600, like the rest of `~/.config/blinky`): `box_chips.json`, `{"<USB serial>": "<entry>"}`, and one `<entry>.json` per chip, in the format of `devices/registry/README.md`. Device configs are private: real entries and chip serials never go in this repo, which holds only the made-up `devices/registry/example.json`. Nor in what the runners post on GitHub: their statuses and report comments name each chip by its entry (`testbox_grid`), never its serial or MAC (`scripts/testbox/staging.py` `public`). The fleet's entries are kept on the box too, in `~/.config/blinky/devices/fleet/`, until they sync with the production setup.
 
 - **Which entry.** `box_chips.json` maps a chip's USB serial to its entry: the grid's chip runs `testbox_grid`, the ESP32-S3 `testbox_esp32` (keyed by its MAC, its USB serial: the server reports no `hardware_sn` for it). A chip that isn't listed, or whose entry file is missing, is left alone and logged (`no device config entry for this chip`). A new chip whose old build can't take its entry is enrolled first and flashed ("ESP32-S3 flash and recovery", "Enrolment").
+- **The SWD chip.** `swd_chips.json` beside it, `{"chips": ["<USB serial>"]}`, names the chip seated in the XIAO Debug Mate, the one the server may restore over SWD ("Recovery chain"). One chip at most: the Debug Mate reports an empty USB serial, so two probes couldn't be told apart (a file listing more, or malformed, means no SWD chip, logged as an error). Missing: no SWD escalation.
 - **When.** On every connect, before the chip counts as connected: a boot, a flash, a reconnect, a server restart. That is the one code path. Every run flashes first, so every run starts on a checked config.
 - **Compare first.** `device show` (the stored config, with the firmware's defaults for the fields the entry leaves out) and `json info` (the running one) against the entry. A match writes nothing and costs one command.
 - **Upload, then reboot once.** If the stored config differs, the server sends `device upload <entry>` (straight to the chip, #382: no deploy header). An upload applies at the next boot, so the server reboots the chip once it has been up 75 s (past markStable: the 60-second rule) and only if nothing uses it then: no test job, no flash, no run holding its LEDs, no held work. Busy, it is left for its next reboot (a run's flash).
@@ -134,7 +135,7 @@ To recalibrate after a change of speaker, placement or detection latency: run va
 ## Recovery chain (hands-off)
 
 1. **USB, by blinky-server** (#378, #379). A chip enumerating as its UF2 bootloader (`2886:0045`, or `0065` for a Sense Plus factory bootloader) is parked in `DFU_RECOVERY`. After 120 s there, the server flashes the armed stable image through the single flash path onto the drive bound by USB serial, then verifies. Recovery is armed for a device by a stable deploy to it through `POST /api/fleet/deploy`. Verified on 2026-11-21: a chip with no app came back on b217 with nobody touching it.
-2. **SWD:** blinky-firmware's `scripts/swd_recover.sh restore` (backup, CTRL-AP erase, MBR + S140 + fleet bootloader + UICR + stable app + a valid settings page, verify, reset). Verified in 3.5 min. The server doesn't trigger it yet (open work in blinky-firmware's [BOOTLOADER_WORKFLOW.md](https://github.com/Jdubz/blinky-firmware/blob/master/docs/BOOTLOADER_WORKFLOW.md)).
+2. **SWD, by blinky-server** (owner, 2026-12-01). When USB recovery has given up on the chip in the box's SWD probe (its three attempts failed), or the chip has been off USB altogether for 10 minutes (no app and no bootloader enumerating: only SWD reaches it), the server restores it over SWD through the single flash path (`flash_device(force=False, swd=True)`, transport `swd`): `hosttools/swd_restore.py` first reads the chip's FICR DEVICEID and refuses unless it is the expected USB serial, then backs up, CTRL-AP erases, writes MBR + S140 + the fleet bootloader + UICR + the armed stable app + a valid settings page, verifies and resets. The SoftDevice and bootloader come from blinky-firmware's **bootloader kit** (the release `bootloader-<version>`, `tools/bootloader_kit.py`), downloaded and sha256-checked into the server's data dir. At most one SWD restore per chip per 6 hours, across restarts (the flash audit log); a chip SWD can't fix needs the owner. The erase clears the device config; box_config uploads it again on connect. The chip needs USB recovery armed (a stable deploy to it) and its line in `swd_chips.json` (below). By hand, blinky-firmware's `scripts/swd_recover.sh restore` is the same procedure (verified in 3.5 min).
 3. **Power:** the hub cuts VBUS per port. A real cold boot cuts **both** ports, the chip's and the Debug Mate's, because the Debug Mate also powers the chip. End SWD sessions with the core running: a core left halted survives a cut of the chip's port alone.
 
 The ESP32-S3 has its own chain, a full re-flash over USB ("ESP32-S3 flash and recovery" below); there is no SWD probe on it.
@@ -193,7 +194,7 @@ The ESP32-S3 (fw#50, P3) is flashed through the server's single flash entry poin
    defaults.ctl.!card Pebbles
    ```
    Check with `ffplay -nodisp -autoexit <track>.mp3`. `BLINKY_AUDIO_PCM` in the server's environment names another PCM for the player.
-5. **Enroll a chip** on the box: its entry in `~/.config/blinky/devices/` and its USB serial (the ESP32-S3's MAC) in `box_chips.json` there, never in this repo. The server configures it when it connects (see "Chip config from the box's entries"). The grid's chip takes `testbox_grid.json` (brightness 0: see "LEDs: dark unless a test runs").
+5. **Enroll a chip** on the box: its entry in `~/.config/blinky/devices/` and its USB serial (the ESP32-S3's MAC) in `box_chips.json` there, never in this repo. The chip in the Debug Mate also goes in `swd_chips.json` (the SWD tier of "Recovery chain"). The server configures it when it connects (see "Chip config from the box's entries"). The grid's chip takes `testbox_grid.json` (brightness 0: see "LEDs: dark unless a test runs").
 
 ## Build service client
 
@@ -384,7 +385,6 @@ BLE testing in the box waits on this.
 ## Open questions
 
 - Should the box test BLE (fleet commands, BLE DFU)? It first needs per-server device ownership. Today the hardware checks read the chip's own BLE report and would scan for it (scan only) if the box had a Bluetooth adapter; it has none.
-- Should the server trigger SWD recovery itself when USB recovery fails (blinky-firmware's `BOOTLOADER_WORKFLOW.md`)?
 
 ## Ideas (not decided)
 

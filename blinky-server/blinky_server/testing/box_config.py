@@ -124,6 +124,36 @@ def box_chips() -> dict[str, str]:
     return {str(k): str(v) for k, v in data.items() if not str(k).startswith("_")}
 
 
+SWD_FILE = "swd_chips.json"
+
+
+def swd_chips() -> set[str]:
+    """The chip seated in the box's SWD probe, from ``CONFIG_DIR/swd_chips.json``:
+    ``{"chips": ["<USB serial>"]}``, read on every call. The server restores it over SWD when USB
+    recovery gives up (device/manager.py, "SWD escalation"). One chip at most: the XIAO Debug
+    Mate reports an empty USB serial, so two probes couldn't be told apart, and the restore checks
+    the chip it reaches by its FICR id anyway. Missing: none. Unreadable, malformed or more than
+    one: none, logged as an error (an SWD restore is never aimed at a guess)."""
+    path = CONFIG_DIR / SWD_FILE
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as e:
+        log.error("[FALLBACK] %s unreadable (%s): no SWD chip", path, e)
+        return set()
+    chips = data.get("chips") if isinstance(data, dict) else None
+    if not isinstance(chips, list) or not all(isinstance(c, str) for c in chips):
+        log.error('[FALLBACK] %s must be {"chips": ["<USB serial>"]}: no SWD chip', path)
+        return set()
+    if len(chips) > 1:
+        log.error(
+            "[FALLBACK] %s lists %d chips; the box has one SWD probe: no SWD chip", path, len(chips)
+        )
+        return set()
+    return {c.upper() for c in chips}
+
+
 def entry_name(device: Device) -> str | None:
     """The entry the chip runs (its deviceId), or None for a chip that isn't enrolled."""
     chips = box_chips()

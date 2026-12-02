@@ -353,6 +353,71 @@ def download(tag, out_dir):
 MIRROR_INDEX_SCHEMA = 1
 
 
+# [blinky_time: the bootloader kit, for blinky-server's SWD restore (hosttools/swd_restore.py).
+# blinky-firmware publishes it as the release bootloader-<version> (its tools/bootloader_kit.py):
+# a pre-release that is never Latest, outside the b<N> tags, so nothing above lists it.]
+KIT_TAG_RE = re.compile(r"^bootloader-(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[0-9a-f]+)?$")
+KIT_FILE = "bootloader-kit.json"
+
+
+def _kit_key(tag):
+    m = KIT_TAG_RE.match(tag)
+    return tuple(int(g or 0) for g in m.groups())
+
+
+def latest_bootloader_kit_tag():
+    rows = json.loads(gh("release", "list", "--limit", "200", "--json", "tagName,isDraft",
+                         "-R", repo_slug()))
+    tags = [r["tagName"] for r in rows if KIT_TAG_RE.match(r["tagName"]) and not r["isDraft"]]
+    if not tags:
+        raise ReleaseError("no bootloader kit published (blinky-firmware's bootloader-kit.yml "
+                           "makes the release bootloader-<version>)")
+    return max(tags, key=_kit_key)
+
+
+def download_bootloader_kit(out_dir, tag=None):
+    """Download a bootloader kit into OUT/<tag>/ and verify each file against its
+    bootloader-kit.json. A kit already there and verified is used as is."""
+    tag = tag or latest_bootloader_kit_tag()
+    if not KIT_TAG_RE.match(tag):
+        raise ReleaseError(f"{tag!r} is not a bootloader kit tag (bootloader-<version>)")
+    out_dir = Path(out_dir)
+    dest = out_dir / tag
+    try:
+        return _verify_kit(dest, tag)
+    except ReleaseError:
+        pass
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        shutil.rmtree(dest)
+    tmp = Path(tempfile.mkdtemp(prefix=f"{tag}-", dir=out_dir))
+    try:
+        gh("release", "download", tag, "--dir", str(tmp), "-R", repo_slug())
+        _verify_kit(tmp, tag)
+        tmp.rename(dest)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+    return _verify_kit(dest, tag)
+
+
+def _verify_kit(d, tag):
+    try:
+        kit = json.loads((Path(d) / KIT_FILE).read_text())
+    except (OSError, ValueError) as e:
+        raise ReleaseError(f"{tag}: no readable {KIT_FILE} ({e})") from e
+    if f"bootloader-{kit.get('version')}" != tag:
+        raise ReleaseError(f"{tag}: {KIT_FILE} says version {kit.get('version')!r}")
+    for part in ("softdevice", "bootloader"):
+        entry = (kit.get("files") or {}).get(part) or {}
+        name = entry.get("name")
+        if not name or "/" in name or not (Path(d) / name).is_file():
+            raise ReleaseError(f"{tag}: {part} file {name!r} missing")
+        if sha256(Path(d) / name) != entry.get("sha256"):
+            raise ReleaseError(f"{tag}: {name} does not match its sha256 in {KIT_FILE}")
+    return {"tag": tag, "version": kit["version"], "dir": str(Path(d).resolve())}
+
+
 def mirror_entry(tag, manifest, published_at, url):
     """One index.json entry. Paths are relative to the index (the web flasher
     resolves them against the index URL) and every file carries the sha256 the
@@ -451,6 +516,9 @@ def main():
     vp.add_argument("--sha", required=True, help="the commit the package must be (full sha)")
     vp.add_argument("--dir", required=True, help="the package directory (manifest.json, hex, uf2)")
     sub.add_parser("latest-stable")
+    bk = sub.add_parser("download-bootloader-kit")  # [blinky_time: the SWD restore's kit]
+    bk.add_argument("--tag", help="bootloader-<version> (default: the newest published)")
+    bk.add_argument("--out", required=True, help="cache directory; the kit goes in OUT/<tag>/")
     mi = sub.add_parser("mirror")
     mi.add_argument("--out", required=True, help="directory to (re)create; served as /firmware/")
     mi.add_argument("--keep", type=int, default=5, help="newest stable releases to mirror")
@@ -474,6 +542,8 @@ def main():
                               "esp32s3": _opt(r["esp32s3"]), "version": r["manifest"]["version"]}))
         elif args.cmd == "latest-stable":
             print(latest_stable_tag())
+        elif args.cmd == "download-bootloader-kit":
+            print(json.dumps(download_bootloader_kit(args.out, args.tag)))
         elif args.cmd == "mirror":
             index = mirror(args.out, args.keep)
             if index["latest"] is None:
