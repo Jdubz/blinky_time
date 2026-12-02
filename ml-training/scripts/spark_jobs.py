@@ -8,8 +8,8 @@ object store under blinky/stems/<model_type>/; nothing is downloaded.
 
 usage:
   python scripts/spark_jobs.py separate [--stems drums] [--chunk-seconds N] FILE...
-  python scripts/spark_jobs.py train CONFIG [--labels-dir DIR] [--no-augment] [--prep-arg=A]
-                                     [--memory-gb N] [-- TRAIN_ARG...]
+  python scripts/spark_jobs.py train CONFIG [--labels-dir DIR] [--label-set FILE] [--no-augment]
+                                     [--prep-arg=A] [--memory-gb N] [-- TRAIN_ARG...]
   python scripts/spark_jobs.py corpus start [--stems drums] [--batch 50] | continue | pause | status
   python scripts/spark_jobs.py status       # the ledger, as blinky-server holds it
   python scripts/spark_jobs.py reconcile    # poll the Spark now instead of waiting for the hour
@@ -26,6 +26,9 @@ corpus/, the blinky-corpus submodule) on the machine it runs on.
 test box, refs/blinky/deployable; elsewhere the server checkout's HEAD, with uncommitted changes
 refused) and runs spark_entry.py on the Spark: prep from the corpus, then train.py. CONFIG is relative to ml-training/, e.g. configs/conv1d_w16_onset_v34d_clean_labels.yaml.
 Corpus dirs are relative to the corpus in the Spark's store (datasets/blinky-corpus/).
+A config that names `labels.label_set` needs `--label-set` with the same file (relative to
+ml-training/, e.g. label_sets/adtof_v3.json): the server then stages each labelling job's labels
+as an input, and spark_entry.py assembles them (scripts/label_set.py).
 
 Environment:
   BLINKY_SERVER   blinky-server's base URL (default http://127.0.0.1:8420)
@@ -142,9 +145,11 @@ def cmd_separate(files: list[Path], stems: list[str], chunk_seconds: int | None)
 
 
 def cmd_train(config: str, labels_dir: str | None, augment: bool, prep_args: list[str],
-              memory_gb: float, train_args: list[str]) -> int:
+              memory_gb: float, train_args: list[str], label_set: str | None = None) -> int:
     body = {"config": config, "labels_dir": labels_dir, "augment": augment,
             "prep_args": prep_args, "memory_gb": memory_gb, "train_args": train_args}
+    if label_set:  # sent only when given, so a server without label sets still takes the rest
+        body["label_set"] = label_set
     r = call("POST", "/api/spark/train", body)
     line = (f"{config}: {r['action']} job {r['job_id']} {r.get('state')} "
             f"(commit {r['commit'][:12]}, code {r['code_sha256'][:12]})")
@@ -221,6 +226,9 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("config", help="relative to ml-training/, e.g. configs/x.yaml")
     t.add_argument("--labels-dir", default=None,
                    help="relative to the corpus; default: the config's labels_dir")
+    t.add_argument("--label-set", default=None,
+                   help="relative to ml-training/, e.g. label_sets/adtof_v3.json: the config's "
+                        "labels.label_set, whose labelling jobs are staged as inputs")
     t.add_argument("--no-augment", action="store_true")
     t.add_argument("--prep-arg", action="append", default=[],
                    help="passed to prepare_dataset.py (repeatable; --prep-arg=--seed)")
@@ -240,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_separate(a.files, [x for x in a.stems.split(",") if x], a.chunk_seconds)
         if a.cmd == "train":
             return cmd_train(a.config, a.labels_dir, not a.no_augment, a.prep_arg, a.memory_gb,
-                             train_args)
+                             train_args, a.label_set)
         if a.cmd == "corpus":
             return cmd_corpus(a.action, [x for x in a.stems.split(",") if x], a.batch,
                               a.retry_failed)

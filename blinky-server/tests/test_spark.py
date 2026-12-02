@@ -506,6 +506,72 @@ def test_train_submit_shape(tsvc: spark.SparkService, fake: FakeSpark) -> None:
     assert not tsvc.ledger.records()  # separate's ledger is untouched
 
 
+def _label_set(jobs: dict[str, str], superseded: dict[str, str] | None = None) -> str:
+    return json.dumps(
+        {
+            "schema": 1,
+            "name": "t",
+            "generator_version": 3,
+            "clips": 4,
+            "store_prefix": "blinky/labels/{job}/labels/",
+            "jobs": jobs,
+            "superseded": superseded or {},
+        }
+    )
+
+
+def test_train_on_a_label_set_stages_each_labelling_job(
+    tsvc: spark.SparkService, fake: FakeSpark, repo: Path
+) -> None:
+    sets = repo / "ml-training" / "label_sets"
+    sets.mkdir()
+    (sets / "t.json").write_text(_label_set({"01": "b" * 32, "00": "a" * 32}))
+    (sets / "stale.json").write_text(_label_set({"00": "c" * 32}, {"c" * 32: "no stems"}))
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "label sets")
+
+    out = tsvc.train("configs/x.yaml", label_set="label_sets/t.json")
+    assert out["action"] == "submitted"
+    (spec,) = fake.submits
+    assert spec["payload"]["inputs"] == {
+        "corpus": "datasets/blinky-corpus/",
+        "labels_00": f"blinky/labels/{'a' * 32}/labels/",
+        "labels_01": f"blinky/labels/{'b' * 32}/labels/",
+    }
+    args = spec["payload"]["args"]
+    assert args[args.index("--label-set") + 1] == "label_sets/t.json"
+    assert tsvc.train("configs/x.yaml")["action"] == "submitted"  # without it: another job
+
+    with pytest.raises(SparkError, match="superseded"):
+        tsvc.train("configs/x.yaml", label_set="label_sets/stale.json")
+    with pytest.raises(SparkError, match="not in ml-training"):
+        tsvc.train("configs/x.yaml", label_set="label_sets/nope.json")
+    assert len(fake.submits) == 2
+
+
+def test_the_committed_label_set_stages_sixteen_jobs() -> None:
+    path = Path(__file__).resolve().parents[2] / "ml-training" / "label_sets" / "adtof_v3.json"
+    inputs = spark.label_set_inputs(path.read_bytes(), path.name)
+    assert sorted(inputs) == [f"labels_{i:02d}" for i in range(16)]
+    assert all(v.startswith("blinky/adtof-labels-v2/") for v in inputs.values())
+    assert not any("35909a79d9df443cbf656c4ff248fbdd" in v for v in inputs.values())
+
+
+@pytest.mark.parametrize(
+    "raw, match",
+    [
+        ("not json", "label set"),
+        (_label_set({}), "non-empty"),
+        (_label_set({"00": "a" * 32, "01": "a" * 32}), "named twice"),
+        (_label_set({"0": "a" * 32}), "malformed"),
+        (_label_set({"00": "a" * 32}).replace("{job}", "x"), "store_prefix"),
+    ],
+)
+def test_a_malformed_label_set_is_refused(raw: str, match: str) -> None:
+    with pytest.raises(SparkError, match=match):
+        spark.label_set_inputs(raw.encode(), "t.json")
+
+
 def test_train_rerun_skips_and_a_failure_resubmits_without_reuploading(
     tsvc: spark.SparkService, fake: FakeSpark
 ) -> None:

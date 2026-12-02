@@ -88,6 +88,15 @@ def test_train_passes_everything_after_the_separator_to_train_py(server, capsys)
     assert "submitted job j2" in capsys.readouterr().out
 
 
+def test_train_sends_the_label_set_only_when_given(server):
+    argv = ["train", "configs/conv1d_w16_onset_v38_adtof_v3.yaml",
+            "--label-set", "label_sets/adtof_v3.json"]
+    assert spark_jobs.main(argv) == 0
+    assert server[-1]["body"]["label_set"] == "label_sets/adtof_v3.json"
+    assert spark_jobs.main(["train", "configs/x.yaml"]) == 0
+    assert "label_set" not in server[-1]["body"]
+
+
 def test_corpus_start_and_status(server, capsys):
     assert spark_jobs.main(["corpus", "start", "--stems", "drums,bass", "--batch", "20"]) == 0
     (req,) = server

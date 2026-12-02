@@ -29,6 +29,17 @@ Always pass `CONFIG=` (an onset config): `prepare`, `train`, `export` and `eval`
 
 **`make label` generates onset labels** (`scripts/generate_onset_consensus.py`, 5 onset detectors; it resumes). `make merge` refuses: it used to write BEAT consensus into the onset label dir (#271). `make prepare/train/export/eval` require `CONFIG=` (an onset config). Onset labels come from `scripts/generate_onset_consensus.py` and `scripts/generate_kick_weighted_targets.py` / `scripts/clean_kick_weighted.py` (kick/snare weighted labels from drum stems).
 
+## Training on the ADTOF drum labels
+
+The training clips' drum labels are label set `adtof_v3` (`label_sets/adtof_v3.json`): ADTOF generator v3 from sixteen Spark labelling jobs, one per clip-id prefix. `configs/conv1d_w16_onset_v38_adtof_v3.yaml` trains on it (v33 with only the labels changed). Training runs on the Spark, never here:
+
+```bash
+python scripts/label_set.py verify label_sets/adtof_v3.json   # each job's provenance vs the store's manifest
+python scripts/spark_jobs.py train configs/conv1d_w16_onset_v38_adtof_v3.yaml --label-set label_sets/adtof_v3.json
+```
+
+The job stages each labelling job's output as an input, and `spark_entry.py` assembles one labels dir from them before prep. Assembly refuses a superseded job, another generator, or any clip without exactly one label file. Prep refuses a dir not assembled from the set, and labels decoded differently from its own decode. `scripts/label_set.py fetch` builds the same dir locally. Details, and what isn't built yet (masking flagged hits): `docs/ML_STORAGE_LAYOUT.md`, "Training on the ADTOF labels".
+
 ## Configuration
 
 Configs use a **base + override** pattern. `configs/base.yaml` holds shared audio, training and data settings. Each versioned config (`configs/conv1d_w16_onset_v*.yaml`) overrides the model, labels, audio and export sections. `load_config()` merges them.
@@ -49,6 +60,7 @@ ml-training/
 ├── scripts/
 │   ├── audio.py                      # Shared mel pipeline (single source of truth)
 │   ├── prepare_dataset.py            # Audio → mel features + onset targets (with augmentation)
+│   ├── label_set.py                  # Assemble/verify/fetch a label set (labels from several Spark jobs)
 │   ├── generate_onset_consensus.py   # 5-system onset consensus labels
 │   ├── generate_kick_weighted_targets.py  # Kick/snare weighted onset labels
 │   ├── clean_kick_weighted.py        # Drop drum-stem bleed from kick_weighted labels
@@ -57,6 +69,7 @@ ml-training/
 │   ├── validate_features.py          # Python vs firmware mel parity check
 │   ├── label_beats.py, merge_consensus_labels*.py  # BEAT labeling (reference only, not training input)
 │   └── download_fma.py, download_giantsteps.py, download_rir.py
+├── label_sets/                       # adtof_v3.json: which Spark job holds each prefix's labels
 ├── models/                           # onset_conv1d.py (current), onset_fc*.py, onset_cnn.py, onset_conv1d_pool.py
 ├── analysis/                         # Offline diagnostics (peak picker, gate checks, offline-vs-device)
 ├── tools/label-reviewer/             # Browser tool for hand-correcting onset labels

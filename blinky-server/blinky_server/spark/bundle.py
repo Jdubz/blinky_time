@@ -103,3 +103,14 @@ def build(repo: Path, out_dir: Path) -> Bundle:
     return Bundle(
         path, hashlib.sha256(data).hexdigest(), commit, frozenset(m.name for m in members)
     )
+
+
+def read(b: Bundle, name: str) -> bytes:
+    """One regular file from the bundle, by its path inside ml-training/."""
+    if name not in b.names:
+        raise SparkError(f"{name} is not in ml-training/ at {b.commit[:12]}")
+    with tarfile.open(b.path) as tar:
+        f = tar.extractfile(name)
+        if f is None:
+            raise SparkError(f"{name} in the bundle is not a regular file")
+        return f.read()

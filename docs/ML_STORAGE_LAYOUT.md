@@ -22,13 +22,42 @@ The NAS's RAID is production's only redundant backup: read from the archive, nev
 
 `gpu_task` inputs are object-store key prefixes, never host paths, and nothing reads the data over ssh.
 
-- `datasets/blinky-corpus/`: `audio/<id>.mp3` (6,093 mp3s, FMA-medium's 30 s clips, flat; `MANIFEST.json` lists every key), the label sets, and `rir`/`noise`/`calibration` (my-spark #1545). A job that declares it gets a copy in its workspace.
+- `datasets/blinky-corpus/`: `audio/<id>.mp3` (6,093 mp3s, FMA-medium's 30 s clips, flat; `MANIFEST.json` lists every key), the archive's label dirs (the band generator's, not training targets), and `rir`/`noise`/`calibration` (my-spark #1545). A job that declares it gets a copy in its workspace.
 - `datasets/blinky-stems/htdemucs/`: the 172 GB archive stems, copied as-is with a manifest (my-spark #1558), laid out `<track>/<stem>.wav`. Not re-separated: that would spend about 9 h of GPU and replace the stems the existing `kick_weighted` labels came from.
 - `blinky/stems/<model>/`: output of the Spark `separate` job, for tracks the archive lacks or a new separator. Never reaped.
+- `blinky/adtof-labels-v2/<job>/labels/`: each ADTOF labelling job's output (`ml-training/adtof_corpus_job.py`): per clip `<id>.kick_weighted.json` and `<id>.act.npz`, plus the job's `PROVENANCE.json`. Never reaped. The generator-v3 labels are sixteen jobs, one per two-digit clip-id prefix; which job holds which prefix is the label set below.
 
 A host copy also sits on the Spark (6.8 GB); jobs don't read it.
 
 Prepared training tensors (about 200 GB at full size) are made inside the job's checkpoint directory by `ml-training/spark_entry.py` and never go to the store.
+
+## Training on the ADTOF labels (label sets)
+
+The current drum labels for the training clips are **label set `adtof_v3`** (`ml-training/label_sets/adtof_v3.json`): generator version 3, one job per prefix, from the table in blinky-corpus `docs/DRUM_LABEL_FINDINGS.md`, "The adapted training labels (generator v3, 2026-12-02)". It also names the superseded job (`35909a79…`, 07/09/11/13 without stems), which every tool refuses. The old `kick_weighted_drums` labels (the band generator) are not training targets.
+
+A label set's labels aren't one directory in the store, so a run assembles them (`ml-training/scripts/label_set.py`). Assembly copies the label files into one dir with a `LABEL_SET.json` record and refuses:
+- a job whose `PROVENANCE.json` isn't the job the set names, or is superseded;
+- another generator version, or a run without stems where the set says stems;
+- a clip outside the job's prefix, or a provenance clip with no label file (or a label file it doesn't list);
+- a label file whose generator or decoder differs from its job's, or jobs that disagree on the decoder;
+- anything but exactly one label file per corpus clip (6,093).
+
+`prepare_dataset.py` reads a label-set config's `kick_weighted_dir` only if its `LABEL_SET.json` matches the set and every file is there. It still refuses labels decoded differently from its own decode (`adtof_labels.check_decoder`). So prep must run in the image that labelled, the Spark's `torch-cu130`.
+
+**Training on the Spark** (config `configs/conv1d_w16_onset_v38_adtof_v3.yaml`, v33 with only the labels changed):
+
+```bash
+cd ml-training
+python scripts/label_set.py show label_sets/adtof_v3.json     # offline: the inputs the job will stage
+python scripts/label_set.py verify label_sets/adtof_v3.json   # 17 requests: each job's provenance against the store's manifest
+python scripts/spark_jobs.py train configs/conv1d_w16_onset_v38_adtof_v3.yaml --label-set label_sets/adtof_v3.json
+```
+
+`--label-set` makes blinky-server read the set from the bundle and add one input per job (`labels_00` … `labels_15`, each that job's `blinky/adtof-labels-v2/<job>/labels/`) next to the corpus. `spark_entry.py` assembles them into the config's `kick_weighted_dir` (`${BLINKY_WORK}/labels/adtof_v3`, in the checkpoint dir), against the clips in the staged `audio/`, before prep. The set's record goes into the model's `spark_run.json`. A config that names a label set fails in seconds if submitted without `--label-set` or with another one. The server has to be on the commit that added label sets, so this waits for the box's deployer to pick it up.
+
+**A local copy** (any machine with room; not the test box, which only routes): `python scripts/label_set.py fetch label_sets/adtof_v3.json "$BLINKY_WORK/labels/adtof_v3"` downloads the 6,093 label files (about 80 MB, no activations) into `<out>.parts/`, resumably, and assembles them into `<out>`.
+
+Not built yet: masking flagged hits out of the loss. The labels carry each flag per hit (`refinement.flags`), and blinky-corpus's plan trains a third arm with ±50 ms around each flagged hit masked. Prep turns labels into one target array (`Y_*.npy`) that every loss and the validation metrics read, so masking needs a per-frame mask carried through prep's chunking and shard merge into `train.py`'s losses: its own change.
 
 ## Storage roots (#286)
 
