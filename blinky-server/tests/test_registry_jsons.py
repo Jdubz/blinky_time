@@ -36,7 +36,11 @@ FLEET_DIR = LOCAL_DIR / "fleet"  # the fleet's entries, where this machine holds
 def _local_entries(directory: Path) -> list[Path]:
     if not directory.is_dir():
         return []
-    return sorted(p for p in directory.glob("*.json") if p.name != box_config.CHIPS_FILE)
+    return sorted(
+        p
+        for p in directory.glob("*.json")
+        if p.name not in (box_config.CHIPS_FILE, box_config.SWD_FILE)
+    )
 
 
 def _id(path: Path) -> str:
