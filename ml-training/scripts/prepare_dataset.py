@@ -1433,6 +1433,17 @@ def main():
 
     cfg = load_config(args.config)
 
+    # A config that trains on a label set (scripts/label_set.py) reads its kick_weighted_dir only
+    # when that dir was assembled from exactly that set: never a partial download, another set's
+    # dir, or the old band-generator labels left at the same path.
+    label_set_path = cfg.get("labels", {}).get("label_set")
+    if label_set_path:
+        from scripts import label_set
+        record = label_set.check_assembled(Path(cfg["labels"]["kick_weighted_dir"]),
+                                           label_set.load(label_set_path))
+        print(f"Label set {record['label_set']['name']}: {record['clips']} clips, "
+              f"{len(record['jobs'])} jobs")
+
     audio_dir = Path(args.audio_dir or cfg["data"]["audio_dir"])
     labels_dir = Path(args.labels_dir or cfg["data"]["labels_dir"])
     output_dir = Path(args.output_dir or cfg["data"]["processed_dir"])

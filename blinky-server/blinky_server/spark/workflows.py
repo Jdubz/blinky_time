@@ -75,6 +75,7 @@ async def _train(req: dict[str, Any]) -> dict[str, Any]:
         req["labels_dir"],
         req["augment"],
         req["memory_gb"],
+        req.get("label_set"),  # absent from a request recorded before label sets
     )
 
 

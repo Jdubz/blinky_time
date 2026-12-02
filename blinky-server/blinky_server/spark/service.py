@@ -14,16 +14,21 @@ Configuration (environment; on the test box, `~/.config/blinky/spark.env`):
 Without the two required values the Spark routes answer 503 and nothing else changes.
 
 Training is a `gpu_task` (#305): `ml-training/` as a code bundle (bundle.py says which commit),
-`spark_entry.py` as the entry point, the corpus prefix as its one input. It preps the dataset on the Spark and trains; the
+`spark_entry.py` as the entry point, the corpus prefix as its input. It preps the dataset on the Spark and trains; the
 model comes back as artifacts under `outputs/<job>/model/`, which the store reaps after 7 days.
+A run on a label set (`ml-training/label_sets/<name>.json`, read from the bundle) also stages each
+labelling job's published labels as an input, `labels_<prefix>`; spark_entry.py assembles and checks
+them (ml-training/scripts/label_set.py).
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
+import re
 import tempfile
 import time
 from collections.abc import Callable
@@ -123,6 +128,7 @@ def entry_args(
     audio_dir: str | None,
     labels_dir: str | None,
     augment: bool,
+    label_set: str | None = None,
 ) -> list[str]:
     """spark_entry.py's argv. Corpus dirs are relative to the corpus input."""
     args = ["--config", config]
@@ -130,11 +136,40 @@ def entry_args(
         args += ["--audio-dir", audio_dir]
     if labels_dir:
         args += ["--labels-dir", labels_dir]
+    if label_set:
+        args += ["--label-set", label_set]
     if not augment:
         args.append("--no-augment")
     # `=`-joined: prep's own flags start with `-`, which argparse won't take as a separate value.
     args += [f"--prep-arg={a}" for a in prep_args]
     return [*args, "--", *train_args]
+
+
+_LABEL_JOB = re.compile(r"^[0-9a-f]{32}$")
+_LABEL_PREFIX = re.compile(r"^[0-9]{2}$")
+
+
+def label_set_inputs(raw: bytes, name: str) -> dict[str, str]:
+    """A label set's extra training inputs, {labels_<prefix>: that job's labels key prefix}.
+    The set's full checks run on the Spark (ml-training/scripts/label_set.py); this refuses what
+    would stage the wrong data: a malformed set, a job named twice, or a superseded job."""
+    try:
+        ls = json.loads(raw)
+        jobs, superseded, key = ls["jobs"], ls["superseded"], ls["store_prefix"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise SparkError(f"label set {name}: {e!r}") from None
+    if not isinstance(jobs, dict) or not jobs or not isinstance(superseded, dict):
+        raise SparkError(f"label set {name}: jobs and superseded must be objects, jobs non-empty")
+    if not isinstance(key, str) or "{job}" not in key or not key.endswith("/"):
+        raise SparkError(f"label set {name}: store_prefix {key!r} must contain {{job}}, end in /")
+    for prefix, job in jobs.items():
+        if not _LABEL_PREFIX.match(prefix) or not isinstance(job, str) or not _LABEL_JOB.match(job):
+            raise SparkError(f"label set {name}: jobs {prefix!r}: {job!r} is malformed")
+        if job in superseded:
+            raise SparkError(f"label set {name}: job {job} is superseded: {superseded[job]}")
+    if len(set(jobs.values())) != len(jobs):
+        raise SparkError(f"label set {name}: the same job is named twice")
+    return {f"labels_{p}": key.format(job=jobs[p]) for p in sorted(jobs)}
 
 
 def train_key(code_sha256: str, args: list[str]) -> str:
@@ -336,6 +371,7 @@ class SparkService:
         labels_dir: str | None = None,
         augment: bool = True,
         memory_gb: float = TRAIN_MEMORY_GB,
+        label_set: str | None = None,
     ) -> dict[str, Any]:
         """Bundle ml-training/ (bundle.build picks the commit) and submit it as one gpu_task.
         The same code with the same arguments is one job: skipped while it is pending or
@@ -352,6 +388,7 @@ class SparkService:
                 labels_dir,
                 augment,
                 memory_gb,
+                label_set,
             )
 
     def _train(
@@ -364,10 +401,14 @@ class SparkService:
         labels_dir: str | None,
         augment: bool,
         memory_gb: float,
+        label_set: str | None = None,
     ) -> dict[str, Any]:
         if config not in b.names:
             raise SparkError(f"{config} is not in ml-training/ at {b.commit[:12]}")
-        args = entry_args(config, train_args, prep_args, audio_dir, labels_dir, augment)
+        inputs = {"corpus": CORPUS_PREFIX}
+        if label_set:
+            inputs.update(label_set_inputs(bundle.read(b, label_set), label_set))
+        args = entry_args(config, train_args, prep_args, audio_dir, labels_dir, augment, label_set)
         key = train_key(b.sha256, args)
         known = self.train_ledger.records()
         rec = known.get(key)
@@ -390,7 +431,7 @@ class SparkService:
                     "code": code,
                     "entry_point": TRAIN_ENTRY_POINT,
                     "args": args,
-                    "inputs": {"corpus": CORPUS_PREFIX},
+                    "inputs": inputs,
                     "outputs": {"model": True},
                     "runtime": TRAIN_RUNTIME,
                 },

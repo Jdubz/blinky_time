@@ -1,0 +1,86 @@
+# Conv1D W16 v38 — ADTOF drum labels (generator v3) in place of the band generator's
+#
+# Single-axis change vs v33 (the model the firmware embeds): only the label source.
+# v33 trained on kick_weighted_drums, the band-onset generator's labels, which
+# #284 found late (+26 ms) and mislabelled (106 of 120 synthetic snares called
+# kicks); they are not training targets any more (docs/ML_IMPROVEMENT_PLAN.md).
+# v38 trains on label set adtof_v3 (label_sets/adtof_v3.json): ADTOF's kicks and
+# snares for all 6,093 clips, snares refined by adtof_adapt.label() (V2 on gated
+# clips, the per-track teacher on clips with a grid that fail the gate). Evidence:
+# blinky-corpus docs/DRUM_LABEL_FINDINGS.md. Hi-hats carry weight 0, as before.
+#
+# The labels reach the run assembled: on the Spark, spark_entry.py builds
+# kick_weighted_dir from the sixteen labelling jobs' outputs (inputs labels_00 ..
+# labels_15, which `spark_jobs.py train ... --label-set label_sets/adtof_v3.json`
+# declares) and refuses a superseded job, a missing or extra clip, or a clip
+# labelled twice. Locally, `scripts/label_set.py fetch` builds the same dir.
+# prepare_dataset.py refuses a dir not assembled from this label set, and still
+# refuses labels decoded differently than it decodes (adtof_labels.check_decoder).
+#
+# Everything else matches v33: mel front end, target shape (neighbor_weight 0.25,
+# threshold 0.1), label_shift_frames, loss, model, augmentation.
+#
+# Flagged hits (pattern breaks, kick pattern breaks, snares the stem run lacks)
+# are in the label files but not masked here: masking ±50 ms around them out of
+# the loss is the third arm of the planned comparison and isn't built yet.
+#
+# Falsifiable predictions (vs v33 on the same eval):
+#   - edm/ kick and snare recall at ±50 ms up (labels no longer late)
+#   - edm/ on-drum share up (fewer hat/bleed positives in the targets)
+#   - INT8 export std >= 0.30 (no collapse)
+# The gate is still docs/ML_IMPROVEMENT_PLAN.md's: beat flux in blinky-firmware's
+# host tracker harness against the hand-curated edm/ labels.
+
+model:
+  type: "frame_conv1d"
+  channels: [32, 32]
+  kernel_sizes: [5, 5]
+  window_frames: 16
+  dropout: 0.1
+  freq_pos_encoding: false
+  num_output_channels: 0
+
+labels:
+  target_type: "binary"
+  labels_type: "kick_weighted"
+  # The only change vs v33. label_set is relative to ml-training/; kick_weighted_dir
+  # is where the set is assembled (a derived dir, so under the work root).
+  label_set: "label_sets/adtof_v3.json"
+  kick_weighted_dir: "${BLINKY_WORK}/labels/adtof_v3"
+  neighbor_weight: 0.25
+  label_shift_frames: 1
+  hard_binary_threshold: 0.1
+
+audio:
+  n_mels: 50
+  fmin: 30
+  fmax: 8000
+
+features:
+  use_delta: false
+  use_pcen: false
+
+loss:
+  type: "bce"
+
+training:
+  mixup: false
+  epochs: 60
+  patience: 15
+  pos_weight: 0
+  early_stopping_metric: "val_peak_f1"
+
+augmentation:
+  freq_mixstyle:
+    enabled: true
+    p: 0.5
+    alpha: 0.6
+
+data:
+  labels_dir: "${BLINKY_WORK}/labels/adtof_v3"
+  processed_dir: "${BLINKY_WORK}/processed_v38"
+
+export:
+  header_name: "frame_onset_model_data_v38_adtof_v3.h"
+  c_array_name: "frame_onset_model_data"
+  max_model_size_kb: 27

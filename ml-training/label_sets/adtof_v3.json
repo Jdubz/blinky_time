@@ -1,0 +1,30 @@
+{
+ "schema": 1,
+ "name": "adtof_v3",
+ "about": "ADTOF drum labels, generator version 3 (adtof_adapt.label(): V2 on gated clips, the per-track teacher on clips with a grid that fail the gate, ADTOF's own picks elsewhere), for the 6,093 training clips in datasets/blinky-corpus/audio/. One Spark job per two-digit clip-id prefix, every clip with its drum stem. Source: blinky-corpus docs/DRUM_LABEL_FINDINGS.md, \"The adapted training labels (generator v3, 2026-12-02)\".",
+ "generator_version": 3,
+ "stems": true,
+ "clips": 6093,
+ "store_prefix": "blinky/adtof-labels-v2/{job}/labels/",
+ "jobs": {
+  "00": "2442cb87a9214d02a611ae9541bfda14",
+  "01": "021c0fb696344bbb8362f0fc73f8ae2a",
+  "02": "104bc470ebf845cdadf538b45d0167b4",
+  "03": "0857ec6bc7044a5bb64d44f3fd83857e",
+  "04": "a0b6a24c87ad4fa1975c1e9cb15a9b3a",
+  "05": "3bf9574d9975456db2d619177d0b14d3",
+  "06": "fc85d9c8ebea4d5d8c2eb5d39d20ba29",
+  "07": "3fa77dde3e384e798be5ce5918042f69",
+  "08": "04c788321bcd4fc18a98851f353f28a1",
+  "09": "f992c055e8ea451db2ac84989de8ab32",
+  "10": "d1bcd392f5e34262b383b3971e5e6e0e",
+  "11": "b9d0ae847e2744bcb3ee49ed1f0f7dca",
+  "12": "af682c10a838450f83e3e8884634fcff",
+  "13": "33511100800d4d4e9446b3e9327a883b",
+  "14": "a8aa6c7f38f241abad9fcb85fab82ad0",
+  "15": "fbf09920944a4f549ebeffccceb9d618"
+ },
+ "superseded": {
+  "35909a79d9df443cbf656c4ff248fbdd": "labelled 07, 09, 11 and 13 without stems, before the unreadable stems were restored"
+ }
+}

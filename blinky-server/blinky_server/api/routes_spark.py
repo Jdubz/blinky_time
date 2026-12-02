@@ -78,6 +78,9 @@ class TrainRequest(BaseModel):
     labels_dir: str | None = None
     augment: bool = True
     memory_gb: float = Field(spark.TRAIN_MEMORY_GB, gt=0)
+    label_set: str | None = Field(
+        None, description="label set inside ml-training/, e.g. label_sets/adtof_v3.json"
+    )
 
 
 @router.post("/train", dependencies=[Depends(require_api_key)])
