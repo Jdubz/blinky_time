@@ -4087,9 +4087,9 @@ class FleetManager:
         return out
 
     def _swd_device(self, chip: str) -> Device:
-        """The chip's device record; a placeholder when it has been off USB since this server
-        started: a serial device at its stable by-id path, DISCONNECTED, which discovery adopts
-        once the restored app enumerates."""
+        """The chip's device record; a placeholder when it has none (off USB since this server
+        started, or dropped by the reconnect loop while off USB): a serial device at its stable
+        by-id path, DISCONNECTED, which discovery adopts once the restored app enumerates."""
         for d in self._devices.values():
             if self.resolve_canonical(d.id) == chip:
                 return d
@@ -4112,7 +4112,7 @@ class FleetManager:
         self._devices[chip] = placeholder
         self._device_discovery[chip] = disc
         log.warning(
-            "SWD chip %s is unknown to this server (off USB since it started): placeholder", chip
+            "SWD chip %s has no device record (off USB): a placeholder for its restore", chip
         )
         return placeholder
 
@@ -4143,6 +4143,11 @@ class FleetManager:
                 "SWD restore disarmed: %s is not a verified stable nRF52840 image (#251)",
                 firmware_path,
             )
+            return
+        # Only once a restore may start: a placeholder made earlier (the cascade guard after a UF2
+        # write holds SWD off for 30 min) has a port that doesn't exist yet, so the reconnect loop
+        # gives up on it after 20 tries and drops it, and the next cycle made another (2026-12-01).
+        if not self.should_attempt_auto_recovery(chip, swd=True):
             return
         device = self._swd_device(chip)
         job = await self.flash_device(device.id, Path(firmware_path), force=False, swd=True)
