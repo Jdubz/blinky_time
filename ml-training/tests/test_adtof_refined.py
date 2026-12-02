@@ -53,27 +53,33 @@ def test_the_refined_generator_records_the_rule_and_the_decoder():
     refine = A.refine_module()
     dec = {"function": "librosa.load", "librosa": "x", "soundfile": "y", "libsndfile": "z"}
     g = A.generator_refined(refine, dec)
-    assert g["version"] == 2 and g["algorithm"] == A.GENERATOR["algorithm"]
+    assert g["version"] == 3 and g["algorithm"] == A.GENERATOR["algorithm"]
     assert g["params"] == A.GENERATOR["params"]  # the same model, weights and thresholds
-    assert g["refine"]["automatic"] == ["V2"] and g["refine"]["version"] == refine.REFINE_VERSION
+    assert g["refine"]["automatic"] == ["V2 (gated clips)", "teacher (clips with a grid that fail the gate)"]
+    assert g["refine"]["version"] == refine.REFINE_VERSION
+    assert g["refine"]["adapt"]["version"] == A.adapt_module().ADAPT_VERSION
     assert g["decoder"] == dec
 
 
-def test_refined_labels_are_corpus_refine_on_the_activations(monkeypatch):
-    """With the model stubbed by edm/'s stored activations, the labels are refine()'s, every change is
-    recorded, and the decode is recorded."""
+def test_refined_labels_are_corpus_label_on_the_activations(monkeypatch):
+    """With the model stubbed by edm/'s stored activations, the labels are adtof_adapt.label()'s, every
+    change is recorded, and the decode is recorded."""
     pytest.importorskip("librosa")
     act = stored_act()
     monkeypatch.setattr(A, "activations", lambda path: act)
     monkeypatch.setattr(A, "stock_parity", lambda a, refine: {"stub": [0, 0, 0]})
     doc, got_act, stem_act = A.refined_labels(EDM / f"{TRACK}.mp3")
-    r = A.refine_module().refine(act)
+    import librosa
+
+    adapt = A.adapt_module()
+    r = adapt.label(act, librosa.load(str(EDM / f"{TRACK}.mp3"), sr=adapt.SR, mono=True)[0])
     snares = np.array([o["time"] for o in doc["onsets"] if o["type"] == "snare"])
     assert np.allclose(snares, np.round(r["labels"]["snare"], 4))
     assert doc["snare_count"] == len(r["labels"]["snare"]) and doc["kick_count"] == len(r["labels"]["kick"])
     assert all(o["weight"] == (0.0 if o["type"] == "hihat" else 1.0) for o in doc["onsets"])
     assert doc["refinement"]["changes"] == r["changes"] and doc["refinement"]["gated"] == r["gated"]
-    assert doc["generator"]["version"] == 2 and doc["generator"]["decoder"]["function"] == "librosa.load"
+    assert doc["refinement"]["method"] == r["method"]
+    assert doc["generator"]["version"] == 3 and doc["generator"]["decoder"]["function"] == "librosa.load"
     assert got_act is act and stem_act is None
     A.check_decoder(doc["generator"])  # labels made here pass prep's check here
 
@@ -118,7 +124,7 @@ def test_the_job_labels_every_clip_publishes_and_records_provenance(tmp_path, mo
     z = np.load(out / "000000.act.npz")
     assert z["act"].dtype == np.float16 and int(z["fps"][0]) == 100
     prov = json.loads((out / "PROVENANCE.json").read_text())
-    assert prov["generator"]["version"] == 2 and prov["generator"]["refine"]["automatic"] == ["V2"]
+    assert prov["generator"]["version"] == 3 and prov["generator"]["refine"]["adapt"]["module"] == "blinky_scoring.adtof_adapt"
     assert prov["summary"]["clips"] == 3 and prov["summary"]["stock_parity_matched_port_copy"]["snare"] == [15, 15, 15]
     assert calls == ["0000", "0001", "0002"]  # refined_labels sees the staged files
 

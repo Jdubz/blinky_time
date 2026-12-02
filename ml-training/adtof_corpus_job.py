@@ -119,6 +119,7 @@ def summarise(done: Path, names: list[str]) -> dict:
     sizes = [(done / f"{n}.act.npz").stat().st_size for n in names if (done / f"{n}.act.npz").exists()]
     return {"clips": len(docs), "skipped_silent": len(docs) - len(live),
             "gated": sum(1 for d in live if d["refinement"]["gated"]),
+            "method": {m: sum(1 for d in live if d["refinement"].get("method") == m) for m in ("v2", "teacher", "stock")},
             "no_grid": sum(1 for d in live if d["refinement"]["grid"] is None),
             "snares_v0": sum(d["refinement"]["v0_snare_count"] for d in live),
             "snares_final": sum(d["snare_count"] for d in live),
