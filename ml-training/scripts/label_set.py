@@ -214,9 +214,11 @@ def collect(ls: Mapping[str, Any], dirs: Mapping[str, Path],
                 g = json.loads(have[c].read_text()).get("generator") or {}
             except (OSError, ValueError) as e:
                 raise LabelSetError(f"{prefix}: {have[c].name}: {e}") from None
-            if g.get("version") != ls["generator_version"] or g.get("decoder") != decoder:
-                raise LabelSetError(f"{prefix}: {have[c].name} is generator version {g.get('version')} with "
-                                    f"decoder {g.get('decoder')}, not its job's")
+            # The whole generator record (version, decoder, refinement and the adapt model's fit), not just
+            # its version: LABEL_SET.json records the job's generator as the one that made these targets.
+            if g != gen:
+                raise LabelSetError(f"{prefix}: {have[c].name}'s generator record differs from its job's "
+                                    f"(version {g.get('version')} vs {gen.get('version')}): not this job's labels")
             files[c] = have[c]
         by_prefix[prefix] = ids
         generators[prefix] = {"job": prov["job"], "clips": len(ids), "generator": gen}
@@ -311,7 +313,7 @@ def fetch(c: Any, ls: Mapping[str, Any], out: Path, workers: int = 8) -> dict[st
     dirs = {}
     for p, prov in provenances(c, ls).items():
         ids = check_provenance(ls, p, prov)
-        d = parts / p
+        d = parts / f"{p}-{prov['job']}"  # keyed by job: a replacement job never reuses another job's files
         d.mkdir(parents=True, exist_ok=True)
         (d / PROVENANCE).write_text(json.dumps(prov, indent=1) + "\n")
         todo = [i for i in ids if not (d / f"{i}{LABEL_SUFFIX}").is_file()]

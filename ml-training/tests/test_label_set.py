@@ -152,7 +152,7 @@ def test_a_superseded_job_is_refused_even_when_staged_under_a_prefix(tmp_path):
     ("outside_prefix", "outside its prefix"),
     ("missing_file", "without a label file"),
     ("extra_file", "unlisted label file"),
-    ("file_version", "000002.kick_weighted.json is generator version 2"),
+    ("file_version", "000002.kick_weighted.json's generator record differs from its job's (version 2 vs 3)"),
     ("decoder", "decoded with"),
     ("no_provenance", "PROVENANCE.json"),
 ])
@@ -308,3 +308,31 @@ def test_spark_entry_assembles_the_configs_label_set(staged, tmp_path, capsys):
     bad["data"]["labels_dir"] = "/elsewhere"
     with pytest.raises(L.LabelSetError, match="data.labels_dir"):
         spark_entry.assemble_label_set(bad, None, None, audio, env)
+
+
+def test_a_label_file_from_another_refinement_is_refused(tmp_path):
+    """Same version and decoder, but another generator record (another refinement or model fit): not
+    this job's labels, whatever its version says."""
+    d00 = stage(tmp_path / "in", "00", JOB_A, ["000001", "000002"])
+    f = d00 / f"000002{L.LABEL_SUFFIX}"
+    doc = json.loads(f.read_text())
+    doc["generator"]["refine"] = {"adapt": {"model_fitted_at": "another fit"}}
+    f.write_text(json.dumps(doc))
+    dirs = {"00": d00, "01": stage(tmp_path / "in", "01", JOB_B, ["010001", "010002"])}
+    with pytest.raises(L.LabelSetError, match="generator record differs"):
+        L.assemble(make_set(), dirs, tmp_path / "out", CLIPS)
+
+
+def test_fetch_downloads_a_replacement_jobs_files_afresh(staged, tmp_path):
+    """Files fetched for one job are never reused for another job on the same prefix."""
+    out = tmp_path / "labels" / "test_set"
+    L.fetch(StubClient(make_set(), staged, CLIPS), make_set(), out, workers=2)
+    new = "e" * 32
+    staged2 = {"00": stage(tmp_path / "in2", "00", new, ["000001", "000002"]), "01": staged["01"]}
+    ls2 = make_set(jobs={"00": new, "01": JOB_B})
+    c = StubClient(ls2, staged2, CLIPS)
+    rec = L.fetch(c, ls2, out, workers=2)
+    assert rec["jobs"]["00"]["job"] == new
+    got = {k for k in c.gets if k.endswith(L.LABEL_SUFFIX)}
+    assert any(new in k for k in got) and not any(JOB_B in k for k in got)  # 00 fetched again, 01 reused
+
