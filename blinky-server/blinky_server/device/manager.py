@@ -2018,11 +2018,25 @@ class FleetManager:
         log.info("Discovery resumed (depth=%d)", self._discovery_pause_count)
 
     def _flash_owns_port(self, device_id: str) -> bool:
-        """A flash job holds this device (in flight) or its reconnect is held off: nothing
-        else may open its port."""
-        if self.resolve_canonical(device_id) in self._device_in_flight:
+        """A flash job holds this device until its write is done, or its reconnect is held
+        off: nothing else may open its port."""
+        if self._flash_holds_port(device_id):
             return True
         return self._reconnect_blackout.get(device_id, 0.0) > _time.monotonic()
+
+    def _flash_holds_port(self, device_id: str) -> bool:
+        """A flash job in flight owns the port through its write: the bootloader entry, the
+        esptool/uf2 preparation and the write itself. Not once it is VERIFYING: run_verify
+        sees the new firmware through the server's own reconnect (``is_serial_connected``,
+        then ``json info``), which is why the write's hold is lifted before verify. Holding
+        the port then deadlocks the job against itself until verify times out; an
+        auto-recovery (no tool exit to call /reconnect) waited the full 5 minutes and was
+        logged as failed although the write had worked (blinky_time#219, 2026-12-01)."""
+        canonical = self.resolve_canonical(device_id)
+        if canonical not in self._device_in_flight:
+            return False
+        job = self._flash_jobs.get(canonical)
+        return not (job is not None and job.state is FlashJobState.VERIFYING)
 
     async def release_device(self, device_id: str, hold_seconds: int | None = None) -> bool:
         """Temporarily release a device (e.g., for firmware flashing).
@@ -2836,10 +2850,11 @@ class FleetManager:
                     continue
                 del self._reconnect_blackout[device_id]
 
-            # A flash job owns the device: discovery leaves it DISCONNECTED and so must this
-            # loop. Its hold covers only the write itself; the steps before it (the bootloader
-            # entry, the esptool/uf2 preparation) need the port free too.
-            if self.resolve_canonical(device_id) in self._device_in_flight:
+            # A flash job owns the device through its write: discovery leaves it DISCONNECTED
+            # and so must this loop. Its hold covers only the write itself; the steps before it
+            # (the bootloader entry, the esptool/uf2 preparation) need the port free too. In
+            # VERIFYING this loop is how verify sees the new firmware: reconnect then.
+            if self._flash_holds_port(device_id):
                 continue
 
             disc = self._device_discovery.get(device_id)
