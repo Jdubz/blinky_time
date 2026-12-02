@@ -156,14 +156,18 @@ def main() -> None:
         a.keyboard.down("Shift")
         a.mouse.click(box["x"] + a.evaluate("t2x(20)"), box["y"] + a.evaluate("LANE.ruler.y + 9"))
         a.keyboard.up("Shift")
-        check(a.evaluate("Math.abs(S.region[0] - 10) < 1e-6 && Math.abs(S.region[1] - 20) < 0.02"),
+        # Selections snap to quarter notes: the ends are the beats nearest 10 s and the click.
+        snapped = "(t) => { const g = S.meta.suspect.grid; return g.origin_s + Math.round((t - g.origin_s) / g.beat_s) * g.beat_s; }"
+        check(a.evaluate(f"(() => {{ const q = {snapped}; return Math.abs(S.region[0] - q(10)) < 1e-6"
+                         f" && Math.abs(S.region[1] - q(20)) < 1e-6; }})()"),
               f"Shift+click extends a region whose start is off screen: {a.evaluate('S.region')}")
         # A stale anchor (a region set without one, e.g. by a note jump) never wins over the region's own start.
         a.evaluate("S.region = [50, 60]; S.regionAnchor = 10; S.sel.clear(); setView(66, 6)")
         a.keyboard.down("Shift")
         a.mouse.click(box["x"] + a.evaluate("t2x(70)"), box["y"] + a.evaluate("LANE.ruler.y + 9"))
         a.keyboard.up("Shift")
-        check(a.evaluate("Math.abs(S.region[0] - 50) < 1e-6 && Math.abs(S.region[1] - 70) < 0.02"),
+        check(a.evaluate(f"(() => {{ const q = {snapped}; return Math.abs(S.region[0] - q(50)) < 1e-6"
+                         f" && Math.abs(S.region[1] - q(70)) < 1e-6; }})()"),
               f"Shift+click ignores a stale anchor: {a.evaluate('S.region')}")
         a.evaluate("S.region = null; S.regionAnchor = null; S.sel.clear(); drawAll()")
         st = a.evaluate("snapAllToGrid(true)")
