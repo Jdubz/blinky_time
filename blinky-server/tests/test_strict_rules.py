@@ -70,11 +70,14 @@ def test_the_table_is_the_release_gates_limits() -> None:
     assert got["beat_pace"] == (0.03, "block")
     assert got["music_level"] == (0.05, "block")
     assert got["music_onsets"] == (1.0, "block")
+    # Blocking since 2026-12-02 (owner): readiness issue #541; both chips on the frame clock.
+    assert got["frames_late"] == (0.0, "block")
     assert {r.name for r in REAL_RULES if r.mode == "block"} == {
         "frame_time",
         "fps",
         "overrun_growth",
         "stream_dropped",
+        "frames_late",
         "beat_pace",
         "music_level",
         "music_onsets",

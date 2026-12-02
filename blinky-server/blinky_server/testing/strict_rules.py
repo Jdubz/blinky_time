@@ -104,6 +104,8 @@ RULES: tuple[Rule, ...] = (
     # Slots a hardware frame clock presented no new frame for (blinky-firmware's 60 fps
     # PresentClock, the ESP32-S3 first: framesLate in json info). The owner's goal is exactly
     # 60 fps (2026-11-30): a late slot is a repeated frame. Free-running firmware has no data.
+    # Blocking since 2026-12-02 (owner): passed 5 builds in a row (readiness issue #541), and both
+    # chips now run the hardware frame clock.
     Rule(
         "frames_late",
         "frame-clock slots with no new frame across the run (framesLate growth)",
@@ -111,6 +113,7 @@ RULES: tuple[Rule, ...] = (
         "",
         "max",
         (),
+        BLOCK,
     ),
     # Blocking since 2026-11-29 (owner), with stream_dropped above: each passed 5 builds in a
     # row (readiness issues #464, #466, #467, #468). Measured only by the quality suite and
@@ -444,6 +447,7 @@ WINDOW_FIELDS = {
     "fps": "fps",
     "overrun_growth": "audioOverruns",
     "stream_dropped": "streamDropped",
+    "frames_late": "framesLate",  # both chips' frame clocks (blinky-firmware#187, #200)
 }
 # The rules only the quality suite and ``dev.py test pace`` measure (music playing). The
 # hardware checks never read them, so no data there is expected, never a failure; a blocking
