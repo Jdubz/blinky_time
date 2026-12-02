@@ -175,63 +175,73 @@ def main() -> None:
         check(st["hits"] == a.evaluate("S.onsets.length") and st["max_ms"] <= half_slot_ms + 15.1,
               f"snapping the track to the grid moves each hit at most half a 16th plus the attack window: {st}")
 
-        # Copy a section and paste it: selections snap to quarter notes; with the selection still the copied
-        # one, Ctrl+V puts one copy right behind it and the pasted span becomes the selection, so Ctrl+V again
-        # carries on; with only a cursor, the copy starts at the cursor. Each pasted hit sits at its copied
-        # place (or on the attack within 15 ms of it). Undo takes each paste back; the other page follows.
-        a.evaluate("S.region = null; S.sel.clear(); drawAll()")
-        cp = a.evaluate("""(() => {
-            const g = S.meta.suspect.grid, beat = g.beat_s, bar = beat * g.slots_per_bar / 4, half = beat / 8;
-            const k = Math.max(1, Math.ceil((S.duration * 0.25 - g.origin_s) / bar)), a0 = g.origin_s + k * bar;
-            const inSpan = (a, e) => S.onsets.filter(o => o.time >= a - half && o.time < e - half);
-            const src = inSpan(a0, a0 + bar).map(o => ({ dt: o.time - a0, type: o.type }));
-            const placed = (t0) => { const got = inSpan(t0, t0 + bar); let worst = 0;
-                for (const x of src) worst = Math.max(worst, got.filter(o => o.type === x.type)
-                    .reduce((b, o) => Math.min(b, Math.abs(o.time - (t0 + x.dt))), Infinity));
-                return { n: got.length, worst }; };
-            const n0 = S.onsets.length;
-            S.region = [a0 + 0.3 * beat, a0 + bar - 0.2 * beat]; copyPattern();
-            const copied = { region: S.region.slice(), len: S.clip.len };
-            pastePattern(); const p1 = { region: S.region.slice(), ...placed(a0 + bar) };
-            pastePattern(); const p2 = { region: S.region.slice(), ...placed(a0 + 2 * bar) };
-            S.region = null; S.cursor = a0 + 6 * bar + 0.2 * beat; pastePattern();
-            const p3 = { region: S.region.slice(), ...placed(a0 + 6 * bar) };
-            return { a0, bar, copied, count: src.length, p1, p2, p3, n0, n1: S.onsets.length };
-        })()""")
-        a0, bar, n = cp["a0"], cp["bar"], cp["count"]
+        # Copy and paste, through the real keys and mouse. The cursor is the paste point: Ctrl+C leaves it at the
+        # end of the copied bar, each Ctrl+V pastes there and leaves it at the end of the paste, a click (on a hit
+        # too) moves it, undo puts it back. Labels are compared whole (type and time), never just counted.
+        # At the server's precision (state.py stores times rounded to 4 decimals), so pages compare equal.
+        snap = "(() => S.onsets.map(o => o.type + '@' + (Math.round(o.time * 1e4) / 1e4).toFixed(4)).sort().join('|'))()"
+        geo = a.evaluate("""(() => { const g = S.meta.suspect.grid, beat = g.beat_s, bar = beat * g.slots_per_bar / 4;
+            const k = Math.max(1, Math.ceil((S.duration * 0.25 - g.origin_s) / bar));
+            return { a0: g.origin_s + k * bar, beat, bar, half: beat / 8 }; })()""")
+        a0, bar, beat, half = geo["a0"], geo["bar"], geo["beat"], geo["half"]
+        placed = """(t0, ty) => { const src = S.onsets.filter(o => (!ty || o.type === ty) && o.time >= %(a0)r - %(h)r && o.time < %(a0)r + %(bar)r - %(h)r);
+            const got = S.onsets.filter(o => (!ty || o.type === ty) && o.time >= t0 - %(h)r && o.time < t0 + %(bar)r - %(h)r); let worst = 0;
+            for (const x of src) worst = Math.max(worst, got.filter(o => o.type === x.type).reduce((b, o) => Math.min(b, Math.abs(o.time - (t0 + x.time - %(a0)r))), Infinity));
+            return { n: got.length, want: src.length, worst }; }""" % {"a0": a0, "bar": bar, "h": half}
 
-        def near(r: list[float], x: float, y: float) -> bool:
-            return abs(r[0] - x) < 1e-6 and abs(r[1] - y) < 1e-6
+        def near(x: float, y: float) -> bool:
+            return abs(x - y) < 1e-6
 
-        check(n > 0 and near(cp["copied"]["region"], a0, a0 + bar) and abs(cp["copied"]["len"] - bar) < 1e-6,
-              f"a rough selection snaps to quarter notes and Ctrl+C copies the bar ({n} hits)")
-        for key, t0, what in (("p1", a0 + bar, "Ctrl+V with the copied selection pastes right behind it"),
-                              ("p2", a0 + 2 * bar, "Ctrl+V again carries on behind the pasted bar"),
-                              ("p3", a0 + 6 * bar, "with only a cursor, the paste starts at the cursor's beat")):
-            r = cp[key]
-            check(near(r["region"], t0, t0 + bar) and r["n"] == n and r["worst"] <= 0.0151,
-                  f"{what}: {r['n']} hits, worst {1000 * r['worst']:.1f} ms")
+        s0 = a.evaluate(snap)
+        a.evaluate(f"S.region = [{a0 + 0.3 * beat}, {a0 + bar - 0.2 * beat}]; S.sel.clear(); drawAll()")
+        a.focus("#overlay")
+        a.keyboard.press("Control+c")
+        st = a.evaluate("({ region: S.region, cursor: S.cursor, len: S.clip && S.clip.len })")
+        check(near(st["region"][0], a0) and near(st["region"][1], a0 + bar) and near(st["cursor"], a0 + bar) and near(st["len"], bar),
+              f"Ctrl+C copies the selection snapped to quarter notes and leaves the cursor at its end: {st}")
+        a.keyboard.press("Control+v")
+        p1 = a.evaluate(f"({placed})({a0 + bar})")
+        check(p1["n"] == p1["want"] > 0 and p1["worst"] <= 0.0151 and near(a.evaluate("S.cursor"), a0 + 2 * bar),
+              f"Ctrl+V right after it duplicates the bar behind itself ({p1}) and moves the cursor on")
+        s1 = a.evaluate(snap)
+        a.keyboard.press("Control+v")
+        p2 = a.evaluate(f"({placed})({a0 + 2 * bar})")
+        check(p2["n"] == p2["want"] and p2["worst"] <= 0.0151, f"Ctrl+V again carries on into the next bar: {p2}")
+        s2 = a.evaluate(snap)
+        a.keyboard.press("Control+z")
+        check(a.evaluate(snap) == s1 and near(a.evaluate("S.cursor"), a0 + 2 * bar),
+              "Ctrl+Z takes the last paste back exactly and puts the cursor back")
+        a.keyboard.press("Control+v")
+        check(a.evaluate(snap) == s2, "so Ctrl+V after the undo pastes that same bar again")
+        # Placing the marker on a hit, the natural click (bars start with a kick), pastes there.
+        h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + 6 * bar}); return {{ time: o.time, type: o.type }}; }})()")
+        a.evaluate(f"setView({h['time']} - 1, 4)")
+        a.mouse.click(box["x"] + a.evaluate(f"t2x({h['time']})"), box["y"] + a.evaluate(f"LANE[{json.dumps(h['type'])}].y + 16"))
+        tgt = a.evaluate(f"(() => {{ const g = S.meta.suspect.grid; return g.origin_s + Math.round(({h['time']} - g.origin_s) / g.beat_s) * g.beat_s; }})()")
+        a.keyboard.press("Control+v")
+        rg = a.evaluate("S.region")
+        check(near(rg[0], tgt) and near(rg[1], tgt + bar), f"a click on a hit places the cursor and Ctrl+V pastes at its beat: {rg} vs {tgt}")
+        # The drum selector applies at paste time: after copying both, "kicks" replaces only the kicks.
+        t8 = a0 + 9 * bar
+        sn_before = a.evaluate(f"S.onsets.filter(o => o.type === 'snare' && o.time >= {t8 - half} && o.time < {t8 + bar - half}).map(o => o.time).sort((x, y) => x - y)")
+        a.evaluate(f"document.getElementById('copy-what').value = 'kick'; S.region = null; S.cursor = {t8}; drawAll()")
+        a.keyboard.press("Control+v")
+        kp = a.evaluate(f"({placed})({t8}, 'kick')")
+        sn_after = a.evaluate(f"S.onsets.filter(o => o.type === 'snare' && o.time >= {t8 - half} && o.time < {t8 + bar - half}).map(o => o.time).sort((x, y) => x - y)")
+        a.evaluate("document.getElementById('copy-what').value = 'both'")
+        check(kp["n"] == kp["want"] and kp["worst"] <= 0.0151 and sn_after == sn_before,
+              f"with the selector on kicks, a paste replaces only the kicks ({kp}) and leaves the {len(sn_after)} snares alone")
         a.wait_for_function("!syncPending()", timeout=15000)
-        b.wait_for_function(f"S.onsets.length === {cp['n1']}", timeout=15000)
-        check(True, "B sees the pastes within seconds")
-
-        # Copying one drum: kicks only, pasted over the bar after the last paste, replace the kicks there and
-        # leave every snare exactly where it was.
-        kc = a.evaluate(f"""(() => {{
-            const g = S.meta.suspect.grid, half = g.beat_s / 8, a0 = {a0}, bar = {bar}, t0 = a0 + 8 * bar;
-            const inSpan = (a, e, ty) => S.onsets.filter(o => o.type === ty && o.time >= a - half && o.time < e - half);
-            const snaresBefore = inSpan(t0, t0 + bar, "snare").map(o => o.time).sort((x, y) => x - y);
-            const kicksSrc = inSpan(a0, a0 + bar, "kick").length;
-            document.getElementById("copy-what").value = "kick";
-            S.region = [a0, a0 + bar]; copyPattern();
-            S.region = null; S.cursor = t0; pastePattern();
-            const snaresAfter = inSpan(t0, t0 + bar, "snare").map(o => o.time).sort((x, y) => x - y);
-            document.getElementById("copy-what").value = "both";
-            return {{ classes: S.clip.classes, kicksSrc, kicksAfter: inSpan(t0, t0 + bar, "kick").length,
-                     same: JSON.stringify(snaresBefore) === JSON.stringify(snaresAfter), nSnares: snaresAfter.length }};
-        }})()""")
-        check(kc["classes"] == ["kick"] and kc["kicksAfter"] == kc["kicksSrc"] and kc["same"],
-              f"copying kicks only replaces the kicks ({kc['kicksSrc']}) and leaves the bar's {kc['nSnares']} snares alone")
+        s_end = a.evaluate(snap)
+        b.wait_for_function(f"{snap} === {json.dumps(s_end)}", timeout=15000)
+        check(True, "B sees exactly the pasted labels within seconds")
+        for _ in range(4):
+            a.keyboard.press("Control+z")
+        check(a.evaluate(snap) == s0, "four Ctrl+Z restore the labels exactly as they were before the pastes")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"{snap} === {json.dumps(s0)}", timeout=15000)
+        check(True, "and B sees the undo")
+        a.evaluate("S.region = null; S.sel.clear(); drawAll()")
 
         # Alt+drag starts a selection on a hit without moving the hit.
         h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + bar}); "
@@ -246,16 +256,9 @@ def main() -> None:
         a.mouse.up()
         a.keyboard.up("Alt")
         alt = a.evaluate(f"({{ region: S.region, time: S.onsets.find(o => o.id === {json.dumps(h['id'])}).time }})")
-        check(alt["region"] is not None and abs(alt["time"] - h["time"]) < 1e-9 and alt["region"][0] <= h["time"] + 0.13,
+        check(alt["region"] is not None and abs(alt["time"] - h["time"]) < 1e-9 and alt["region"][0] <= h["time"] + beat / 2 + 1e-6,
               f"Alt+drag on a hit makes a selection from there and leaves the hit where it was: {alt}")
 
-        for _ in range(4):
-            a.keyboard.press("Control+z")
-        check(a.evaluate(f"S.onsets.length === {cp['n0']}"), "four Ctrl+Z take the four pastes back")
-        a.wait_for_function("!syncPending()", timeout=15000)
-        b.wait_for_function(f"S.onsets.length === {cp['n0']}", timeout=15000)
-        check(True, "and B sees the undo")
-        a.evaluate("S.region = null; S.sel.clear(); drawAll()")
 
         # The page against an API that doesn't send the suspect map yet.
         c = person("C (old API)", old_api=True)
