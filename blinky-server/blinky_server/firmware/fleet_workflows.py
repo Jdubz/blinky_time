@@ -239,7 +239,11 @@ async def fleet_deploy_staging(
 
 @durable.workflow("fleet.deploy-dev")
 async def fleet_deploy_dev(
-    build_id: str, device_ids: list[str], download_dir: str, ota_manifest: str | None = None
+    build_id: str | None,
+    device_ids: list[str],
+    download_dir: str,
+    ota_manifest: str | None = None,
+    gh_sha: str | None = None,
 ) -> dict[str, Any]:
     """A build-service dev build to test devices, through the same pipeline as staging
     (docs/DEV_LOOP.md): only the package's source differs. It holds the audio lock for the
@@ -248,10 +252,15 @@ async def fleet_deploy_dev(
 
     ``ota_manifest`` (hex): the signed manifest of the build's ESP32-S3 app (a bench-key build
     signed with the bench key: blinky-firmware docs/ESP32S3_OTA.md, "Bench test"). Each
-    ESP32-S3 target then takes the app by signed OTA over its app link, not esptool."""
+    ESP32-S3 target then takes the app by signed OTA over its app link, not esptool.
+
+    ``gh_sha`` (``build_id`` None): that commit's dev package built on GitHub by
+    blinky-firmware's dev-build.yml instead, the build service's fallback (docs/DEV_LOOP.md)."""
     from ..api.routes_firmware import _store_dev_hex
     from ..testing.workflows import reserve
 
+    if (build_id is None) == (gh_sha is None):
+        raise ValueError("a dev deploy names one build: a build id or a GitHub dev build's sha")
     async with reserve(device_ids):
         return await deploy_pipeline.run_deploy(
             _fleet(),
@@ -262,6 +271,7 @@ async def fleet_deploy_dev(
             store_firmware=_store_dev_hex,
             flash=functools.partial(flash_devices, ota=True) if ota_manifest else flash_devices,
             dev_build=build_id,
+            gh_dev_sha=gh_sha,
             ota_manifest=ota_manifest,
         )
 

@@ -88,13 +88,16 @@ class StagingSuiteRequest(BaseModel):
 class HardwareChecksRequest(BaseModel):
     sha: str = Field(..., pattern=r"^[0-9a-f]{40}$", description="The commit (full sha).")
     device_ids: list[str] = Field(..., min_length=1, description="Explicit TEST device IDs.")
-    source: Literal["dev_build", "staging"] = Field(
-        ..., description="dev_build: a build-service build (a PR head); staging: its artifact"
+    source: Literal["dev_build", "staging", "gh_dev_build"] = Field(
+        ...,
+        description="dev_build: a build-service build (a PR head); staging: its artifact; "
+        "gh_dev_build: the commit's dev-build.yml artifact, built on GitHub when the build "
+        "service can't be reached",
     )
     build_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     pr: int | None = Field(None, ge=1, description="The PR's number (display only)")
     runner: Literal["pr", "staging"] | None = Field(
-        None, description="who submits it (box queue): default pr for dev_build, else staging"
+        None, description="who submits it (box queue): default pr for a dev build, else staging"
     )
 
     @model_validator(mode="after")
@@ -211,7 +214,8 @@ async def staging(body: StagingSuiteRequest) -> dict[str, Any]:
 @router.post("/hardware-checks", dependencies=[Depends(require_api_key)])
 async def hardware_checks(body: HardwareChecksRequest) -> dict[str, Any]:
     """The hardware checks (testing/hardware_checks.py; docs/TEST_BOX.md): deploy the commit's
-    build (a build-service build of a PR head, or staging's artifact) to the test chips, then
+    build (a build-service build of a PR head, its GitHub dev build when the build service can't
+    be reached, or staging's artifact) to the test chips, then
     the blocking yes/no checks in order: upload, lights, audio, response, interfaces. Queue mode
     only, on a server started with --staging; the deploy lock and the 60 s rule between resets
     as /dev/deploy. Returns a job_id; poll /test/jobs/{id}. The result's ``passed`` is the
@@ -264,7 +268,7 @@ async def hardware_checks(body: HardwareChecksRequest) -> dict[str, Any]:
             "device_ids": body.device_ids,
             "source": source,
             "pr": body.pr,
-            "runner": body.runner or ("pr" if body.source == "dev_build" else "staging"),
+            "runner": body.runner or ("pr" if body.source != "staging" else "staging"),
         }
         return await _submit(wf, req)
 

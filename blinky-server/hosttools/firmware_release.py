@@ -31,7 +31,10 @@ A release is a GitHub Release of blinky-firmware tagged `b<N>` whose assets are:
              b<N>-dev-<sha8>), for test devices only (download_staging)
   dev        not a release: the same dev package, built by the build service from
              an owner commit (docs/DEV_LOOP.md), for test devices only (verify_dev_package:
-             blinky-server fetches it, this verifies it)
+             blinky-server fetches it, this verifies it). [blinky_time: when the build
+             service can't be reached, the box builds it on GitHub instead: the workflow
+             artifact `dev-firmware-<sha>` that a dispatched dev-build.yml run uploads
+             (download_dev).]
 
 The repository is explicit: $BLINKY_FIRMWARE_REPO, default Jdubz/blinky-firmware.
 It is never read from a git remote, and no firmware checkout is needed.
@@ -40,6 +43,7 @@ CLI:
   firmware_release.py download [--tag bN] [--out DIR]   (default: latest stable)
   firmware_release.py latest-stable
   firmware_release.py download-staging --sha SHA [--out DIR]   (staging build, test devices only)
+  firmware_release.py download-dev --sha SHA [--out DIR]   (a dev-build.yml artifact, the same checks)
   firmware_release.py verify-dev-package --sha SHA --dir DIR   (a build-service package, the same checks)
   firmware_release.py mirror --out DIR [--keep N]   (stable releases for the web flasher)
 
@@ -62,6 +66,8 @@ FIRMWARE_REPO = os.environ.get("BLINKY_FIRMWARE_REPO", "Jdubz/blinky-firmware")
 TAG_RE = re.compile(r"^b(\d+)$")
 STAGING_WORKFLOW = ".github/workflows/staging-build.yml"
 STAGING_BRANCH = "staging"
+# [blinky_time: the box's GitHub fallback for the build service (docs/DEV_LOOP.md).]
+DEV_WORKFLOW = ".github/workflows/dev-build.yml"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -144,6 +150,41 @@ def repo_slug():
     return FIRMWARE_REPO
 
 
+# [blinky_time: factored out of download_staging for download_dev: one artifact lookup, the
+# same run checks, for both workflows.]
+def _artifact_run(name, workflow, event, what):
+    """The run that uploaded the newest live artifact ``name``, refused unless it is a
+    successful ``workflow`` run, triggered by ``event``, in this repository. Its id."""
+    slug = repo_slug()
+    arts = json.loads(gh("api", f"repos/{slug}/actions/artifacts?name={name}&per_page=20"))
+    live = [a for a in arts.get("artifacts", []) if not a.get("expired")]
+    if not live:
+        raise ReleaseError(f"no {what} (artifact {name}): has {Path(workflow).name} run for it?")
+    art = max(live, key=lambda a: a["created_at"])
+    run_id = (art.get("workflow_run") or {}).get("id")
+    run = json.loads(gh("api", f"repos/{slug}/actions/runs/{run_id}"))
+    if run.get("path") != workflow or run.get("event") != event:
+        raise ReleaseError(f"{name} was not built by {workflow} (run {run_id}: "
+                           f"{run.get('path')}, {run.get('event')})")
+    if (run.get("repository") or {}).get("full_name") != slug:
+        raise ReleaseError(f"{name}: run {run_id} is from another repository")
+    if run.get("conclusion") != "success":
+        raise ReleaseError(f"{name}: build run {run_id} concluded {run.get('conclusion')}")
+    return run_id
+
+
+def _download_artifact(run_id, name, sha, out_dir):
+    """Artifact ``name`` of run ``run_id`` into ``out_dir/<sha>`` (its own subdirectory,
+    emptied first: nothing else under out_dir is touched), verified as the dev package of
+    exactly ``sha``. Returns (the directory, verify_dev_package's answer)."""
+    out_dir = Path(out_dir) / sha
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True)
+    gh("run", "download", str(run_id), "--name", name, "--dir", str(out_dir), "-R", repo_slug())
+    return out_dir, verify_dev_package(out_dir, sha, name)
+
+
 def download_staging(sha, out_dir):
     """Download and verify the staging build of commit ``sha`` (staging-build.yml).
 
@@ -156,34 +197,42 @@ def download_staging(sha, out_dir):
         raise ReleaseError(f"not a full commit sha: {sha!r}")
     slug = repo_slug()
     name = f"staging-firmware-{sha}"
-    arts = json.loads(gh("api", f"repos/{slug}/actions/artifacts?name={name}&per_page=20"))
-    live = [a for a in arts.get("artifacts", []) if not a.get("expired")]
-    if not live:
-        raise ReleaseError(f"no staging build for {sha[:12]} (artifact {name}): "
-                           "has staging-build.yml run for it?")
-    art = max(live, key=lambda a: a["created_at"])
-    run_id = (art.get("workflow_run") or {}).get("id")
-    run = json.loads(gh("api", f"repos/{slug}/actions/runs/{run_id}"))
-    if run.get("path") != STAGING_WORKFLOW or run.get("event") != "workflow_run":
-        raise ReleaseError(f"{name} was not built by {STAGING_WORKFLOW} (run {run_id}: "
-                           f"{run.get('path')}, {run.get('event')})")
-    if (run.get("repository") or {}).get("full_name") != slug:
-        raise ReleaseError(f"{name}: run {run_id} is from another repository")
-    if run.get("conclusion") != "success":
-        raise ReleaseError(f"{name}: build run {run_id} concluded {run.get('conclusion')}")
+    run_id = _artifact_run(name, STAGING_WORKFLOW, "workflow_run", f"staging build for {sha[:12]}")
     cmp = json.loads(gh("api", f"repos/{slug}/compare/{sha}...{STAGING_BRANCH}"))
     if cmp.get("status") not in ("identical", "ahead"):
         raise ReleaseError(f"{sha[:12]} is not on {STAGING_BRANCH} ({cmp.get('status')})")
-
-    # Its own subdirectory, emptied first: nothing else under out_dir is touched.
-    out_dir = Path(out_dir) / sha
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True)
-    gh("run", "download", str(run_id), "--name", name, "--dir", str(out_dir), "-R", slug)
-    r = verify_dev_package(out_dir, sha, name)
+    _, r = _download_artifact(run_id, name, sha, out_dir)
     return {
         "tag": f"staging-{sha[:8]}",
+        "sha": sha,
+        "run_id": run_id,
+        "hex": r["hex"],
+        "uf2": r["uf2"],
+        "esp32s3": r["esp32s3"],
+        "manifest": r["manifest"],
+        "stable": False,
+        "channel": "dev",
+    }
+
+
+# [blinky_time: the box's GitHub fallback for the build service (docs/DEV_LOOP.md).]
+def download_dev(sha, out_dir):
+    """Download and verify the dev build of commit ``sha`` that blinky-firmware's dev-build.yml
+    made on GitHub: the box's fallback when the build service can't be reached.
+
+    Refuses unless: the artifact ``dev-firmware-<sha>`` came from a successful dev-build.yml
+    run in this repository, started by workflow_dispatch (which needs write access: a fork PR's
+    workflow runs as pull_request and can't pass this, whatever it names its artifact); and the
+    package passes verify_dev_package (the dev build of exactly ``sha``, every file's sha256).
+    The workflow itself refuses a commit that isn't on a branch of the repository.
+    """
+    if not SHA_RE.match(sha or ""):
+        raise ReleaseError(f"not a full commit sha: {sha!r}")
+    name = f"dev-firmware-{sha}"
+    run_id = _artifact_run(name, DEV_WORKFLOW, "workflow_dispatch", f"GitHub dev build for {sha[:12]}")
+    _, r = _download_artifact(run_id, name, sha, out_dir)
+    return {
+        "tag": f"dev-{sha[:8]}",
         "sha": sha,
         "run_id": run_id,
         "hex": r["hex"],
@@ -553,6 +602,9 @@ def main():
     ds = sub.add_parser("download-staging")
     ds.add_argument("--sha", required=True, help="the staging commit (full sha)")
     ds.add_argument("--out", default=str(Path(tempfile.gettempdir()) / "blinky-staging"))
+    dd = sub.add_parser("download-dev")  # [blinky_time: the box's GitHub fallback]
+    dd.add_argument("--sha", required=True, help="the commit (full sha)")
+    dd.add_argument("--out", default=str(Path(tempfile.gettempdir()) / "blinky-dev"))
     vp = sub.add_parser("verify-dev-package")
     vp.add_argument("--sha", required=True, help="the commit the package must be (full sha)")
     vp.add_argument("--dir", required=True, help="the package directory (manifest.json, hex, uf2)")
@@ -572,8 +624,9 @@ def main():
                               "esp32s3_app": _opt(r["esp32s3_app"]),
                               "esp32s3_otam": _opt(r["esp32s3_otam"]),
                               "version": r["manifest"]["version"]}))
-        elif args.cmd == "download-staging":
-            r = download_staging(args.sha, args.out)
+        elif args.cmd in ("download-staging", "download-dev"):
+            fetch = download_staging if args.cmd == "download-staging" else download_dev
+            r = fetch(args.sha, args.out)
             print(json.dumps({"tag": r["tag"], "stable": False, "channel": "dev", "sha": r["sha"],
                               "run_id": r["run_id"], "hex": str(r["hex"]), "uf2": str(r["uf2"]),
                               "esp32s3": _opt(r["esp32s3"]), "version": r["manifest"]["version"]}))

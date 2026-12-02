@@ -129,16 +129,21 @@ def fetch_stable_release(tag: str | None, out_dir: Path) -> dict[str, Any]:
     return rel
 
 
-def fetch_staging_build(sha: str, out_dir: Path) -> dict[str, Any]:
+def fetch_staging_build(
+    sha: str, out_dir: Path, command: str = "download-staging"
+) -> dict[str, Any]:
     """Run ``hosttools/firmware_release.py download-staging``: the staging build of commit ``sha``
     (docs/RELEASE_PROCESS.md, "Staging"), verified against its manifest and refused unless it
     is the dev-channel build of exactly that commit, from a successful staging-build.yml run,
-    with the commit on staging. Not a release: only test devices take it."""
+    with the commit on staging. Not a release: only test devices take it.
+
+    ``command="download-dev"``: the GitHub dev build of ``sha`` instead (fetch_gh_dev_build)."""
     tools = hosttools_dir()
+    what = "staging" if command == "download-staging" else "GitHub dev build"
     args = [
         sys.executable,
         str(tools / "firmware_release.py"),
-        "download-staging",
+        command,
         "--sha",
         sha,
         "--out",
@@ -150,7 +155,7 @@ def fetch_staging_build(sha: str, out_dir: Path) -> dict[str, Any]:
         )
     except subprocess.TimeoutExpired as e:
         raise DeployError(
-            "release", f"staging download timed out after {RELEASE_DOWNLOAD_TIMEOUT_S:.0f}s"
+            "release", f"{what} download timed out after {RELEASE_DOWNLOAD_TIMEOUT_S:.0f}s"
         ) from e
     if r.returncode != 0:
         msg = (r.stderr or r.stdout).strip().splitlines()
@@ -164,13 +169,22 @@ def fetch_staging_build(sha: str, out_dir: Path) -> dict[str, Any]:
             "release", f"firmware_release.py printed no JSON: {r.stdout[:200]!r}"
         ) from e
     if rel.get("channel") != "dev" or rel.get("stable") is not False or rel.get("sha") != sha:
-        raise DeployError("release", f"not the staging build of {sha[:12]}: {rel!r}")
+        raise DeployError("release", f"not the {what} of {sha[:12]}: {rel!r}")
     for key in ("tag", "hex", "version"):
         if key not in rel:
             raise DeployError("release", f"firmware_release.py output has no {key!r}")
     if not Path(rel["hex"]).is_file():
         raise DeployError("release", f"verified hex missing: {rel['hex']}")
     return rel
+
+
+def fetch_gh_dev_build(sha: str, out_dir: Path) -> dict[str, Any]:
+    """``hosttools/firmware_release.py download-dev``: the dev package of commit ``sha`` that
+    blinky-firmware's dev-build.yml built on GitHub, the box's fallback when the build service
+    can't be reached (docs/DEV_LOOP.md, "GitHub fallback"). The artifact ``dev-firmware-<sha>``,
+    refused unless a successful workflow_dispatch run of dev-build.yml in the repo uploaded it,
+    then verified as a build-service package is (verify-dev-package). Test devices only."""
+    return fetch_staging_build(sha, out_dir, command="download-dev")
 
 
 def fetch_dev_build(build_id: str, out_dir: Path) -> dict[str, Any]:
@@ -459,6 +473,19 @@ async def _dev_build(
     """The verified dev package's record; with ``ota_manifest``, its ESP32-S3 OTA pair too.
     Built here, in the step, so a replay after a restart reuses the recorded files (#325)."""
     rel = await asyncio.to_thread(fetch_dev_build, build_id, download_dir)
+    return _dev_record(rel, ota_manifest)
+
+
+@durable.step
+async def _gh_dev_build(
+    sha: str, download_dir: Path, ota_manifest: str | None = None
+) -> dict[str, Any]:
+    """_dev_build with the GitHub dev build of ``sha`` (the build service's fallback)."""
+    rel = await asyncio.to_thread(fetch_gh_dev_build, sha, download_dir)
+    return _dev_record(rel, ota_manifest)
+
+
+def _dev_record(rel: dict[str, Any], ota_manifest: str | None) -> dict[str, Any]:
     esp32 = rel.get("esp32s3")
     rel = {
         **rel,
@@ -599,6 +626,7 @@ async def run_deploy(
     settle_s: float = LOOP_METRICS_SETTLE_S,
     staging_sha: str | None = None,
     dev_build: str | None = None,
+    gh_dev_sha: str | None = None,
     settings_on_targets: bool = False,
     ota_manifest: str | None = None,
 ) -> dict[str, Any]:
@@ -613,6 +641,10 @@ async def run_deploy(
     ``dev_build``: the same as ``staging_sha``, with a build-service dev package (a build id,
     docs/DEV_LOOP.md) in place of the staging artifact. Nothing else differs.
 
+    ``gh_dev_sha``: the same again, with the dev package of that commit built on GitHub
+    (blinky-firmware's dev-build.yml): the box's fallback when the build service can't be
+    reached (docs/DEV_LOOP.md, "GitHub fallback").
+
     ``ota_manifest`` (hex, dev builds only): the signed manifest of the package's ESP32-S3 app.
     The pair is stored with the S3 image (``images.attach_ota``), for a ``flash`` that sends it
     by signed OTA.
@@ -626,10 +658,12 @@ async def run_deploy(
     the way /api/fleet/upload and /api/fleet/flash do.
     """
     steps: dict[str, Any] = {}
-    if staging_sha is not None and dev_build is not None:
-        raise ValueError("a deploy is a staging build or a dev build, not both")
+    given = [x for x in (staging_sha, dev_build, gh_dev_sha) if x is not None]
+    if len(given) > 1:
+        raise ValueError("a deploy is a staging build, a dev build or a GitHub dev build, not two")
     # A staging or dev build: test devices only, stored non-stable, settings on the targets.
-    test_build = staging_sha is not None or dev_build is not None
+    test_build = bool(given)
+    dev = dev_build is not None or gh_dev_sha is not None
 
     def failed(e: DeployError) -> dict[str, Any]:
         log.error("Fleet deploy failed at %s", e)
@@ -644,7 +678,7 @@ async def run_deploy(
             if isinstance(device_ids, str) or release_tag is not None:
                 raise DeployError(
                     "targets",
-                    f"a {'dev' if dev_build else 'staging'} deploy takes an explicit list of "
+                    f"a {'dev' if dev else 'staging'} deploy takes an explicit list of "
                     "test devices only",
                 )
             target_ids = await _staging_targets(fleet, list(device_ids))
@@ -653,6 +687,9 @@ async def run_deploy(
         if dev_build is not None:
             job.progress_message = "Fetching and verifying the dev build"
             rel = await _dev_build(dev_build, download_dir, ota_manifest)
+        elif gh_dev_sha is not None:
+            job.progress_message = "Downloading and verifying the GitHub dev build"
+            rel = await _gh_dev_build(gh_dev_sha, download_dir, ota_manifest)
         elif staging_sha is not None:
             job.progress_message = "Downloading and verifying the staging build"
             rel = await _staging_build(staging_sha, download_dir)
@@ -708,4 +745,6 @@ async def run_deploy(
     }
     if dev_build is not None:
         out["build_id"], out["sha"] = dev_build, rel["sha"]
+    if gh_dev_sha is not None:
+        out["sha"] = rel["sha"]
     return out

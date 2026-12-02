@@ -327,6 +327,142 @@ async def test_an_ota_dev_deploy_of_a_package_without_an_s3_image_stops_at_relea
     assert result["failed_step"] == "release" and "send by OTA" in result["message"]
 
 
+# -- the GitHub dev build: the build service's fallback ----------------------------------------
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, shutil, sys
+from pathlib import Path
+a = sys.argv[1:]
+run = json.loads(os.environ["FAKE_GH_RUN"])
+if a[0] == "api" and "actions/artifacts?name=" in a[1]:
+    name = a[1].split("name=", 1)[1].split("&", 1)[0]
+    ok = name == os.environ["FAKE_GH_ARTIFACT"]
+    arts = [{"expired": False, "created_at": "2026-12-01T00:00:00Z", "workflow_run": {"id": 9}}]
+    print(json.dumps({"artifacts": arts if ok else []}))
+elif a[0] == "api" and a[1].endswith("actions/runs/9"):
+    print(json.dumps(run))
+elif a[:2] == ["run", "download"]:
+    out = Path(a[a.index("--dir") + 1])
+    for f in Path(os.environ["FAKE_GH_PKG"]).iterdir():
+        shutil.copy(f, out / f.name)
+else:
+    sys.exit("unexpected gh " + " ".join(a))
+"""
+
+
+@pytest.fixture
+def fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``gh`` on PATH answering for blinky-firmware's dev-build.yml artifact of SHA (the real
+    hosttools CLI and its verify-dev-package run against it). Returns the package directory."""
+    bin_dir, pkg = tmp_path / "bin", tmp_path / "pkg"
+    bin_dir.mkdir()
+    pkg.mkdir()
+    for name, data in good_files().items():
+        (pkg / name).write_bytes(data)
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{__import__('os').environ['PATH']}")
+    monkeypatch.setenv("FAKE_GH_PKG", str(pkg))
+    monkeypatch.setenv("FAKE_GH_ARTIFACT", f"dev-firmware-{SHA}")
+    run = {"path": ".github/workflows/dev-build.yml", "event": "workflow_dispatch",
+           "conclusion": "success", "repository": {"full_name": "Jdubz/blinky-firmware"}}  # fmt: skip
+    monkeypatch.setenv("FAKE_GH_RUN", json.dumps(run))
+    monkeypatch.delenv("BLINKY_FIRMWARE_REPO", raising=False)
+    return pkg
+
+
+async def test_a_github_dev_build_deploys_like_a_build_service_one(
+    fake_gh: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No build service at all: the commit's dev-build.yml artifact, downloaded and verified by
+    the hosttools CLI (download-dev), through every step of the staging pipeline."""
+    monkeypatch.setattr(build_service, "ENV_FILE", tmp_path / "none.env")
+    fleet = FakeFleet([FakeDevice("grid")])
+    grid = fleet.devices["grid"]
+    grid.protocol.info = {**grid.protocol.info, "version": VERSION}  # type: ignore[dict-item]
+    stored: list[str] = []
+
+    async def flash(_f: Any, ids: list[str], fw: Path, _j: Any) -> dict[str, Any]:
+        return {"status": "ok"}
+
+    def store(p: Path, version: str) -> Path:
+        assert p.read_bytes() == HEX
+        stored.append(version)
+        return tmp_path / "dev.hex"
+
+    result = await dp.run_deploy(
+        fleet,
+        FakeJob(),
+        release_tag=None,
+        device_ids=["grid"],
+        download_dir=tmp_path / "dl",
+        store_firmware=store,
+        flash=flash,
+        settle_s=0.0,
+        gh_dev_sha=SHA,
+    )
+    assert result["status"] == "ok", result
+    assert result["version"] == VERSION and result["sha"] == SHA and "build_id" not in result
+    assert result["release"] == f"dev-{SHA[:8]}" and stored == [VERSION]
+    assert fleet.recovery is None and fleet.broadcasts == []  # #251; settings on the target only
+
+
+@pytest.mark.parametrize(
+    "over,why",
+    [
+        # A fork PR's workflow runs as pull_request: an artifact of that name is refused.
+        ({"run": {"event": "pull_request"}}, "not built by"),
+        ({"run": {"path": ".github/workflows/pr-validation.yml"}}, "not built by"),
+        ({"artifact": "dev-firmware-" + "ef" * 20}, "no GitHub dev build"),
+        ({"tamper": True}, "sha256 mismatch"),
+    ],
+)
+async def test_anything_but_a_verified_github_dev_build_stops_at_release(
+    fake_gh: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    over: dict[str, Any],
+    why: str,
+) -> None:
+    import os
+
+    if "run" in over:
+        monkeypatch.setenv(
+            "FAKE_GH_RUN", json.dumps({**json.loads(os.environ["FAKE_GH_RUN"]), **over["run"]})
+        )
+    if "artifact" in over:
+        monkeypatch.setenv("FAKE_GH_ARTIFACT", over["artifact"])
+    if over.get("tamper"):
+        (fake_gh / "blinky-things-b220.uf2").write_bytes(b"tampered")
+    result = await dp.run_deploy(
+        FakeFleet([FakeDevice("grid")]),
+        FakeJob(),
+        release_tag=None,
+        device_ids=["grid"],
+        download_dir=tmp_path / "dl",
+        store_firmware=lambda p, v: pytest.fail("stored"),  # type: ignore[arg-type,return-value]
+        flash=None,  # type: ignore[arg-type]
+        gh_dev_sha=SHA,
+    )
+    assert result["failed_step"] == "release" and why in result["message"], result
+
+
+async def test_a_deploy_names_one_build(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="not two"):
+        await dp.run_deploy(
+            FakeFleet([]),
+            FakeJob(),
+            release_tag=None,
+            device_ids=["grid"],
+            download_dir=tmp_path,
+            store_firmware=lambda p, v: p,
+            flash=None,  # type: ignore[arg-type]
+            dev_build="b1",
+            gh_dev_sha=SHA,
+        )
+
+
 # -- the box's mode ----------------------------------------------------------------------------
 
 
@@ -574,6 +710,25 @@ async def test_a_dev_deploy_in_dev_mode(
     monkeypatch.setattr(build_service, "ENV_FILE", tmp_path / "none.env")
     r = await c.post("/api/dev/deploy", json={"build_id": "b1", "device_ids": ["grid"]})
     assert r.status_code == 503 and "BLINKY_BUILD_URL" in r.json()["detail"]
+    assert len(submitted) == 1
+
+
+async def test_a_dev_deploy_of_a_github_build_needs_no_build_service(
+    box: tuple[AsyncClient, FakeFleet],
+    submitted: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    c, _ = box
+    monkeypatch.setattr(build_service, "ENV_FILE", tmp_path / "none.env")
+    await c.put("/api/box/mode", json={"mode": "dev"})
+    r = await c.post("/api/dev/deploy", json={"sha": SHA, "device_ids": ["grid"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["sha"] == SHA and SHA in r.json()["message"]
+    assert submitted[0][:3] == ("fleet_deploy_dev", None, ["grid"]) and submitted[0][5] == SHA
+    for bad in ({"sha": SHA[:12]}, {"sha": SHA, "build_id": "b1"}, {}):
+        r = await c.post("/api/dev/deploy", json={"device_ids": ["grid"], **bad})
+        assert r.status_code == 422, bad
     assert len(submitted) == 1
 
 
@@ -842,6 +997,23 @@ async def test_hardware_checks_in_queue_mode(
     r = await c.post("/api/test/hardware-checks", json=body)
     assert r.status_code == 409 and "already running" in r.json()["detail"]
     assert len(submitted) == 2
+
+
+async def test_hardware_checks_of_a_github_dev_build_need_no_build_service(
+    box: tuple[AsyncClient, FakeFleet],
+    submitted: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The PR queue's fallback: the head's dev-build.yml artifact, by sha, the PR runner's."""
+    c, _ = box
+    monkeypatch.setattr(build_service, "ENV_FILE", tmp_path / "none.env")
+    body = {"sha": SHA, "device_ids": ["grid"], "pr": 5, "source": "gh_dev_build"}
+    r = await c.post("/api/test/hardware-checks", json=body)
+    assert r.status_code == 200, r.text
+    name, req = submitted[0]
+    assert name == "hardware_checks" and req["runner"] == "pr" and req["pr"] == 5
+    assert req["source"] == {"kind": "gh_dev_build", "sha": SHA}
 
 
 async def test_hardware_checks_are_refused_in_dev_mode_and_off_the_box(

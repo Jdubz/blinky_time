@@ -3,7 +3,8 @@
   GET  /api/box/mode            the mode, since when, the note, and the work waiting behind it
   PUT  /api/box/mode            {"mode": "dev"|"queue", "note"?, "preempt"?}   (API key)
   PUT  /api/box/queue/{runner}  {"waiting": [{"sha", "since", ...}]}: what a runner holds back
-  POST /api/dev/deploy          {"build_id", "device_ids"}: a build-service build to test chips
+  POST /api/dev/deploy          {"build_id" | "sha", "device_ids"}: a build-service build (or
+                                the commit's GitHub dev build) to test chips
   POST /api/dev/run             {"device_ids", "checks": [...]}: targeted checks
   POST /api/dev/hardware-checks {"device_ids", ...}: the blocking hardware checks, no flash
 
@@ -59,7 +60,13 @@ class QueueRequest(BaseModel):
 
 
 class DevDeployRequest(BaseModel):
-    build_id: str = Field(..., pattern=build_service.BUILD_ID_RE.pattern)
+    build_id: str | None = Field(None, pattern=build_service.BUILD_ID_RE.pattern)
+    sha: str | None = Field(
+        None,
+        pattern=SHA,
+        description="Instead of build_id: the commit's dev package built on GitHub "
+        "(blinky-firmware's dev-build.yml), the build service's fallback (docs/DEV_LOOP.md)",
+    )
     device_ids: list[str] = Field(..., min_length=1, description="Explicit TEST device IDs.")
     ota_manifest: str | None = Field(
         None,
@@ -67,6 +74,12 @@ class DevDeployRequest(BaseModel):
         description="The signed 152-byte manifest (hex) of the build's ESP32-S3 app: each "
         "ESP32-S3 target takes the app by signed OTA over its app link instead of esptool.",
     )
+
+    @model_validator(mode="after")
+    def _one_build(self) -> DevDeployRequest:
+        if (self.build_id is None) == (self.sha is None):
+            raise ValueError("name the build: a build_id (the build service) or a sha (GitHub)")
+        return self
 
 
 class DevCheck(BaseModel):
@@ -227,16 +240,18 @@ async def put_queue(runner: str, body: QueueRequest) -> dict[str, Any]:
 async def dev_deploy(body: DevDeployRequest) -> dict[str, Any]:
     """Deploy a build-service build to explicitly named test chips (dev mode only): fetch its
     package, verify it as a staging artifact is verified (firmware/build_service.py), then the
-    staging deploy pipeline. ``ota_manifest``: ESP32-S3 targets take the build's app by signed
-    OTA (the bench test: blinky-firmware docs/ESP32S3_OTA.md). Returns a job_id; poll
-    /api/fleet/jobs/{id}."""
+    staging deploy pipeline. ``sha`` in place of ``build_id``: the commit's GitHub dev build
+    (the build service's fallback), verified the same way. ``ota_manifest``: ESP32-S3 targets
+    take the build's app by signed OTA (the bench test: blinky-firmware docs/ESP32S3_OTA.md).
+    Returns a job_id; poll /api/fleet/jobs/{id}."""
     from ..firmware.fleet_workflows import fleet_deploy_dev as wf
     from . import routes_firmware
 
     _require_box()
     _require_dev()
-    if build_service.config() is None:
+    if body.build_id is not None and build_service.config() is None:
         raise HTTPException(503, build_service.disabled_reason())
+    what = f"build {body.build_id}" if body.build_id else f"the GitHub dev build of {body.sha}"
     async with routes_firmware._deploy_lock:
         _require_dev()  # again under the lock: a switch to queue may have won it meanwhile
         if await routes_firmware._deploy_active():
@@ -248,12 +263,14 @@ async def dev_deploy(body: DevDeployRequest) -> dict[str, Any]:
             body.device_ids,
             str(firmware_dir() / "dev-download"),
             body.ota_manifest,
+            body.sha,
         )
     return {
         "job_id": job_id,
         "status": "submitted",
         "build_id": body.build_id,
-        "message": f"Deploying build {body.build_id} to {len(body.device_ids)} test device(s)",
+        "sha": body.sha,
+        "message": f"Deploying {what} to {len(body.device_ids)} test device(s)",
     }
 
 
