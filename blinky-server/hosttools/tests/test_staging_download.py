@@ -28,7 +28,11 @@ def fake_gh(tmp: Path, **over: Any) -> Any:
                 "files": {"blinky-things-b216.hex": hashlib.sha256(hexb).hexdigest(),
                           "blinky-things-b216.uf2": hashlib.sha256(uf2b).hexdigest()}}
     manifest.update(over.get("manifest", {}))
-    run = {"path": fr.STAGING_WORKFLOW, "event": "workflow_run", "conclusion": "success",
+    # [blinky_time: dev=True answers for a dev-build.yml artifact (download_dev).]
+    dev = over.get("dev", False)
+    prefix = "dev-firmware" if dev else "staging-firmware"
+    run = {"path": fr.DEV_WORKFLOW if dev else fr.STAGING_WORKFLOW,
+           "event": "workflow_dispatch" if dev else "workflow_run", "conclusion": "success",
            "repository": {"full_name": SLUG}, **over.get("run", {})}
     arts = over.get("artifacts", [{"expired": False, "created_at": "2026-11-04T00:00:00Z",
                                    "workflow_run": {"id": 9}}])
@@ -36,14 +40,16 @@ def fake_gh(tmp: Path, **over: Any) -> Any:
 
     def gh(*args: str, capture: bool = True) -> str:
         if args[0] == "api" and "actions/artifacts" in args[1]:
-            assert f"name=staging-firmware-{SHA}" in args[1]
+            assert f"name={prefix}-{SHA}" in args[1]
             return json.dumps({"artifacts": arts})
         if args[0] == "api" and "actions/runs/9" in args[1]:
             return json.dumps(run)
         if args[0] == "api" and "/compare/" in args[1]:
+            assert not dev  # a dev build is on some branch, not necessarily staging
             return json.dumps(compare)
         if args[:2] == ("run", "download"):
             assert args[-2:] == ("-R", SLUG)  # [blinky_time: names the repo, never the cwd's]
+            assert args[args.index("--name") + 1] == f"{prefix}-{SHA}"
             out = Path(args[args.index("--dir") + 1])
             (out / "manifest.json").write_text(json.dumps(manifest))
             (out / "blinky-things-b216.hex").write_bytes(over.get("hex", hexb))
@@ -86,6 +92,35 @@ def test_anything_else_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 def test_a_short_sha_is_refused() -> None:
     with pytest.raises(fr.ReleaseError, match="full commit sha"):
         fr.download_staging(SHA[:12], "/nonexistent")
+
+
+# [blinky_time: download_dev, the box's GitHub fallback for the build service: a dev-build.yml
+# artifact, the same verification.]
+def test_a_good_github_dev_build_downloads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fr, "gh", fake_gh(tmp_path, dev=True))
+    r = fr.download_dev(SHA, tmp_path)
+    assert r["manifest"]["version"] == f"b216-dev-{SHA[:8]}" and r["hex"].parent == tmp_path / SHA
+    assert r["channel"] == "dev" and r["stable"] is False and r["sha"] == SHA
+
+
+@pytest.mark.parametrize("over,why", [
+    ({"artifacts": []}, "no GitHub dev build"),
+    ({"run": {"path": fr.STAGING_WORKFLOW}}, "not built by"),
+    # A fork PR's workflow runs as pull_request: whatever it names its artifact, it is refused.
+    ({"run": {"event": "pull_request"}}, "not built by"),
+    ({"run": {"event": "push"}}, "not built by"),
+    ({"run": {"repository": {"full_name": "someone/fork"}}}, "another repository"),
+    ({"run": {"conclusion": "failure"}}, "concluded failure"),
+    ({"manifest": {"git_sha": "cd" * 20}}, "not the dev build"),
+    ({"hex": b"tampered"}, "sha256 mismatch"),
+])
+def test_anything_else_from_github_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                              over: dict[str, Any], why: str) -> None:
+    monkeypatch.setattr(fr, "gh", fake_gh(tmp_path, dev=True, **over))
+    with pytest.raises(fr.ReleaseError, match=why):
+        fr.download_dev(SHA, tmp_path)
+    with pytest.raises(fr.ReleaseError, match="full commit sha"):
+        fr.download_dev(SHA[:12], tmp_path)
 
 
 # [blinky_time: verify_dev_package, the checks download_staging runs on the artifact, shared

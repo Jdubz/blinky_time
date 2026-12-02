@@ -170,7 +170,10 @@ class Builds:
         self.submitted: list[str] = []
         self.untrusted = False
 
-    def submit_sha(self, sha: str) -> dict[str, Any]:
+    def healthz(self) -> None:  # up (dev.BoxBuilds asks before its first call)
+        pass
+
+    def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
         if self.untrusted:
             raise dev.Untrusted("the build service refused the commit (403: not on a branch)")
         self.submitted.append(sha)
@@ -901,3 +904,172 @@ def test_a_seen_changed_image_is_not_asked_again() -> None:
     g.posted = {A1: [image("IDENTICAL")], BASE: [staging_hw("success")]}  # can't happen; ignored
     run(g, srv, b)
     assert srv.cancelled == [] and len(srv.submitted) == 1
+
+
+# -- the GitHub fallback (docs/DEV_LOOP.md, "GitHub fallback") ---------------------------------
+
+
+class GhBuilds:
+    """dev.GitHubBuilds as a fake: one dev-build.yml run per commit, by sha."""
+
+    def __init__(self) -> None:
+        self.state: dict[str, str] = {}  # sha -> run state (default queued until finished)
+        self.dispatched: list[str] = []
+
+    def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
+        self.dispatched.append(sha)
+        return self.get(f"gh-{sha}")
+
+    def get(self, build_id: str) -> dict[str, Any]:
+        sha = build_id.removeprefix("gh-")
+        if sha not in self.dispatched:
+            raise dev.ServiceError(f"GitHub has no dev-build.yml run for {sha[:12]}", 404)
+        st = self.state.get(sha, "queued")
+        rec = {"id": build_id, "sha": sha, "state": st, "backend": "github",
+               "url": "https://github.invalid/runs/1"}  # fmt: skip
+        if st == "gone":
+            raise dev.ServiceError(f"the GitHub dev build of {sha[:12]} is gone", 404)
+        if st == "failed":
+            rec |= {"error": "dev-build.yml run failure", "log_tail": "foo.cpp:1: error: 'x'"}
+        return rec
+
+
+class DownService(Builds):
+    """The build service with its host down: every call a connection error."""
+
+    def healthz(self) -> None:
+        raise dev.Unreachable("the build service isn't answering: [Errno 113] No route to host")
+
+
+def box(svc: Any, gh: GhBuilds) -> Any:
+    return dev.BoxBuilds(svc, gh)
+
+
+def test_the_service_unreachable_builds_the_head_on_github_and_says_so() -> None:
+    g, srv, gh = GitHub([pr(5, A1)]), Server(), GhBuilds()
+    down = DownService()
+    prq.run_once(g, srv, lambda: box(down, gh))
+    assert gh.dispatched == [A1] and down.submitted == []
+    assert g.on(A1) == [("pending", "building on GitHub (build service unreachable)")]
+    gh.state[A1] = "done"
+    state = prq.run_once(g, srv, lambda: box(down, gh))
+    assert gh.dispatched == [A1]  # tracked by its id, never dispatched again
+    assert srv.submitted == [
+        {"sha": A1, "device_ids": [GRID["id"]], "pr": 5, "source": "gh_dev_build"}
+    ]
+    assert g.on(A1)[1:] == [
+        ("pending", "built on GitHub: build service unreachable; queued for the box"),
+        ("pending", "hardware checks on 1 test device(s)"),
+    ]
+    assert state["running"]["build"] == f"gh-{A1}"
+    srv.jobs["job-1"] = {"status": "complete", "result": GOOD}
+    prq.run_once(g, srv, lambda: box(down, gh))
+    assert g.on(A1)[-1][0] == "success"
+    body = g.comments["5"][0]["body"]
+    assert "Built on GitHub (blinky-firmware's `dev-build.yml`, artifact " in body
+    assert f"`dev-firmware-{A1}`): build service unreachable." in body
+    assert "from the build service" not in body
+
+
+def test_an_unconfigured_service_builds_on_github_too() -> None:
+    g, srv, gh = GitHub([pr(5, A1)]), Server(), GhBuilds()
+    gh.state[A1] = "done"
+    prq.run_once(g, srv, lambda: box(None, gh))
+    assert g.on(A1)[0] == (
+        "pending",
+        "built on GitHub: build service not configured; queued for the box",
+    )
+    assert srv.submitted[0]["source"] == "gh_dev_build" and "build_id" not in srv.submitted[0]
+
+
+def test_the_default_builder_never_leaves_the_queue_unbuilt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No build.env: the PR queue's own builder is GitHub-backed, not "nothing can be built"."""
+    monkeypatch.setattr(dev.build_config, "__defaults__", (tmp_path / "none.env",))
+    monkeypatch.delenv("BLINKY_BUILD_URL", raising=False)
+    monkeypatch.delenv("BLINKY_BUILD_TOKEN", raising=False)
+    builds = prq.build_service()
+    assert isinstance(builds, dev.BoxBuilds) and builds.service is None
+    assert builds.why == "build service not configured"
+
+
+def test_a_github_build_failure_fails_the_head_with_its_log() -> None:
+    g, srv, gh = GitHub([pr(5, A1)]), Server(), GhBuilds()
+    gh.state[A1] = "failed"
+    state = prq.run_once(g, srv, lambda: box(DownService(), gh))
+    assert g.on(A1)[-1] == (
+        "failure",
+        "the build failed on GitHub (build service unreachable): see the log in the comment",
+    )
+    body = g.comments["5"][0]["body"]
+    assert "**BUILD FAILED** on GitHub (blinky-firmware's `dev-build.yml`, [run](" in body
+    assert "build service unreachable): dev-build.yml run failure" in body
+    assert "foo.cpp:1: error: 'x'" in body
+    assert state["reported"] == {"5": A1} and srv.submitted == []
+
+
+def test_a_failed_build_on_the_service_is_never_retried_on_github() -> None:
+    g, srv, b, gh = GitHub([pr(5, A1)]), Server(), Builds(), GhBuilds()
+    b.state[A1] = "failed"
+    prq.run_once(g, srv, lambda: box(b, gh))
+    assert g.on(A1)[-1] == ("failure", "the build failed: see the log in the comment")
+    assert (
+        gh.dispatched == []
+        and "on the build service (build `build-aaaa`)" in g.comments["5"][0]["body"]
+    )
+
+
+def test_a_refused_commit_on_the_service_is_never_built_on_github() -> None:
+    g, srv, b, gh = GitHub([pr(5, A1)]), Server(), Builds(), GhBuilds()
+    b.untrusted = True
+    for _ in range(prq.REFUSED_MAX):
+        prq.run_once(g, srv, lambda: box(b, gh))
+    assert g.on(A1)[-1][0] == "failure" and "refused the commit" in g.on(A1)[-1][1]
+    assert gh.dispatched == []
+
+
+def test_a_fork_pr_is_never_built_on_github_either() -> None:
+    g, srv, gh = GitHub([pr(5, A1, repo="someone/blinky-firmware")]), Server(), GhBuilds()
+    prq.run_once(g, srv, lambda: box(None, gh))
+    assert g.on(A1) == [("success", prq.FORK)] and gh.dispatched == [] and srv.submitted == []
+
+
+def test_a_service_build_whose_host_goes_down_is_built_again_on_github() -> None:
+    g, srv, b, gh = GitHub([pr(5, A1)]), Server(), Builds(), GhBuilds()
+    b.state[A1] = "building"
+    prq.run_once(g, srv, lambda: box(b, gh))
+    assert g.on(A1) == [("pending", "building on the build service")]
+    down = DownService()
+    down.submitted = b.submitted
+    state = prq.run_once(g, srv, lambda: box(down, gh))  # its build can't be read: dropped
+    assert "build" not in state["queue"]["5"] and gh.dispatched == []
+    gh.state[A1] = "done"
+    state = prq.run_once(g, srv, lambda: box(down, gh))
+    assert gh.dispatched == [A1] and state["running"]["build"] == f"gh-{A1}"
+    assert srv.submitted[-1]["source"] == "gh_dev_build"
+
+
+def test_a_github_build_that_is_gone_is_dispatched_again() -> None:
+    g, srv, gh = GitHub([pr(5, A1)]), Server(), GhBuilds()
+    srv.devices = []  # built, but no chip: waits ready
+    gh.state[A1] = "done"
+    assert prq.run_once(g, srv, lambda: box(None, gh))["queue"]["5"]["ready"]
+    gh.state[A1] = "gone"  # its artifact expired
+    state = prq.run_once(g, srv, lambda: box(None, gh))
+    assert "build" not in state["queue"]["5"] and not state["queue"]["5"].get("ready")
+    gh.state[A1] = "done"
+    srv.devices = [GRID]
+    assert prq.run_once(g, srv, lambda: box(None, gh))["running"]["sha"] == A1
+    assert gh.dispatched == [A1, A1]
+
+
+def test_a_rig_error_on_a_github_build_keeps_its_reason() -> None:
+    g, srv, gh = GitHub([pr(5, A1)]), Server(), GhBuilds()
+    gh.state[A1] = "done"
+    prq.run_once(g, srv, lambda: box(DownService(), gh))
+    srv.jobs["job-1"] = {"status": "complete", "result": RIG}
+    state = prq.run_once(g, srv, lambda: box(DownService(), gh))
+    item = state["queue"]["5"]
+    assert item["build"] == f"gh-{A1}" and item["via"] == "build service unreachable"
+    assert "Built on GitHub" in g.comments["5"][0]["body"]

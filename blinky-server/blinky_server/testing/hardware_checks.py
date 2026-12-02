@@ -1695,10 +1695,11 @@ def verdict(report: dict[str, Any]) -> bool:
 @durable.workflow("test.hardware-checks")
 async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
     """req: device_ids, source ({"kind": "dev_build", "build_id", "sha"} | {"kind": "staging",
-    "sha"} | {"kind": "none"}: the chip as it is, dev mode), optional sha, pr, expected_version
-    (kind none), phases (a prefix-ordered subset of PHASES; default all), regions (a region map
-    path for every chip, overriding its board's), lights_brightness (default the test
-    brightness; 0 proves the lights check fails).
+    "sha"} | {"kind": "gh_dev_build", "sha"}: the commit's dev package built on GitHub, the
+    build service's fallback | {"kind": "none"}: the chip as it is, dev mode), optional sha,
+    pr, expected_version (kind none), phases (a prefix-ordered subset of PHASES; default all),
+    regions (a region map path for every chip, overriding its board's), lights_brightness
+    (default the test brightness; 0 proves the lights check fails).
 
     Every chip is judged, whatever its platform (the box's nRF52840 and ESP32-S3 alike): one
     deploy flashes them one at a time, each with its own platform's image, then every phase
@@ -1744,7 +1745,7 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
             return await _done(report)
         expected = req.get("expected_version")
         flash_t: float | None = None
-        if source["kind"] in ("dev_build", "staging"):
+        if source["kind"] in ("dev_build", "staging", "gh_dev_build"):
             jobs.report(2, "upload: deploying")
             before = await versions_before(device_ids)
             t_dep = await run_start()
@@ -1872,6 +1873,19 @@ async def _deploy(source: dict[str, Any], device_ids: list[str]) -> dict[str, An
                 "message": f"build {source['build_id']} is of {str(dep.get('sha'))[:12]}, not {str(source.get('sha'))[:12]}",
             }
         return dep
+    if source["kind"] == "gh_dev_build":
+        # blinky-firmware's dev-build.yml artifact of exactly this sha (the build service's
+        # fallback): verified as a build-service package is, test chips only.
+        return await deploy_pipeline.run_deploy(
+            _fleet(),
+            jobs.Progress(),
+            release_tag=None,
+            device_ids=device_ids,
+            download_dir=Path(firmware_dir() / "dev-download"),
+            store_firmware=_store_dev_hex,
+            flash=flash_devices,
+            gh_dev_sha=source["sha"],
+        )
     return await deploy_pipeline.run_deploy(
         _fleet(),
         jobs.Progress(),

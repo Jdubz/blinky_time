@@ -48,10 +48,14 @@ staging.py, whose helpers it shares. One pass:
    the pending status "queued: box in dev mode since HH:MM (N waiting)", posted when its text
    changes.
 4. Queue mode: each queued head is built on the build service by sha (its head is a branch of
-   the repo, so the service's trust check passes). A failed build: ``failure`` and the log's
-   tail in the head's report comment. The oldest PR's built head is submitted
-   (POST /api/test/hardware-checks) unless the staging runner has a ready head that has waited
-   longer (staging.older_elsewhere), or the box is busy (409: next pass).
+   the repo, so the service's trust check passes). When the service doesn't answer at all (a
+   connection error or a timeout) or isn't configured, it is built on GitHub instead
+   (blinky-firmware's dev-build.yml, dev.BoxBuilds; docs/DEV_LOOP.md, "GitHub fallback"), and
+   the statuses and the report say so ("built on GitHub: build service unreachable"). Never on
+   the service's own answer: a refused commit or a failed build stands. A failed build:
+   ``failure`` and the log's tail in the head's report comment. The oldest PR's built head is
+   submitted (POST /api/test/hardware-checks) unless the staging runner has a ready head that
+   has waited longer (staging.older_elsewhere), or the box is busy (409: next pass).
 5. The queue is reported to the server (PUT /api/box/queue/pr), so dev.py status,
    GET /api/box/mode and the metrics show what waits, and the staging runner can take turns.
 
@@ -74,7 +78,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from dev import BuildService, DevError, Untrusted, build_config
+from dev import GH_WORKFLOW, DevError, Untrusted, box_builds, gh_sha
 from staging import (
     GH_REPO,
     HARDWARE_CONTEXT,
@@ -177,22 +181,42 @@ def upsert_comment(gh_: Gh, number: str, sha: str, body: str) -> str | None:
 # -- the report --------------------------------------------------------------------------------
 
 
+def via(item: dict[str, Any]) -> str | None:
+    """Why a head (a queue item or the running test) is built on GitHub, or None when its build
+    is the build service's."""
+    if gh_sha(item.get("build")) is None:
+        return None
+    return str(item.get("via") or "build service unavailable")
+
+
 def render(report: dict[str, Any]) -> str:
     """The hardware checks' report as markdown: the checks table first, then the quality note
     (non-blocking)."""
     lines = [f"{REPORT_HEADER}{report.get('sha', '?')}", ""]
-    if report.get("build_id"):
+    if gh_sha(report.get("build_id")):
+        lines += [
+            f"Built on GitHub (blinky-firmware's `{GH_WORKFLOW}`, artifact "
+            f"`dev-firmware-{report.get('sha')}`): {report.get('build_via')}.",
+            "",
+        ]
+    elif report.get("build_id"):
         lines += [f"Build `{report['build_id']}` from the build service.", ""]
     lines += hw_lines(report)
     lines += ["", QUALITY_NOTE]
     return "\n".join(lines) + "\n"
 
 
-def render_build_failure(sha: str, build: dict[str, Any]) -> str:
+def render_build_failure(sha: str, build: dict[str, Any], why: str | None = None) -> str:
+    """``why``: built on GitHub (the build service's fallback), and why."""
     tail = str(build.get("log_tail") or build.get("error") or "no log").replace("```", "'''")
+    where = (
+        f"on GitHub (blinky-firmware's `{GH_WORKFLOW}`, [run]({build.get('url')}); {why})"
+        if why
+        else f"on the build service (build `{build.get('id')}`)"
+    )
     return (
-        f"{REPORT_HEADER}{sha}\n\n**BUILD FAILED** on the build service (build "
-        f"`{build.get('id')}`): {build.get('error') or 'see the log'}\n\nThe log's tail:\n\n"
+        f"{REPORT_HEADER}{sha}\n\n**BUILD FAILED** {where}: "
+        f"{build.get('error') or 'see the log'}\n\nThe log's tail:\n\n"
         f"```\n{tail[-LOG_TAIL_CHARS:]}\n```\n"
     )
 
@@ -311,7 +335,8 @@ def finish(gh_: Gh, state: dict[str, Any], job: dict[str, Any]) -> None:
             "rig_error": f"the hardware-checks job ended {job.get('status')}: "
             f"{job.get('error') or 'no result'}",
         }
-    report.setdefault("build_id", run.get("build"))
+    report = {**report, "build_id": report.get("build_id") or run.get("build")}
+    report.setdefault("build_via", via(run))
     url = upsert_comment(gh_, number, sha, render(report))
     st, desc = hw_status(report)
     state.pop("running", None)
@@ -328,6 +353,7 @@ def finish(gh_: Gh, state: dict[str, Any], job: dict[str, Any]) -> None:
             "posted": desc,
             "blind": run.get("blind"),
             "image_seen": run.get("image_seen"),
+            "via": run.get("via"),
         }
         status(gh_, sha, st, desc, url)
         # "rig error N in a row" is matched by the LGTM alert BlinkyHardwareCheckRigError (N >= 6).
@@ -404,6 +430,7 @@ def poll_running(
                 "preempted": True,
                 "blind": run.get("blind"),
                 "image_seen": run.get("image_seen"),
+                "via": run.get("via"),
             }
             log(f"{sha[:12]} (#{number}): hardware checks preempted by dev mode; queued again")
             return
@@ -459,8 +486,11 @@ def hold(gh_: Gh, state: dict[str, Any], mode: dict[str, Any]) -> None:
 def build(gh_: Gh, state: dict[str, Any], builds: Builds) -> None:
     """Queue mode: each queued head built (by sha) or its build polled, a built one too, so
     ``ready`` always means a build the service has now; a failed build settles the head with a
-    failure and the log's tail. A service that can't be reached leaves nothing ready: a head
-    that can't be tested must not hold the staging runner back (it yields to ready items)."""
+    failure and the log's tail. ``builds`` (dev.BoxBuilds) builds on GitHub when the service
+    doesn't answer or isn't configured; a build's id says which (``gh-<sha>``), and the head's
+    ``via`` why. A builder that can't be used at all (GitHub failing too) leaves nothing ready:
+    a head that can't be tested must not hold the staging runner back (it yields to ready
+    items)."""
     queue = state.get("queue") or {}
     for number in sorted(queue, key=int):
         item = queue[number]
@@ -475,28 +505,39 @@ def build(gh_: Gh, state: dict[str, Any], builds: Builds) -> None:
             continue
         except DevError as e:
             if getattr(e, "code", None) == 404 and item.get("build"):
-                # The service no longer has the build (pruned, or its store was reset): build
-                # the head again.
-                log(f"{item['sha'][:12]} (#{number}): build {item.pop('build')} gone; rebuilding")
+                # The service no longer has the build (pruned, or its store was reset), it can't
+                # be reached to read it, or GitHub's run was cancelled or its artifact expired:
+                # build the head again.
+                gone = item.pop("build")
+                log(f"{item['sha'][:12]} (#{number}): build {gone} gone ({e}); rebuilding")
                 item.pop("ready", None)
+                item.pop("via", None)
                 continue
-            log(f"build service: {e}; next pass")
+            log(f"can't build ({e}); next pass")
             for held in queue.values():
                 held.pop("ready", None)
             return
         item["build"] = rec.get("id") or item.get("build")
+        if rec.get("why"):
+            item["via"] = rec["why"]
+        why = via(item)
         st = rec.get("state")
         if st == "done":
             if not item.get("ready"):  # said once, not over a later "no test device"
-                post_once(gh_, item, "pending", "built; queued for the box")
+                built = f"built on GitHub: {why}" if why else "built"
+                post_once(gh_, item, "pending", f"{built}; queued for the box")
             item["ready"] = True
         elif st == "failed":
-            url = upsert_comment(gh_, number, item["sha"], render_build_failure(item["sha"], rec))
-            status(gh_, item["sha"], "failure", "the build failed: see the log in the comment", url)
-            log(f"{item['sha'][:12]} (#{number}): build {rec.get('id')} failed")
+            body = render_build_failure(item["sha"], rec, why)
+            url = upsert_comment(gh_, number, item["sha"], body)
+            where = f" on GitHub ({why})" if why else ""
+            desc = f"the build failed{where}: see the log in the comment"
+            status(gh_, item["sha"], "failure", desc, url)
+            log(f"{item['sha'][:12]} (#{number}): build {rec.get('id')} failed{where}")
             settled(state, number, item["sha"])
         else:
-            post_once(gh_, item, "pending", "building on the build service")
+            where = f"on GitHub ({why})" if why else "on the build service"
+            post_once(gh_, item, "pending", f"building {where}")
 
 
 def submit(gh_: Gh, server: Server, state: dict[str, Any], mode: dict[str, Any]) -> None:
@@ -546,17 +587,13 @@ def submit(gh_: Gh, server: Server, state: dict[str, Any], mode: dict[str, Any])
         if not devices:
             post_once(gh_, item, "pending", "no test device connected to the box")
             return
-        job = server(
-            "POST",
-            "/api/test/hardware-checks",
-            {
-                "sha": item["sha"],
-                "build_id": item["build"],
-                "device_ids": devices,
-                "pr": int(number),
-                "source": "dev_build",
-            },
-        )
+        req: dict[str, Any] = {"sha": item["sha"], "device_ids": devices, "pr": int(number)}
+        if gh_sha(item["build"]):
+            # GitHub's dev build: the server downloads and verifies the head's artifact by sha.
+            req["source"] = "gh_dev_build"
+        else:
+            req |= {"build_id": item["build"], "source": "dev_build"}
+        job = server("POST", "/api/test/hardware-checks", req)
     except urllib.error.HTTPError as e:
         if e.code == 410:  # the build service no longer has the build: build the head again
             log(f"{item['sha'][:12]} (#{number}): build {item.pop('build')} gone; rebuilding")
@@ -588,6 +625,7 @@ def submit(gh_: Gh, server: Server, state: dict[str, Any], mode: dict[str, Any])
         "rig_errors": item.get("rig_errors") or 0,
         "blind": item.get("blind"),
         "image_seen": item.get("image_seen"),
+        "via": item.get("via"),
     }
     del queue[number]
     # Saved before anything is posted: a status that fails to post (GitHub flaking) must not
@@ -658,7 +696,8 @@ def _pass(gh_: Gh, server: Server, builds: Callable[[], Builds]) -> dict[str, An
 
 
 def build_service() -> Builds:
-    return BuildService(*build_config())
+    """The build service, with GitHub behind it (dev.BoxBuilds): never unconfigured."""
+    return box_builds()
 
 
 def run_once(
