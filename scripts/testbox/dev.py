@@ -17,6 +17,12 @@ CI. Run it on the box from inside a blinky-firmware checkout (or with --repo PAT
   dev.py test --hw [--phases P,..] [--expect VERSION] [--regions MAP] [--lights-brightness N]
       the hardware checks (upload, lights, audio, response, interfaces) on the chip as it is
 
+GitHub fallback (docs/DEV_LOOP.md, "GitHub fallback"): when the build service doesn't answer (a
+connection error or a timeout) or isn't configured, a pushed commit is built on GitHub instead,
+by blinky-firmware's dev-build.yml (``gh workflow run``), and flashed from its artifact
+``dev-firmware-<sha>``. Its build id is ``gh-<sha>`` (``dev.py flash gh-<sha>`` works too). An
+unpushed commit can't be built there: push it. --ota-bench-key builds only on the service.
+
 No push needed: a commit that isn't on any of the remote's branches goes to the build service
 as a git bundle of <base>..<sha>, where base is its merge-base with a fetched origin/staging
 (origin/master if there is no staging). If the service lacks that base (409), the merge-base with
@@ -43,8 +49,9 @@ many builds in a row each has passed (readiness).
 
 Config: the build service from ~/.config/blinky/build.env (BLINKY_BUILD_URL,
 BLINKY_BUILD_TOKEN; the environment overrides it). There is no default address: the repo is
-public. The box's server is http://127.0.0.1:8420 (BLINKY_SERVER_URL overrides it), its API key
-~/.blinky-api-key (or BLINKY_API_KEY). Stdlib only, like staging.py.
+public. Without it, builds go to GitHub (the box's ``gh`` login). The box's server is
+http://127.0.0.1:8420 (BLINKY_SERVER_URL overrides it), its API key ~/.blinky-api-key (or
+BLINKY_API_KEY). Stdlib only, like staging.py.
 """
 
 from __future__ import annotations
@@ -86,6 +93,14 @@ CAMERA_REGIONS = {
 }
 POLL_S = 3.0
 BUILD_WAIT_S = 20 * 60
+# GitHub's dev builds (the fallback): the workflow, its run's name and artifact, all per sha.
+GH_WORKFLOW = "dev-build.yml"
+GH_BUILD_RE = re.compile(r"^gh-([0-9a-f]{40})$")
+GH_POLL_S = 15.0  # each poll is a few GitHub API calls
+GH_BUILD_WAIT_S = 60 * 60  # a queued runner, then every target's toolchain and compile
+GH_DISPATCH_TRIES = 12  # 5 s apart: for a dispatched run to show up in the API
+HEALTH_TIMEOUT_S = 10.0  # the build service's /v1/healthz: is it there at all
+LOG_TAIL_CHARS = 6000
 FLASH_WAIT_S = 20 * 60
 MODE_WAIT_S = 45 * 60
 RESET_RETRY_MAX_S = 65  # the server's 60 s rule between resets: wait it out once
@@ -194,6 +209,11 @@ class ServiceError(DevError):
         self.code = code
 
 
+class Unreachable(DevError):
+    """The build service didn't answer at all: a connection error or a timeout. Never an HTTP
+    answer (a 4xx is the service's verdict). The box then builds on GitHub (BoxBuilds)."""
+
+
 class BuildService:
     """The build service's contract (docs/DEV_LOOP.md), bearer-token auth:
     POST /v1/builds (JSON {repo, sha} or multipart bundle + sha) -> 202 {id, state, sha};
@@ -223,7 +243,18 @@ class BuildService:
                 ) from e
             raise ServiceError(f"the build service answered {e.code}: {detail}", e.code) from e
         except (urllib.error.URLError, OSError) as e:
-            raise DevError(f"the build service isn't answering: {e}") from e
+            raise Unreachable(f"the build service isn't answering: {e}") from e
+
+    def healthz(self, timeout: float = HEALTH_TIMEOUT_S) -> None:
+        """GET /v1/healthz (no auth): Unreachable unless the service answers. Any HTTP answer,
+        an error included, means it is there."""
+        try:
+            with urllib.request.urlopen(f"{self.url}/v1/healthz", timeout=timeout):
+                pass
+        except urllib.error.HTTPError:
+            return
+        except (urllib.error.URLError, OSError) as e:
+            raise Unreachable(f"the build service isn't answering: {e}") from e
 
     def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
         req: dict[str, Any] = {"repo": GH_REPO, "sha": sha}
@@ -278,6 +309,222 @@ class BuildService:
         except (urllib.error.URLError, OSError, tarfile.TarError) as e:
             raise DevError(f"build {build_id}: the package download failed: {e}") from e
         return sorted(out / m.name for m in members)
+
+
+# -- GitHub: the build service's fallback ------------------------------------------------------
+
+Gh = Callable[..., str]
+
+
+def gh_cli(*args: str) -> str:
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=120, check=False)
+    if r.returncode != 0:
+        raise DevError(f"gh {' '.join(args[:3])} -> {r.returncode}: {r.stderr.strip()[-500:]}")
+    return r.stdout
+
+
+def gh_sha(build_id: str | None) -> str | None:
+    """The commit of a GitHub dev build's id (``gh-<sha>``), else None (a build-service id)."""
+    m = GH_BUILD_RE.match(build_id or "")
+    return m.group(1) if m else None
+
+
+class GitHubBuilds:
+    """blinky-firmware's dev-build.yml on GitHub-hosted runners, behind the build service's
+    interface (submit_sha, get): the box's fallback when the service can't be reached or isn't
+    configured (docs/DEV_LOOP.md, "GitHub fallback"). A build is the workflow run for one commit,
+    id ``gh-<sha>``, found by its name ("Dev build <sha>": the API doesn't show a dispatch's
+    inputs); its package is the artifact ``dev-firmware-<sha>``, which the box's server downloads
+    and verifies (hosttools/firmware_release.py download-dev). The workflow refuses a commit
+    that isn't on a branch of the repo; callers never send a fork PR's head either. Records
+    carry ``backend: github`` and the run's ``url``."""
+
+    def __init__(self, gh_: Gh = gh_cli, sleep: Callable[[float], None] = time.sleep) -> None:
+        self.gh, self.sleep = gh_, sleep
+
+    def _runs(self, sha: str) -> list[dict[str, Any]]:
+        """The dispatched runs for ``sha``, newest first."""
+        got = json.loads(
+            self.gh(
+                "api",
+                f"repos/{GH_REPO}/actions/workflows/{GH_WORKFLOW}/runs"
+                "?event=workflow_dispatch&per_page=100",
+            )
+            or "{}"
+        )
+        title = f"Dev build {sha}"
+        runs = [r for r in got.get("workflow_runs") or [] if r.get("display_title") == title]
+        return sorted(runs, key=lambda r: str(r.get("created_at")), reverse=True)
+
+    def _log_tail(self, run_id: Any) -> str:
+        try:
+            log = self.gh("run", "view", str(run_id), "-R", GH_REPO, "--log-failed")
+        except DevError as e:
+            return f"(the failed steps' log can't be read: {e})"
+        return log[-LOG_TAIL_CHARS:]
+
+    def _record(self, sha: str, run: dict[str, Any]) -> dict[str, Any]:
+        """The run as a build record: queued, building, done (its artifact is there), failed
+        (with the failed steps' log), or gone: cancelled, or its artifact expired."""
+        rec: dict[str, Any] = {
+            "id": f"gh-{sha}",
+            "sha": sha,
+            "backend": "github",
+            "url": run.get("html_url"),
+            "run_id": run.get("id"),
+        }
+        if run.get("status") != "completed":
+            return {**rec, "state": "building" if run.get("status") == "in_progress" else "queued"}
+        conclusion = run.get("conclusion")
+        if conclusion == "success":
+            arts = json.loads(
+                self.gh("api", f"repos/{GH_REPO}/actions/runs/{run.get('id')}/artifacts") or "{}"
+            )
+            name = f"dev-firmware-{sha}"
+            live = [a for a in arts.get("artifacts") or [] if a.get("name") == name]
+            if any(not a.get("expired") for a in live):
+                return {**rec, "state": "done"}
+            return {**rec, "state": "gone", "error": f"its artifact {name} has expired"}
+        if conclusion == "cancelled":
+            return {**rec, "state": "gone", "error": "its run was cancelled"}
+        return {
+            **rec,
+            "state": "failed",
+            "error": f"{GH_WORKFLOW} run {conclusion}",
+            "log_tail": self._log_tail(run.get("id")),
+        }
+
+    def get(self, build_id: str) -> dict[str, Any]:
+        sha = gh_sha(build_id)
+        if sha is None:
+            raise ServiceError(f"{build_id!r} is not a GitHub dev build (gh-<sha>)", 404)
+        runs = self._runs(sha)
+        if not runs:
+            raise ServiceError(f"GitHub has no {GH_WORKFLOW} run for {sha[:12]}", 404)
+        rec = self._record(sha, runs[0])
+        if rec["state"] == "gone":
+            # As the service's 404 for a pruned build: the caller builds the commit again.
+            raise ServiceError(f"the GitHub dev build of {sha[:12]} is gone: {rec['error']}", 404)
+        return rec
+
+    def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
+        """The commit's run if one is queued, building or done; else a new dispatch, returned
+        once its run shows up (a run that never does is a DevError: the caller tries again)."""
+        if bench:
+            raise DevError(
+                "--ota-bench-key builds only on the build service: GitHub's dev-build.yml "
+                "builds the plain firmware"
+            )
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise DevError(f"not a full commit sha: {sha!r}")
+        runs = self._runs(sha)
+        if runs:
+            rec = self._record(sha, runs[0])
+            if rec["state"] in ("queued", "building", "done"):
+                return rec
+        before = {r.get("id") for r in runs}
+        self.gh("workflow", "run", GH_WORKFLOW, "-R", GH_REPO, "-f", f"sha={sha}")
+        for _ in range(GH_DISPATCH_TRIES):
+            self.sleep(5.0)
+            new = [r for r in self._runs(sha) if r.get("id") not in before]
+            if new:
+                return self._record(sha, new[0])
+        raise DevError(
+            f"{GH_WORKFLOW} was dispatched for {sha[:12]}, but no run showed up after "
+            f"{GH_DISPATCH_TRIES * 5} s"
+        )
+
+    def package(self, build_id: str, out: Path) -> list[Path]:
+        """The build's artifact files, into ``out`` (``dev.py fetch gh-<sha>``)."""
+        rec = self.get(build_id)
+        if rec["state"] != "done":
+            raise DevError(f"build {build_id} is {rec['state']}, not done")
+        out.mkdir(parents=True, exist_ok=True)
+        name = f"dev-firmware-{rec['sha']}"
+        self.gh("run", "download", str(rec["run_id"]), "-R", GH_REPO, "-n", name, "-D", str(out))
+        return sorted(p for p in out.iterdir() if p.is_file())
+
+
+class NeedsPush(DevError):
+    """GitHub builds only pushed commits, and the build service can't take a bundle now."""
+
+
+class BoxBuilds:
+    """The box's builds (docs/DEV_LOOP.md, "GitHub fallback"): the build service, else GitHub.
+
+    GitHub (GitHubBuilds) builds when the service isn't configured, or doesn't answer at all: its
+    /v1/healthz, asked once (HEALTH_TIMEOUT_S), or any later call failing with a connection error
+    or a timeout (Unreachable). Never on an HTTP answer: a 403 (an untrusted commit), a 409 or a
+    failed build is the service's verdict and stands. Once down, it stays down for this object's
+    life (one pass of the PR queue, one dev.py run). A build's id says where it is: ``gh-<sha>``
+    is GitHub's (read there whatever the service does now). GitHub records carry ``why``, the
+    reason, said in the PR queue's statuses and report."""
+
+    def __init__(self, service: BuildService | None, github: GitHubBuilds | None = None) -> None:
+        self.service, self.github = service, github or GitHubBuilds()
+        self.why: str | None = None if service else "build service not configured"
+        self.detail = ""
+        self.probed = service is None
+
+    def _down(self, e: DevError) -> None:
+        self.why, self.detail = "build service unreachable", str(e)
+
+    def _svc(self) -> BuildService | None:
+        if self.service is not None and self.why is None and not self.probed:
+            self.probed = True
+            try:
+                self.service.healthz()
+            except Unreachable as e:
+                self._down(e)
+        return None if self.why else self.service
+
+    def _gh(self, rec: dict[str, Any]) -> dict[str, Any]:
+        return {**rec, "why": self.why or "build service unavailable"}
+
+    def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
+        svc = self._svc()
+        if svc is not None:
+            try:
+                return svc.submit_sha(sha, bench)
+            except Unreachable as e:
+                self._down(e)
+        return self._gh(self.github.submit_sha(sha, bench))
+
+    def submit_bundle(self, bundle: Path, sha: str, bench: bool = False) -> dict[str, Any]:
+        svc = self._svc()
+        if svc is not None:
+            try:
+                return svc.submit_bundle(bundle, sha, bench)
+            except Unreachable as e:
+                self._down(e)
+        raise NeedsPush(f"{self.why}, and GitHub builds only pushed commits")
+
+    def get(self, build_id: str) -> dict[str, Any]:
+        if gh_sha(build_id):
+            return self.github.get(build_id)
+        svc = self._svc()
+        if svc is not None:
+            try:
+                return svc.get(build_id)
+            except Unreachable as e:
+                self._down(e)
+        # As a build the service no longer has (404): the caller builds the commit again.
+        raise ServiceError(f"{self.why}: its build {build_id} can't be read", 404)
+
+    def package(self, build_id: str, out: Path) -> list[Path]:
+        if gh_sha(build_id):
+            return self.github.package(build_id, out)
+        if self.service is None:
+            raise DevError(f"{self.why}: build {build_id} can't be fetched")
+        return self.service.package(build_id, out)
+
+
+def box_builds() -> BoxBuilds:
+    """The build service from build.env (none when it isn't configured), GitHub behind it."""
+    try:
+        return BoxBuilds(BuildService(*build_config()))
+    except DevError:
+        return BoxBuilds(None)
 
 
 # -- git ---------------------------------------------------------------------------------------
@@ -394,10 +641,20 @@ def resolve(repo: Repo, ref: str | None, wip: bool) -> str:
     return repo.rev("HEAD")
 
 
-def submit(repo: Repo, svc: BuildService, sha: str, bench: bool = False) -> dict[str, Any]:
+def push_hint(repo: Repo, sha: str) -> str:
+    current = repo.branch()
+    return (
+        f"git push origin {current}"
+        if current
+        else f"git push origin {sha}:refs/heads/dev/{sha[:8]}"
+    )
+
+
+def submit(repo: Repo, svc: BoxBuilds, sha: str, bench: bool = False) -> dict[str, Any]:
     """Send sha to the build service: by sha when it is on a remote branch, else as a bundle on
     the merge-base with origin/staging, then origin/master (on a 409). Returns its record.
-    ``bench``: built with --ota-bench-key."""
+    ``bench``: built with --ota-bench-key. A pushed commit goes to GitHub when the service is
+    unreachable or unconfigured (BoxBuilds); an unpushed one then can't be built: push it."""
     repo.fetch()
     if bench:
         say("building with --ota-bench-key: the firmware trusts the bench OTA key")
@@ -418,12 +675,11 @@ def submit(repo: Repo, svc: BuildService, sha: str, bench: bool = False) -> dict
             except BaseMissing as e:
                 say(f"  {e}")
                 tried.append((branch, base))
-    current = repo.branch()
-    push = (
-        f"git push origin {current}"
-        if current
-        else f"git push origin {sha}:refs/heads/dev/{sha[:8]}"
-    )
+            except NeedsPush as e:
+                raise DevError(
+                    f"{e}: push the commit ({push_hint(repo, sha)}), then run again"
+                ) from e
+    push = push_hint(repo, sha)
     what = (
         "; ".join(f"{base[:12]} (origin/{b})" for b, base in tried)
         or "no merge-base with origin/staging or origin/master"
@@ -441,11 +697,17 @@ def started(rec: dict[str, Any], sha: str) -> str:
     if rec.get("sha") not in (None, sha):
         raise DevError(f"the build service answered for {rec.get('sha')}, not {sha}")
     note = "already built (cache hit)" if state == "done" else state
+    if rec.get("backend") == "github":
+        say(f"built on GitHub: {rec.get('why')} ({GH_WORKFLOW}: {rec.get('url')})")
     say(f"build {rec['id']} of {sha[:12]}: {note}")
     return str(rec["id"])
 
 
-def wait_build(svc: BuildService, build_id: str, wait_s: float = BUILD_WAIT_S) -> dict[str, Any]:
+def wait_build(svc: BoxBuilds, build_id: str, wait_s: float | None = None) -> dict[str, Any]:
+    on_github = gh_sha(build_id) is not None
+    if wait_s is None:
+        wait_s = GH_BUILD_WAIT_S if on_github else BUILD_WAIT_S
+    poll = GH_POLL_S if on_github else POLL_S
     deadline = time.monotonic() + wait_s
     last = None
     while True:
@@ -464,16 +726,16 @@ def wait_build(svc: BuildService, build_id: str, wait_s: float = BUILD_WAIT_S) -
             )
         if time.monotonic() > deadline:
             raise DevError(f"build {build_id} not done after {wait_s / 60:.0f} min ({last})")
-        time.sleep(POLL_S)
+        time.sleep(poll)
 
 
 def build(
-    repo: Repo, svc: BuildService, ref: str | None, wip: bool, bench: bool = False
+    repo: Repo, svc: BoxBuilds, ref: str | None, wip: bool, bench: bool = False
 ) -> dict[str, Any]:
     sha = resolve(repo, ref, wip)
     rec = submit(repo, svc, sha, bench)
     done = wait_build(svc, started(rec, sha))
-    say(f"build {done['id']}: {done.get('version')}")
+    say(f"build {done['id']}: {done.get('version') or 'done (its version is in the artifact)'}")
     return done
 
 
@@ -590,8 +852,11 @@ def flash(
     server: Server, build_id: str, devices: list[str], otam: Path | None = None
 ) -> dict[str, Any]:
     """``otam``: the signed manifest of the build's ESP32-S3 app; each ESP32-S3 then takes the
-    app by signed OTA over its app link instead of esptool (the bench test)."""
-    body: dict[str, Any] = {"build_id": build_id, "device_ids": devices}
+    app by signed OTA over its app link instead of esptool (the bench test). A GitHub dev build
+    (``gh-<sha>``) goes by its sha: the server downloads and verifies its artifact."""
+    sha = gh_sha(build_id)
+    body: dict[str, Any] = {"device_ids": devices}
+    body |= {"sha": sha} if sha else {"build_id": build_id}
     if otam is not None:
         raw = otam.read_bytes()
         if len(raw) != 152:
@@ -895,7 +1160,7 @@ def camera_step(server: Server, devices: list[str], tracks: list[str]) -> str:
     return f"camera review: {'done' if rc == 0 else f'exit {rc}'} (not a gate)"
 
 
-def cmd_try(args: argparse.Namespace, server: Server, svc: BuildService, repo: Repo) -> int:
+def cmd_try(args: argparse.Namespace, server: Server, svc: BoxBuilds, repo: Repo) -> int:
     checks: list[dict[str, Any]] = [{"kind": "info"}]
     if args.health:
         checks.append({"kind": "health", "minutes": args.health})
@@ -911,7 +1176,9 @@ def cmd_try(args: argparse.Namespace, server: Server, svc: BuildService, repo: R
     done = wait_build(svc, started(rec, sha))
     st = wait_dev(server, st)
     res = flash(server, str(done["id"]), devices)
-    report = [f"== dev.py try {sha[:12]}: {done.get('version')} (build {done['id']})"]
+    where = f", built on GitHub: {rec.get('why')}" if gh_sha(str(done["id"])) else ""
+    version = done.get("version") or res.get("version")  # GitHub's record has none: the flash's
+    report = [f"== dev.py try {sha[:12]}: {version} (build {done['id']}{where})"]
     report += report_flash(res)
     ok = res.get("status") == "ok"
     if ok and args.hw:
@@ -1033,12 +1300,12 @@ def main(argv: list[str] | None = None, server: Server = http) -> int:
             return 0 if ok else 1
         if args.cmd == "fetch":
             out = args.out or Path(f"dev-firmware-{args.build_id}")
-            for path in BuildService(*build_config()).package(args.build_id, out):
+            for path in box_builds().package(args.build_id, out):
                 say(str(path))
             return 0
         repo = Repo(args.repo)
         repo.check_origin()
-        svc = BuildService(*build_config())
+        svc = box_builds()
         if args.cmd == "build":
             build(repo, svc, args.ref, args.wip, args.ota_bench_key)
             return 0

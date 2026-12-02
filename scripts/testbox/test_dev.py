@@ -752,3 +752,264 @@ def test_a_camera_failure_is_a_report_line_never_the_verdict(
     monkeypatch.setattr(dev, "CAMERA_REGIONS", {})
     assert dev.cmd_try(_try_args(camera=True), box, FakeService(), repo) == 0
     assert "camera review: not run: no camera region map for" in capsys.readouterr().out
+
+
+# -- the GitHub fallback (docs/DEV_LOOP.md, "GitHub fallback") ---------------------------------
+
+SHA = "a" * 40
+
+
+def gh_run(
+    run_id: int, sha: str = SHA, status: str = "completed", conclusion: str | None = None
+) -> dict[str, Any]:
+    return {
+        "id": run_id,
+        "display_title": f"Dev build {sha}",
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": f"2026-12-02T00:00:{run_id % 60:02d}Z",
+        "html_url": f"https://github.invalid/runs/{run_id}",
+    }
+
+
+class FakeGh:
+    """gh for blinky-firmware's dev-build.yml: its runs, their artifacts, dispatches, logs."""
+
+    def __init__(self) -> None:
+        self.runs: list[dict[str, Any]] = []
+        self.artifacts: dict[int, list[dict[str, Any]]] = {}
+        self.dispatched: list[str] = []
+        self.dispatch_shows_up = True
+        self.log = "Build\tcompile\tfoo.cpp:1: error: 'x' was not declared\n"
+        self.down = False
+
+    def __call__(self, *args: str) -> str:
+        if self.down:
+            raise dev.DevError("gh api -> 1: HTTP 502")
+        a = " ".join(args)
+        if f"actions/workflows/{dev.GH_WORKFLOW}/runs?event=workflow_dispatch" in a:
+            return json.dumps({"workflow_runs": self.runs})
+        if args[0] == "api" and a.endswith("/artifacts"):
+            run_id = int(a.split("/runs/", 1)[1].split("/", 1)[0])
+            return json.dumps({"artifacts": self.artifacts.get(run_id, [])})
+        if args[:2] == ("workflow", "run"):
+            assert args[2:] == (dev.GH_WORKFLOW, "-R", "Jdubz/blinky-firmware", "-f", args[-1])
+            sha = args[-1].removeprefix("sha=")
+            self.dispatched.append(sha)
+            if self.dispatch_shows_up:
+                self.runs.append(gh_run(100 + len(self.runs), sha, status="queued"))
+            return ""
+        if args[:2] == ("run", "view") and "--log-failed" in args:
+            return self.log
+        raise AssertionError(args)
+
+    def finish(self, conclusion: str = "success", expired: bool = False) -> None:
+        run = self.runs[-1]
+        run.update(status="completed", conclusion=conclusion)
+        if conclusion == "success":
+            name = f"dev-firmware-{run['display_title'].split()[-1]}"
+            self.artifacts[run["id"]] = [{"name": name, "expired": expired}]
+
+
+def test_a_github_build_is_dispatched_tracked_and_done() -> None:
+    fake, slept = FakeGh(), []
+    gb = dev.GitHubBuilds(fake, slept.append)
+    rec = gb.submit_sha(SHA)
+    assert fake.dispatched == [SHA] and slept == [5.0]  # waited for the run to show up
+    assert rec["id"] == f"gh-{SHA}" and rec["state"] == "queued" and rec["backend"] == "github"
+    assert dev.gh_sha(rec["id"]) == SHA and dev.gh_sha("b1") is None
+    fake.runs[-1]["status"] = "in_progress"
+    assert gb.get(rec["id"])["state"] == "building"
+    fake.finish()
+    assert gb.get(rec["id"])["state"] == "done"
+    # Submitted again (a retest, another pass): the run that has it, no second dispatch.
+    assert gb.submit_sha(SHA)["state"] == "done" and fake.dispatched == [SHA]
+
+
+def test_a_failed_github_build_carries_the_failed_steps_log() -> None:
+    fake = FakeGh()
+    gb = dev.GitHubBuilds(fake, lambda s: None)
+    gb.submit_sha(SHA)
+    fake.finish("failure")
+    rec = gb.get(f"gh-{SHA}")
+    assert rec["state"] == "failed" and "'x' was not declared" in rec["log_tail"]
+    assert rec["error"] == "dev-build.yml run failure" and rec["url"].endswith("/runs/100")
+    gb.submit_sha(SHA)  # a failed run is dispatched again (a retest)
+    assert fake.dispatched == [SHA, SHA]
+
+
+@pytest.mark.parametrize(
+    "setup,why",
+    [
+        (lambda f: None, "no dev-build.yml run"),
+        (lambda f: (f.runs.append(gh_run(7)), f.finish("cancelled")), "cancelled"),
+        (lambda f: (f.runs.append(gh_run(7)), f.finish(expired=True)), "expired"),
+        (lambda f: (f.runs.append(gh_run(7)), f.finish(), f.artifacts.clear()), "expired"),
+    ],
+)
+def test_a_github_build_that_is_gone_reads_as_404_so_it_is_built_again(
+    setup: Any, why: str
+) -> None:
+    fake = FakeGh()
+    setup(fake)
+    with pytest.raises(dev.ServiceError, match=why) as e:
+        dev.GitHubBuilds(fake, lambda s: None).get(f"gh-{SHA}")
+    assert e.value.code == 404
+
+
+def test_a_github_dispatch_whose_run_never_shows_up_is_an_error_not_a_build() -> None:
+    fake, slept = FakeGh(), []
+    fake.dispatch_shows_up = False
+    with pytest.raises(dev.DevError, match="no run showed up"):
+        dev.GitHubBuilds(fake, slept.append).submit_sha(SHA)
+    assert len(slept) == dev.GH_DISPATCH_TRIES
+
+
+def test_github_builds_refuse_bench_builds_and_short_shas() -> None:
+    fake = FakeGh()
+    gb = dev.GitHubBuilds(fake, lambda s: None)
+    with pytest.raises(dev.DevError, match="only on the build service"):
+        gb.submit_sha(SHA, bench=True)
+    with pytest.raises(dev.DevError, match="full commit sha"):
+        gb.submit_sha(SHA[:12])
+    assert fake.dispatched == []
+
+
+class FakeBuildService:
+    """BuildService as BoxBuilds sees it: healthy, unreachable, or answering with an error."""
+
+    def __init__(self, health: Exception | None = None, submit: Exception | None = None) -> None:
+        self.health, self.submit, self.calls = health, submit, 0
+        self.state = "queued"
+
+    def healthz(self) -> None:
+        if self.health:
+            raise self.health
+
+    def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
+        self.calls += 1
+        if self.submit:
+            raise self.submit
+        return {"id": "b1", "state": self.state, "sha": sha}
+
+    def submit_bundle(self, path: Path, sha: str, bench: bool = False) -> dict[str, Any]:
+        return self.submit_sha(sha, bench)
+
+    def get(self, build_id: str) -> dict[str, Any]:
+        if self.submit:
+            raise self.submit
+        return {"id": build_id, "state": self.state, "sha": SHA}
+
+
+def test_box_builds_use_the_service_while_it_answers() -> None:
+    svc, fake = FakeBuildService(), FakeGh()
+    bb = dev.BoxBuilds(svc, dev.GitHubBuilds(fake, lambda s: None))  # type: ignore[arg-type]
+    assert bb.submit_sha(SHA)["id"] == "b1" and bb.get("b1")["state"] == "queued"
+    svc.state = "failed"  # a failed build is the service's verdict: never a GitHub build
+    assert bb.get("b1")["state"] == "failed" and fake.dispatched == [] and bb.why is None
+
+
+@pytest.mark.parametrize(
+    "svc,why",
+    [
+        (None, "build service not configured"),
+        (FakeBuildService(health=dev.Unreachable("refused")), "build service unreachable"),
+        (FakeBuildService(submit=dev.Unreachable("timed out")), "build service unreachable"),
+    ],
+)
+def test_box_builds_go_to_github_when_the_service_is_unconfigured_or_unreachable(
+    svc: Any, why: str
+) -> None:
+    fake = FakeGh()
+    bb = dev.BoxBuilds(svc, dev.GitHubBuilds(fake, lambda s: None))
+    rec = bb.submit_sha(SHA)
+    assert rec["id"] == f"gh-{SHA}" and rec["why"] == why and fake.dispatched == [SHA]
+    fake.finish()
+    assert bb.get(rec["id"])["state"] == "done"  # read on GitHub, whatever the service does
+    # A build the service had: unreadable now, so the caller builds again (on GitHub).
+    with pytest.raises(dev.ServiceError, match=why) as e:
+        bb.get("b1")
+    assert e.value.code == 404
+    with pytest.raises(dev.NeedsPush, match="only pushed commits"):
+        bb.submit_bundle(Path("x.bundle"), SHA)
+    if svc is not None:
+        assert svc.calls <= 1  # down once, down for the pass: never asked again
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        dev.Untrusted("the build service refused the commit (403: not on a branch)"),
+        dev.ServiceError("the build service answered 500: boom", 500),
+        dev.BaseMissing("the build service lacks the bundle's base"),
+    ],
+)
+def test_an_answer_from_the_service_is_never_a_reason_to_use_github(error: Exception) -> None:
+    fake = FakeGh()
+    bb = dev.BoxBuilds(FakeBuildService(submit=error), dev.GitHubBuilds(fake, lambda s: None))  # type: ignore[arg-type]
+    with pytest.raises(type(error)):
+        bb.submit_sha(SHA)
+    assert fake.dispatched == [] and bb.why is None
+
+
+def test_the_service_unreachable_over_http_is_unreachable_and_its_health_is_asked(
+    tmp_path: Path,
+) -> None:
+    import socket
+
+    with socket.socket() as s:  # a port nothing listens on
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    svc = dev.BuildService(f"http://127.0.0.1:{port}", "tok")
+    with pytest.raises(dev.Unreachable):
+        svc.healthz()
+    with pytest.raises(dev.Unreachable):
+        svc.submit_sha(SHA)
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            self.send_response(200 if self.path == "/v1/healthz" else 404)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        dev.BuildService(f"http://127.0.0.1:{srv.server_address[1]}", "tok").healthz()
+        with pytest.raises(dev.ServiceError) as e:  # an HTTP answer: not Unreachable
+            dev.BuildService(f"http://127.0.0.1:{srv.server_address[1]}", "tok").get("nope")
+        assert not isinstance(e.value, dev.Unreachable) and e.value.code == 404
+    finally:
+        srv.shutdown()
+
+
+def test_an_unpushed_commit_with_the_service_down_says_to_push(repo: Any) -> None:
+    bb = dev.BoxBuilds(None, dev.GitHubBuilds(FakeGh(), lambda s: None))
+    with pytest.raises(
+        dev.DevError, match=r"only pushed commits: push the commit \(git push origin feature\)"
+    ):
+        dev.submit(repo, bb, repo.rev("HEAD"))
+
+
+def test_a_pushed_commit_with_the_service_down_builds_on_github(
+    repo: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeGh()
+    bb = dev.BoxBuilds(None, dev.GitHubBuilds(fake, lambda s: None))
+    sha = repo.rev("origin/staging")
+    rec = dev.submit(repo, bb, sha)
+    assert fake.dispatched == [sha] and dev.started(rec, sha) == f"gh-{sha}"
+    assert "built on GitHub: build service not configured" in capsys.readouterr().out
+    fake.finish()
+    assert dev.wait_build(bb, f"gh-{sha}")["state"] == "done"
+
+
+def test_flash_sends_a_github_build_by_its_sha() -> None:
+    box = Box("dev")
+    assert dev.flash(box, f"gh-{SHA}", [DEV])["status"] == "ok"
+    deploy = next(c for c in box.calls if c[1] == "/api/dev/deploy")
+    assert deploy[2] == {"sha": SHA, "device_ids": [DEV]}

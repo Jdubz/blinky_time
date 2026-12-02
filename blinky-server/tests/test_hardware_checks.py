@@ -191,6 +191,36 @@ def test_a_deploy_failure_before_the_flash_is_a_rig_error() -> None:
     assert hc.judge_deploy({**bad, "failed_step": "settings"}, before)[0] == hc.NO
 
 
+def test_each_source_deploys_its_own_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build-service build by id, a GitHub dev build (the build service's fallback) and
+    staging's artifact by sha: each through run_deploy with its own package, nothing else."""
+    import asyncio
+
+    from blinky_server.firmware import deploy_pipeline
+
+    calls: list[dict[str, Any]] = []
+
+    async def run_deploy(*_a: Any, **kw: Any) -> dict[str, Any]:
+        calls.append(kw)
+        return {"status": "ok", "sha": "a" * 40}
+
+    monkeypatch.setattr(deploy_pipeline, "run_deploy", run_deploy)
+    monkeypatch.setattr(hc, "_fleet", lambda: None)
+    sha = "a" * 40
+    for source in (
+        {"kind": "dev_build", "build_id": "b1", "sha": sha},
+        {"kind": "gh_dev_build", "sha": sha},
+        {"kind": "staging", "sha": sha},
+    ):
+        assert asyncio.run(hc._deploy(source, ["grid"]))["status"] == "ok"
+    picked = [
+        {k: kw.get(k) for k in ("dev_build", "gh_dev_sha", "staging_sha") if kw.get(k)}
+        for kw in calls
+    ]
+    assert picked == [{"dev_build": "b1"}, {"gh_dev_sha": sha}, {"staging_sha": sha}]
+    assert calls[1]["download_dir"].name == "dev-download"
+
+
 def test_json_info_sanity() -> None:
     board = hc.BOARDS["testbox_grid"]
     info = {
