@@ -172,11 +172,16 @@ jobs:
           [ -s "$EXEC_FILE" ] || exit 0   # the action stopped before Claude ran: not an auth signal
           # Only the final `result` message: tool output elsewhere in the log can quote any text.
           res=$(jq -c '[.[] | select(.type == "result")] | last // {}' "$EXEC_FILE" 2>/dev/null) || exit 0
-          if jq -e '.api_error_status == 401 or .api_error_status == 403
-                    or (.is_error == true and ((.result // "") | tostring
+          # The SDK's own flag on an assistant message (structured, not text a tool could have printed).
+          flagged=$(jq -r 'any(.[]; .type == "assistant" and (.error // "") == "authentication_failed")' "$EXEC_FILE" 2>/dev/null || echo false)
+          # A 401, or an error result whose text is an auth error: `result` on a failed success,
+          # `errors[]` on the error subtypes (error_during_execution, error_max_turns). A 403 is a
+          # model-access refusal, not an expired token.
+          if [ "$flagged" = "true" ] || jq -e '.api_error_status == 401
+                    or (.is_error == true and (([.result // empty] + [.errors[]?]) | map(tostring) | join(" ")
                         | test("Failed to authenticate|authentication_error|OAuth (access )?token|invalid x-api-key"; "i")))' \
                <<<"$res" >/dev/null; then
-            msg=$(jq -r '(.result // "authentication error") | tostring | .[0:300]' <<<"$res")
+            msg=$(jq -r '([.result // empty] + [.errors[]?] | map(tostring) | join(" ") | if . == "" then "authentication error" else . end) | .[0:300]' <<<"$res")
             echo "::error title=Claude review: token rejected::$msg. $renew"
             exit 1
           fi
