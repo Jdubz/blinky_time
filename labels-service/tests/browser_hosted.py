@@ -178,7 +178,8 @@ def main() -> None:
         # Copy and paste, through the real keys and mouse. The cursor is the paste point: Ctrl+C leaves it at the
         # end of the copied bar, each Ctrl+V pastes there and leaves it at the end of the paste, a click (on a hit
         # too) moves it, undo puts it back. Labels are compared whole (type and time), never just counted.
-        snap = "(() => S.onsets.map(o => o.type + '@' + o.time.toFixed(5)).sort().join('|'))()"
+        # At the server's precision (state.py stores times rounded to 4 decimals), so pages compare equal.
+        snap = "(() => S.onsets.map(o => o.type + '@' + (Math.round(o.time * 1e4) / 1e4).toFixed(4)).sort().join('|'))()"
         geo = a.evaluate("""(() => { const g = S.meta.suspect.grid, beat = g.beat_s, bar = beat * g.slots_per_bar / 4;
             const k = Math.max(1, Math.ceil((S.duration * 0.25 - g.origin_s) / bar));
             return { a0: g.origin_s + k * bar, beat, bar, half: beat / 8 }; })()""")

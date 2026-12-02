@@ -995,8 +995,8 @@ function snapRegion(a, b) {  // [a, b] to quarter notes; a drag shorter than hal
   const bg = beatGrid(); if (!bg) return [a, b];
   let x = toBeat(a, bg), y = toBeat(b, bg);
   if (y - x < bg.beat / 2) {
-    const k = Math.floor(((a + b) / 2 - bg.o) / bg.beat);
-    x = clamp(bg.o + k * bg.beat, 0, S.duration); y = clamp(x + bg.beat, 0, S.duration);
+    const k = Math.floor(((a + b) / 2 - bg.o) / bg.beat), lo = bg.o + k * bg.beat;
+    x = clamp(lo, 0, S.duration); y = clamp(lo + bg.beat, 0, S.duration);  // both from the grid, then clamped
   }
   return [x, y];
 }
@@ -1026,10 +1026,12 @@ function pasteStart() {
 function pastePattern() {
   const c = S.clip; if (!c) return toast("copy a section first: select it, then Ctrl+C");
   if (viewOnly()) return;
-  const classes = copyClasses(), h = c.h, A = pasteStart(), B = Math.min(A + c.len, S.duration);
+  const classes = copyClasses(), h = c.h, A = pasteStart(), E = A + c.len, B = Math.min(E, S.duration);
   if (B - A < MIN_SPAN) return toast("the end of the track: nothing left to paste over");
+  // The windows use the section's own end E (a hit up to half a 16th before it belongs to the next
+  // section); only the selection is clipped to the track, so its last half-16th is pasted too.
   const win = beatGrid() ? GRID_ATTACK_WIN : SNAP_WIN;
-  const inSpan = (o) => classes.includes(o.type) && o.time >= A - h && o.time < B - h;
+  const inSpan = (o) => classes.includes(o.type) && o.time >= A - h && o.time < E - h;
   const kept = S.onsets.filter(o => !inSpan(o));
   // Place each hit; drop one that lands on a label kept just outside the span, or on another pasted hit
   // (two hits snapping to one attack): same drum within DUP_WIN.
@@ -1038,7 +1040,7 @@ function pastePattern() {
   for (const x of c.hits) {
     if (!classes.includes(x.type)) continue;
     const base = A + x.dt;
-    if (base >= B - h || base > S.duration) continue;
+    if (base >= E - h || base > S.duration) continue;
     const at = Math.max(0, base), sn = $("snap-add").checked ? snapTime(at, x.type, win) : null;
     const time = clamp(sn === null ? at : sn, 0, S.duration);
     if (clash(time, x.type, kept) || clash(time, x.type, add)) continue;
@@ -1510,7 +1512,7 @@ function updateInfo() {
   let si = sel.length ? `${sel.length} selected` : "none · Tab selects the next hit";
   if (sel.length === 1) { const o = sel[0], s = snapTime(o.time, o.type); si = `<span class="${o.type[0]}">${o.type}</span> @ ${o.time.toFixed(4)} s<br>onset peak: ${s === null ? "none within ±25 ms" : fmtMs(s - o.time) + " (N snaps)"}`; }
   if (S.region) si += `<br>region ${fmtTime(S.region[0])} – ${fmtTime(S.region[1])} (${((S.region[1] - S.region[0])).toFixed(3)} s)`;
-  if (S.clip) si += `<br>copied: ${clipText(S.clip)} · Ctrl+V pastes at ${fmtTime(pasteStart())}`;
+  if (S.clip) si += `<br>copied: ${clipText(S.clip)} · Ctrl+V pastes at the cursor`;
   if (S.lastSnap) si += `<br><span class="dim">last: ${escapeHtml(S.lastSnap)}</span>`;
   $("info-sel").innerHTML = si;
   const os = offsetStats();
@@ -1573,6 +1575,7 @@ function edgeScroll(d) {
 cvOv.addEventListener("mousedown", (e) => {
   if (!S.duration || e.button !== 0) return;
   cvOv.focus();
+  if (window.getSelection) window.getSelection().removeAllRanges();  // work on the lanes ends a text selection
   // Alt: a selection starts here even on a hit or a marker (a section's first hit sits on its start).
   const { x, y } = evPos(e), lane = laneAt(y), t = x2t(x), hit = e.altKey ? null : hitMarker(x, lane);
   const ex = hit || e.shiftKey || e.altKey ? null : hitExpected(x, lane);
@@ -1626,6 +1629,7 @@ window.addEventListener("mouseup", (e) => {
     const anc = S.region && (S.regionAnchor === S.region[0] || S.regionAnchor === S.region[1]) ? S.regionAnchor : null;
     const a = S.region ? anc ?? S.region[0] : S.cursor, t = clamp(d.t0, 0, S.duration);
     S.region = snapRegion(Math.min(a, t), Math.max(a, t)); S.regionAnchor = a <= t ? S.region[0] : S.region[1];
+    S.cursor = S.region[0];  // the paste point follows a new selection to its start
     toast(`region ${fmtTime(S.region[0])} – ${fmtTime(S.region[1])} (${(S.region[1] - S.region[0]).toFixed(1)} s): Add note to annotate it`);
   } else {
     if (!d.shift) S.sel.clear();
@@ -1684,9 +1688,10 @@ document.addEventListener("keydown", (e) => {
     else if (lk === "y") { e.preventDefault(); redo(); }
     else if (lk === "a") { e.preventDefault(); const [a, b] = S.region || visibleRange(); selectInRange(a, b, null, false); drawAll(); updateInfo(); }
     else if (lk === "c" && S.duration) {
-      // Selected page text (a note, a track name) copies as usual.
+      // Selected page text (a note, a track name) copies as usual, unless the lanes have focus (a
+      // drag there leaves an old text selection standing: preventDefault on mousedown).
       const txt = window.getSelection ? String(window.getSelection()) : "";
-      if (txt) return;
+      if (txt && document.activeElement !== cvOv) return;
       e.preventDefault(); if (!e.repeat) copyPattern();
     }
     else if (lk === "v" && S.duration) { e.preventDefault(); if (!e.repeat) pastePattern(); }
