@@ -22,6 +22,7 @@ import pytest
 
 from blinky_server.device.manager import FleetManager
 from blinky_server.firmware.flash_job import (
+    FlashJob,
     FlashJobState,
     FlashTransport,
 )
@@ -1218,7 +1219,7 @@ async def test_flash_fleet_strictly_serial(
     import asyncio
     from collections.abc import AsyncIterator
 
-    from blinky_server.firmware.flash_job import FlashJob, FlashJobState, FlashTransport
+    from blinky_server.firmware.flash_job import FlashJobState, FlashTransport
 
     in_flight: list[str] = []
     overlap_seen: list[str] = []
@@ -1293,7 +1294,7 @@ async def test_flash_fleet_continues_on_per_device_failure(
     device.)
     """
     from blinky_server.device.device import Device
-    from blinky_server.firmware.flash_job import FlashJob, FlashJobState, FlashTransport
+    from blinky_server.firmware.flash_job import FlashJobState, FlashTransport
 
     from .mock_transport import MockTransport
 
@@ -1378,7 +1379,7 @@ async def test_flash_fleet_on_iteration_callback_receives_each_device(
     expected (index, total, device_id, job, err) arguments.
     """
     from blinky_server.device.device import Device
-    from blinky_server.firmware.flash_job import FlashJob, FlashJobState, FlashTransport
+    from blinky_server.firmware.flash_job import FlashJobState, FlashTransport
 
     from .mock_transport import MockTransport
 
@@ -1435,7 +1436,7 @@ async def test_flash_fleet_stops_and_restarts_broadcaster(
     from unittest.mock import AsyncMock, MagicMock
 
     from blinky_server.device.device import Device
-    from blinky_server.firmware.flash_job import FlashJob, FlashJobState, FlashTransport
+    from blinky_server.firmware.flash_job import FlashJobState, FlashTransport
 
     from .mock_transport import MockTransport
 
@@ -1632,7 +1633,6 @@ async def test_run_flash_job_clears_retry_state_on_completion(
     """
     from blinky_server.device.device import Device
     from blinky_server.device.manager import _RecoveryRetryEntry
-    from blinky_server.firmware.flash_job import FlashJob
 
     from .mock_transport import MockTransport
 
@@ -1728,7 +1728,6 @@ async def test_flash_device_pins_canonical_against_midflight_alias_shift(
     resolver to find the job's keys would miss them.
     """
     from blinky_server.device.device import Device
-    from blinky_server.firmware.flash_job import FlashJob
 
     from .mock_transport import MockTransport
 
@@ -2515,6 +2514,53 @@ async def test_the_reconnect_loop_leaves_an_in_flight_device_alone(
     fleet._device_in_flight.discard(fleet.resolve_canonical(sn))
     await fleet._reconnect_disconnected()
     assert device.state is DeviceState.CONNECTED
+
+
+@pytest.mark.asyncio
+async def test_the_reconnect_loop_reconnects_a_device_whose_job_is_verifying(
+    fleet: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The in-flight hold lasts through the write, not through VERIFYING: run_verify sees the
+    new firmware only through this reconnect. Holding the port then deadlocked the job against
+    itself, and an auto-recovery whose UF2 write had worked waited out the 5-minute verify and
+    was logged as failed (blinky_time#219, 2026-12-01)."""
+    from blinky_server.device import manager as mgr_mod
+    from blinky_server.device.device import Device, DeviceState
+    from blinky_server.transport.discovery import DiscoveredDevice
+
+    from .mock_transport import MockTransport
+
+    sn = "AABBCCDDEEFF0014"
+    device = Device(
+        device_id=sn,
+        port="/dev/ttyACM0",
+        platform="nrf52840",
+        transport=MockTransport(transport_type="serial"),  # type: ignore[arg-type]
+    )
+    device.state = DeviceState.DISCONNECTED
+    fleet._devices[sn] = device
+    disc = DiscoveredDevice(
+        device_id=sn, platform="nrf52840", transport_type="serial", address="/dev/ttyACM0"
+    )
+    fleet._device_discovery[sn] = disc
+    monkeypatch.setattr(
+        mgr_mod, "_create_transport", lambda d: MockTransport(transport_type="serial")
+    )
+
+    canonical = fleet.resolve_canonical(sn)
+    job = FlashJob(device_id=canonical, firmware_path=Path("/tmp/fw.hex"))
+    fleet._flash_jobs[canonical] = job
+    fleet._device_in_flight.add(canonical)
+    for state in (FlashJobState.SELECTING_TRANSPORT, FlashJobState.WRITING):
+        job.transition(state)
+        await fleet._reconnect_disconnected()
+        assert device.state is DeviceState.DISCONNECTED, f"reconnected during {state}"
+        assert fleet._flash_owns_port(sn)
+
+    job.transition(FlashJobState.VERIFYING)
+    assert not fleet._flash_owns_port(sn)
+    await fleet._reconnect_disconnected()
+    assert device.state is DeviceState.CONNECTED  # verify can now see the new firmware
 
 
 # --- USB bootloader (usb_dfu) recovery --------------------------------------
