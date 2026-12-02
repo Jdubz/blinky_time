@@ -41,17 +41,20 @@ def _kit(d: Path, tamper: bool = False) -> Path:
 class FakeOcd:
     """Records each OpenOCD session's commands and answers like the real one."""
 
-    def __init__(self, ficr: str = FICR_OK) -> None:
+    def __init__(self, ficr: str = FICR_OK, erase_out: str = "nrf52.cpu device has been successfully erased and unlocked.") -> None:
         self.ficr = ficr
+        self.erase_out = erase_out
         self.sessions: list[list[str]] = []
 
     def __call__(self, *cmds: str, examine: bool = True) -> str:
         self.sessions.append(list(cmds))
         joined = " ".join(cmds)
+        if "nrf52_recover" in joined:  # the identity re-check and the erase, one session
+            return self.erase_out
         if "DEVICEID0" in joined:
             return self.ficr
-        if "nrf52_recover" in joined:
-            return "nrf52.cpu device has been successfully erased and unlocked."
+        if "APPROTECTSTATUS" in joined:
+            return "APPROTECTSTATUS=0x00000001"
         if "program" in joined:
             return "** Verified OK **"
         if "dump_image" in joined:
@@ -66,8 +69,9 @@ class FakeOcd:
         for s in self.sessions:
             j = " ".join(s)
             names.append(
-                "identity" if "DEVICEID0" in j else "backup" if "dump_image" in j else "erase"
-                if "nrf52_recover" in j else "program" if "program" in j else "reset" if "reset run" in j else j
+                "erase" if "nrf52_recover" in j else "identity" if "DEVICEID0" in j else "backup"
+                if "dump_image" in j else "program" if "program" in j else "reset" if "reset run" in j
+                else "approtect" if "APPROTECTSTATUS" in j else j
             )
         return names
 
@@ -95,7 +99,10 @@ def test_a_full_restore_runs_swd_recovers_steps_in_order(fake: FakeOcd, tmp_path
     kit = _kit(tmp_path / "kit")
     app = _hex(tmp_path / "app.hex", {a: 0x44 for a in range(0x27000, 0x27100)})
     sr.restore(SERIAL, kit, app, tmp_path / "work", do_backup=True)
-    assert fake.steps() == ["identity", "backup", "erase", "program", "reset"]
+    assert fake.steps() == ["identity", "backup", "erase", "program", "reset", "approtect"]
+    # The erase session re-checks the chip's id itself, against the expected serial.
+    erase_session = " ".join(next(c for c in fake.sessions if "nrf52_recover" in " ".join(c)))
+    assert "DEVICEID0" in erase_session and SERIAL in erase_session
     golden = swd_image.read_hex(str(tmp_path / "work" / "golden.hex"))
     assert golden[0x0] == 0x11 and golden[0xF4000] == 0x33 and golden[0x27000] == 0x44
     # The settings page marks bank 0 valid (0x0001) with the app's size, so the bootloader runs it.
@@ -130,11 +137,7 @@ def test_an_app_that_overlaps_the_bootloader_is_refused(fake: FakeOcd, tmp_path:
 def test_an_erase_that_doesnt_report_success_stops_the_restore(
     fake: FakeOcd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_erase(*cmds: str, examine: bool = True) -> str:
-        out = fake(*cmds, examine=examine)
-        return "recovery failed" if "nrf52_recover" in " ".join(cmds) else out
-
-    monkeypatch.setattr(sr, "ocd", no_erase)
+    fake.erase_out = "recovery failed"
     kit = _kit(tmp_path / "kit")
     app = _hex(tmp_path / "app.hex", {0x27000: 1})
     with pytest.raises(sr.RestoreError, match="erase"):
@@ -145,3 +148,21 @@ def test_an_erase_that_doesnt_report_success_stops_the_restore(
 def test_main_refuses_a_serial_that_isnt_an_nrf52840s(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     rc = sr.main(["--serial", "90:70:69:11:F8:10", "--kit", str(tmp_path), "--app", "x", "--work", str(tmp_path)])
     assert rc == 1 and "16 hex digits" in capsys.readouterr().out
+
+
+def test_a_chip_swapped_between_the_check_and_the_erase_is_refused(fake: FakeOcd, tmp_path: Path) -> None:
+    fake.erase_out = "IDENTITY_MISMATCH"  # the erase session's own re-check (Tcl) found another chip
+    kit = _kit(tmp_path / "kit")
+    app = _hex(tmp_path / "app.hex", {0x27000: 1})
+    with pytest.raises(sr.RestoreError, match="no longer"):
+        sr.restore(SERIAL, kit, app, tmp_path / "work", do_backup=False)
+    assert fake.steps() == ["identity", "erase"]  # nothing programmed
+
+
+def test_the_deadline_stops_between_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sr, "_deadline", 0.0)  # already passed
+    ran: list[object] = []
+    monkeypatch.setattr(sr.subprocess, "run", lambda *a, **k: ran.append(a))
+    with pytest.raises(sr.RestoreError, match="deadline"):
+        sr.ocd("init")
+    assert ran == []  # no OpenOCD session started

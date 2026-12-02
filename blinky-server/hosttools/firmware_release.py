@@ -365,23 +365,64 @@ def _kit_key(tag):
     return tuple(int(g or 0) for g in m.groups())
 
 
+KIT_POINTER = "bootloader-kit-current"
+
+
 def latest_bootloader_kit_tag():
-    rows = json.loads(gh("release", "list", "--limit", "200", "--json", "tagName,isDraft",
-                         "-R", repo_slug()))
-    tags = [r["tagName"] for r in rows if KIT_TAG_RE.match(r["tagName"]) and not r["isDraft"]]
-    if not tags:
-        raise ReleaseError("no bootloader kit published (blinky-firmware's bootloader-kit.yml "
-                           "makes the release bootloader-<version>)")
-    return max(tags, key=_kit_key)
+    """The kit staging's bootloader is: the pointer release bootloader-kit-current (current.json,
+    {"tag": "bootloader-<version>"}), not the highest version (a bootloader reverted on staging
+    must take the box back with it)."""
+    tmp = Path(tempfile.mkdtemp(prefix="bootloader-kit-current-"))
+    try:
+        gh("release", "download", KIT_POINTER, "--pattern", "current.json", "--dir", str(tmp),
+           "-R", repo_slug())
+        tag = json.loads((tmp / "current.json").read_text()).get("tag", "")
+    except (ReleaseError, OSError, ValueError) as e:
+        raise ReleaseError(f"no {KIT_POINTER} pointer ({e}): blinky-firmware's bootloader-kit.yml "
+                           "publishes it") from e
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if not KIT_TAG_RE.match(tag):
+        raise ReleaseError(f"{KIT_POINTER} names {tag!r}, not a bootloader kit tag")
+    return tag
+
+
+def _newest_cached_kit(out_dir):
+    """The newest kit already in OUT/ that still verifies, or None."""
+    best = None
+    for d in Path(out_dir).glob("bootloader-*"):
+        if not d.is_dir() or not KIT_TAG_RE.match(d.name):
+            continue
+        try:
+            info = _verify_kit(d, d.name)
+        except ReleaseError:
+            continue
+        if best is None or _kit_key(d.name) > _kit_key(best["tag"]):
+            best = info
+    return best
 
 
 def download_bootloader_kit(out_dir, tag=None):
     """Download a bootloader kit into OUT/<tag>/ and verify each file against its
-    bootloader-kit.json. A kit already there and verified is used as is."""
-    tag = tag or latest_bootloader_kit_tag()
+    bootloader-kit.json. A kit already there and verified is used as is. When GitHub can't say
+    which kit is current (offline, the pointer missing), the newest verified kit already cached is
+    used, with a warning on stderr: a restore shouldn't wait on the network for bytes it has."""
+    out_dir = Path(out_dir)
+    # Temp dirs a killed download left behind (its own names: <tag>-<random>).
+    for stale in out_dir.glob("bootloader-*-*-*"):
+        if stale.is_dir() and not KIT_TAG_RE.match(stale.name) and stale.name != KIT_POINTER:
+            shutil.rmtree(stale, ignore_errors=True)
+    if not tag:
+        try:
+            tag = latest_bootloader_kit_tag()
+        except ReleaseError as e:
+            cached = _newest_cached_kit(out_dir) if out_dir.is_dir() else None
+            if cached is None:
+                raise
+            print(f"WARNING: {e}; using the cached kit {cached['tag']}", file=sys.stderr)
+            return cached
     if not KIT_TAG_RE.match(tag):
         raise ReleaseError(f"{tag!r} is not a bootloader kit tag (bootloader-<version>)")
-    out_dir = Path(out_dir)
     dest = out_dir / tag
     try:
         return _verify_kit(dest, tag)

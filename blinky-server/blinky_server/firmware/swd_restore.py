@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,13 +35,25 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+_PROBE_RE = re.compile(r"\[PASS\] the probe reaches")
 _PROGRAMMED_RE = re.compile(r"\[PASS\] programmed and verified")
 _RESET_RE = re.compile(r"\[PASS\] reset into the app")
 # The tool's whole run: identity, backup (1 MB over SWD at 1 MHz), erase, program + verify (~1 MB),
-# reset, each OpenOCD step retried up to 5 times. 3.5 min measured on the box (2026-11-21); the
-# subprocess is killed past this.
-SWD_RESTORE_TIMEOUT_S = 900.0
-KIT_DOWNLOAD_TIMEOUT_S = 300.0
+# reset. 3 min 44 s on the box (2026-12-01). The tool stops itself at SWD_TOOL_DEADLINE_S; the
+# server kills its process group (OpenOCD with it) at SWD_RESTORE_TIMEOUT_S. With the kit download
+# and verify's 5 min, the job's worst case stays under the drain's 20 min.
+SWD_TOOL_DEADLINE_S = 540
+SWD_RESTORE_TIMEOUT_S = 600.0
+KIT_DOWNLOAD_TIMEOUT_S = 120.0
+# The job's anomaly when it failed before the tool reached the probe: the chip was never touched,
+# so it doesn't spend the 6 h SWD budget (device/manager.py).
+SWD_PROBE_UNTOUCHED = "swd_probe_untouched"
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    """The subprocess and everything it started (OpenOCD, gh): it runs in a session of its own."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
 
 
 def _tool(name: str) -> Path | None:
@@ -71,12 +84,12 @@ async def bootloader_kit_dir() -> Path:
         str(out),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=KIT_DOWNLOAD_TIMEOUT_S)
     except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
+        _kill_group(proc)
         raise RuntimeError(
             f"bootloader kit download timed out after {KIT_DOWNLOAD_TIMEOUT_S} s"
         ) from None
@@ -128,6 +141,8 @@ async def _swd_restore_impl_for_job(
         app_hex,
         "--work",
         str(work_dir),
+        "--deadline-s",
+        str(SWD_TOOL_DEADLINE_S),
     ]
     log.info("_swd_restore_impl_for_job %s: launching %s", job.job_id, " ".join(cmd))
     proc = await asyncio.create_subprocess_exec(
@@ -135,12 +150,13 @@ async def _swd_restore_impl_for_job(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         cwd=str(tool.parent),
+        start_new_session=True,  # a kill takes OpenOCD with it, freeing the probe
     )
-    programmed = reset = False
+    reached = programmed = reset = False
     captured: list[str] = []
 
     async def _stream() -> None:
-        nonlocal programmed, reset
+        nonlocal reached, programmed, reset
         assert proc.stdout is not None
         while True:
             raw = await proc.stdout.readline()
@@ -151,6 +167,8 @@ async def _swd_restore_impl_for_job(
                 continue
             captured.append(line)
             log.info("[swd_restore] %s", line)
+            if _PROBE_RE.search(line):
+                reached = True
             if _PROGRAMMED_RE.search(line):
                 programmed = True
             if _RESET_RE.search(line):
@@ -165,8 +183,7 @@ async def _swd_restore_impl_for_job(
             SWD_RESTORE_TIMEOUT_S,
             programmed,
         )
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
+        _kill_group(proc)
     with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(proc.wait(), timeout=10)
     if programmed and reset:
@@ -180,4 +197,6 @@ async def _swd_restore_impl_for_job(
         )
         return True
     job.set_error(f"SWD restore did not complete: {msg}")
+    if not reached:
+        job.add_anomaly(SWD_PROBE_UNTOUCHED)
     return False

@@ -85,8 +85,27 @@ def test_a_fleet_server_has_no_swd_chip(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.fixture
 def box(monkeypatch: pytest.MonkeyPatch) -> FleetManager:
+    from blinky_server.testing import box_mode
+
     monkeypatch.setattr(box_config, "swd_chips", lambda: {CHIP})
+    monkeypatch.setattr(box_mode, "holds_queue", lambda: False)  # queue mode
     return FleetManager(enable_ble=False, enable_serial=False, staging=True)
+
+
+def _device(box: FleetManager, state: object) -> object:
+    from blinky_server.device.device import Device
+
+    from .mock_transport import MockTransport
+
+    d = Device(
+        device_id=CHIP,
+        port="/dev/ttyACM0",
+        platform="nrf52840",
+        transport=MockTransport(transport_type="serial"),
+    )  # type: ignore[arg-type]
+    d.state = state  # type: ignore[assignment]
+    box._devices[CHIP] = d
+    return d
 
 
 def test_a_chip_on_usb_is_never_a_candidate(
@@ -112,13 +131,67 @@ def test_a_chip_off_usb_becomes_a_candidate_after_the_grace(
     assert box._swd_candidates() == [] and CHIP not in box._swd_absent_since
 
 
-def test_usb_recovery_giving_up_makes_it_a_candidate_at_once(
+def test_usb_recovery_giving_up_makes_it_a_candidate_in_its_bootloader_or_off_usb(
     box: FleetManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: True))
+    from blinky_server.device.device import DeviceState
+
     box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: True))
+    _device(box, DeviceState.DFU_RECOVERY)  # parked in its USB bootloader
     got = box._swd_candidates()
     assert [c for c, _ in got] == [CHIP] and "gave up" in got[0][1]
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: False))
+    box._devices[CHIP].state = DeviceState.DISCONNECTED  # off USB altogether
+    assert [c for c, _ in box._swd_candidates()] == [CHIP]
+
+
+def test_a_chip_that_answers_is_never_erased_whatever_the_count(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gave-up count outlives a recovery by hand: an answering chip is never a candidate."""
+    from blinky_server.device.device import DeviceState
+
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: True))
+    _device(box, DeviceState.CONNECTED)
+    assert box._swd_candidates() == []
+
+
+def test_a_held_chip_and_dev_mode_are_left_alone(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blinky_server.device.device import DeviceState
+    from blinky_server.testing import box_mode
+
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: False))
+    _device(box, DeviceState.DISCONNECTED)
+    box.hold_reconnect(CHIP, 600)  # an operator's release / a port switched off on purpose
+    assert box._swd_candidates() == []
+    box.resume_reconnect(CHIP)
+    monkeypatch.setattr(box_mode, "holds_queue", lambda: True)  # dev mode: the owner is at the box
+    assert box._swd_candidates() == []
+    monkeypatch.setattr(box_mode, "holds_queue", lambda: False)
+    assert [c for c, _ in box._swd_candidates()] == [CHIP]
+
+
+@pytest.mark.asyncio
+async def test_a_connect_clears_the_gave_up_count(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blinky_server.device.device import DeviceState
+    from blinky_server.testing import box_config as bc
+    from blinky_server.testing import leds
+
+    async def noop(*a: object, **k: object) -> None:
+        return None
+
+    monkeypatch.setattr(bc, "reconcile", noop)
+    monkeypatch.setattr(leds, "reconcile", noop)
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    await box._post_connect(_device(box, DeviceState.CONNECTED))  # type: ignore[arg-type]
+    assert CHIP not in box._recovery_retry_state
 
 
 def test_a_chip_being_flashed_is_left_alone(
@@ -228,3 +301,48 @@ async def test_no_placeholder_until_a_restore_may_start(
     box._recent_swd_attempts[CHIP] = time.time()  # the budget is spent
     await box._auto_recover_swd_devices()
     assert box.get_device(CHIP) is None
+
+
+def test_an_swd_job_that_never_touched_the_chip_doesnt_spend_the_budget(
+    box: FleetManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blinky_server.firmware.swd_restore import SWD_PROBE_UNTOUCHED
+
+    log = tmp_path / "flash_attempts.jsonl"
+    finished = time.time() - 3600
+    log.write_text(
+        json.dumps(
+            {
+                "job_id": "j1",
+                "device_id": CHIP,
+                "canonical_id": CHIP,
+                "transport": "swd",
+                "finished_at": finished,
+                "state": "failed",
+                "anomalies": [SWD_PROBE_UNTOUCHED],
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(box, "_flash_audit_log_path", lambda: log)
+    box._load_recent_flash_attempts_from_audit_log()
+    assert CHIP not in box._recent_swd_attempts
+
+
+@pytest.mark.asyncio
+async def test_swd_gives_up_after_repeated_failures(
+    box: FleetManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blinky_server.device.manager import MAX_SWD_FAILURES
+
+    box._recovery_retry_state[CHIP] = _RecoveryRetryEntry(fails=MAX_AUTO_RECOVERY_ATTEMPTS)
+    monkeypatch.setattr(FleetManager, "_usb_serial_enumerated", staticmethod(lambda s: False))
+    box._swd_failures[CHIP] = MAX_SWD_FAILURES
+    called: list[object] = []
+
+    async def fake_flash(*a: object, **k: object) -> None:
+        called.append(a)
+
+    monkeypatch.setattr(box, "flash_device", fake_flash)
+    await box._auto_recover_swd_devices()
+    assert called == []
