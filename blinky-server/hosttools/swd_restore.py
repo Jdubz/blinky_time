@@ -46,6 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -64,8 +65,13 @@ OCD = [
     "target/nordic/nrf52.cfg",
 ]
 TRIES = 5
-STEP_TIMEOUT_S = 600
-LOCK_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "blinky-swd-probe.lock"
+STEP_TIMEOUT_S = 120  # one OpenOCD session; the longest, program + verify of ~1 MB, takes ~100 s
+# One fixed path for everyone who drives the probe (this tool, blinky-firmware's swd_recover.sh):
+# not XDG_RUNTIME_DIR, which the server's service has none of and a login shell does.
+LOCK_PATH = Path("/tmp/blinky-swd-probe.lock")
+# The whole restore's deadline (--deadline-s): the server kills the tool a little after it, so the
+# tool stops between OpenOCD sessions on its own rather than mid-write.
+_deadline = float("inf")
 KIT_SCHEMA = 1
 
 # FICR reads through the MEM-AP with no halt (as swd_recover.sh probe): DEVICEID0 0x10000060, DEVICEID1
@@ -92,6 +98,8 @@ def ocd(*cmds: str, examine: bool = True) -> str:
     args += ["-c", "shutdown"]
     out = ""
     for attempt in range(1, TRIES + 1):
+        if time.monotonic() > _deadline:
+            raise RestoreError("the restore's deadline passed: stopping between OpenOCD sessions")
         try:
             r = subprocess.run(args, capture_output=True, text=True, timeout=STEP_TIMEOUT_S)
         except subprocess.TimeoutExpired:
@@ -193,8 +201,21 @@ def backup(work: Path) -> None:
     print(f"[PASS] backup in {d}", flush=True)
 
 
-def erase_program_reset(golden: Path) -> None:
-    out = ocd("init", "nrf52_recover", examine=False)
+def erase_program_reset(golden: Path, expect_serial: str) -> None:
+    # The identity read again and the erase in ONE session: nothing (another probe, a swap) can
+    # come between the check and the mass erase.
+    want = expect_serial.upper()
+    out = ocd(
+        "init",
+        IDENTITY_TCL
+        + f"""
+if {{[format "%08X%08X" [rd 0x10000064] [rd 0x10000060]] ne "{want}"}} {{ echo "IDENTITY_MISMATCH"; shutdown error }}
+nrf52_recover
+""",
+        examine=False,
+    )
+    if "IDENTITY_MISMATCH" in out:
+        raise RestoreError(f"the chip on the probe is no longer {want}: refusing to erase it")
     if "successfully erased" not in out:
         raise RestoreError("CTRL-AP erase did not report success: " + out.strip()[-300:])
     print("[PASS] erased (CTRL-AP)", flush=True)
@@ -204,6 +225,14 @@ def erase_program_reset(golden: Path) -> None:
     print("[PASS] programmed and verified", flush=True)
     ocd("init", "reset run")
     print("[PASS] reset into the app", flush=True)
+    # A newer nRF52840 revision locks its access port again at reset unless the firmware opens it:
+    # then the next FICR read (the identity check) refuses and no later restore can run. Say so now.
+    try:
+        st = ocd("init", 'echo "APPROTECTSTATUS=[nrf52.dap apreg 1 0xc]"', examine=False)
+        if "APPROTECTSTATUS=0x00000000" in st:
+            print("WARN: the chip's access port is locked after the restore: a later SWD restore can't verify it", flush=True)
+    except RestoreError as e:
+        print(f"WARN: couldn't read the access port's state after the restore ({e})", flush=True)
 
 
 @contextlib.contextmanager
@@ -228,7 +257,7 @@ def restore(expect_serial: str, kit_dir: Path, app: Path, work: Path, do_backup:
         check_identity(expect_serial)
         if do_backup:
             backup(work)
-        erase_program_reset(golden)
+        erase_program_reset(golden, expect_serial)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -238,7 +267,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--app", required=True, type=Path, help="the app hex (a stable release's)")
     ap.add_argument("--work", required=True, type=Path, help="work directory (image, backup)")
     ap.add_argument("--no-backup", action="store_true")
+    ap.add_argument("--deadline-s", type=float, default=0, help="stop between OpenOCD sessions after this long (0: none)")
     args = ap.parse_args(argv)
+    global _deadline
+    _deadline = time.monotonic() + args.deadline_s if args.deadline_s > 0 else float("inf")
     if not re.fullmatch(r"[0-9A-Fa-f]{16}", args.serial):
         print(f"ERROR: {args.serial!r} is not an nRF52840 USB serial (16 hex digits)", flush=True)
         return 1
