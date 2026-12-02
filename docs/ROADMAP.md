@@ -100,21 +100,18 @@ Umbrella: [blinky-firmware#8](https://github.com/Jdubz/blinky-firmware/issues/8)
     - kicks also labelled snare.
 
     The label-free pattern-break rule catches the first three. On the 8 complete reviews (2026-12-01) no variant beats the hard rule on every track, so none replaces the reviews; one, V2 (a per-slot threshold from ADTOF's activations), is never below stock ADTOF on any track and is the only rule applied automatically at corpus scale (`scripts/adtof_post.py`, `blinky_scoring` refinement).
-  - **Training labels (2026-12-01):** ADTOF refined labels (generator v2, #539) for all 6,093 training clips, made on the Spark in the same image and decoder as the training features (0-sample offset, measured). V2 is applied automatically and every change records why; pattern breaks, ghost peaks, kick doubles and snares the drum-stem run lacks are flags, never deletions. Four of the 16 clip-id prefixes (07, 09, 11, 13) carry no stem flags: 7 drum-stem objects in the object store can't be read. Next: train one config three ways (stock ADTOF, V2, V2 with flagged hits masked) and compare on the complete reviews.
+  - **Training labels (2026-12-02, generator v3):** all 6,093 training clips relabelled on the Spark, each with its drum stem, by the method that scores highest on the owner's complete reviews cut into 30 s clips (blinky-corpus `blinky_scoring/adtof_adapt.py`, #49; blinky_time #555): snares by V2 where a clip's pattern passes the gate and by a per-track teacher fitted on the reviews elsewhere, kicks ADTOF's. Snare F, mean over the 11 complete tracks: stock 0.724, V2 0.748, this 0.789. The model is refitted and re-scored as reviews are completed. Which job holds each prefix: blinky-corpus `docs/DRUM_LABEL_FINDINGS.md`. Next: train on them (stock ADTOF against v3, flagged hits optionally masked) and compare through the host tracker harness.
   - Rerun the comparisons as reviews land (`scripts/drum_review_diff.py`, `scripts/adtof_post.py`).
 
 ## P2: LED smoothness
 
-- **Exactly 60 fps on both chips** (owner, 2026-11-30: "the leds need to be consistent - our goal is exactly 60 fps"). Research: blinky-firmware `docs/LED_FRAME_PACING_RESEARCH_2026_11.md`.
-  - **Today:** both chips free-run. The nRF52840's frames swing 4–18 ms with the inline audio work. The S3 renders ~984 fps against a ~433 fps wire, so most frames are thrown away.
-  - **The design:**
-    - a 60 Hz hardware frame clock on a crystal;
-    - presentation started by that clock (PPI to the PWM on the nRF52840);
-    - a late-latching renderer that audio can't hold up;
-    - dt = 1/60 exactly;
-    - late frames counted (`framesLate`), never caught up.
-  - **First steps:** measure render worst cases to choose the latch margin, then the S3, then the nRF52840.
-  - **The gate:** `frames_late` = 0 replaces `fps` and `frame_time` as the smoothness gate.
+- ~~**Exactly 60 fps on both chips**~~ (owner, 2026-11-30: "the leds need to be consistent - our goal is exactly 60 fps"). **Done, stable since b257 (2026-12-02).** Research: blinky-firmware `docs/LED_FRAME_PACING_RESEARCH_2026_11.md`.
+  - **Before:** both chips free-ran. The nRF52840's frames swung 4–18 ms with the inline audio work; the S3 rendered ~984 fps against a ~433 fps wire, so most frames were thrown away.
+  - **Built:** a 60 Hz hardware frame clock on a crystal on each chip (the S3's GPTimer, blinky-firmware#187; the nRF52840's RTC2, #200), every frame rendered for the time it will appear (dt = 1/60 exactly), late frames counted (`framesLate`), never caught up.
+    - **nRF52840:** the audio listener became a task below the renderer, and the frame is started on the wire by the clock itself, through PPI to the PWM, with no software in the path (#202).
+    - **Measured on the box at 64 LEDs:** 60.0 fps, `framesLate` 0, worst present error 28 µs (one crystal tick; 912 µs before PPI), render lead ~9.4 ms.
+  - **The gate:** the `frames_late` strict rule blocks since 2026-12-02 (#554, owner): a run whose `framesLate` grows fails the hardware checks, and a chip that doesn't report it fails as not measured.
+  - **Still to watch:** render time grows with LED count, so `pastSlotWakes` on big fixtures; the heap (~71 B/LED, about 420 LEDs per chip) before the 1024-LED matrices.
 
 - ~~blinky-firmware#49, a settings save stalls the loop ~85–115 ms~~: fixed 2026-11-26 by the settings journal ([blinky-firmware#83](https://github.com/Jdubz/blinky-firmware/pull/83): saves only write flash, erases happen at boot). On the box, windows with a save went from 115–119 ms to 15–19 ms, the same as windows without one.
 - ~~blinky-firmware#23, JSON streaming stalls the loop~~: fixed 2026-11-26 ([blinky-firmware#85](https://github.com/Jdubz/blinky-firmware/pull/85): printf-exact integer float formatting, and serial output through a RAM buffer drained by a lower-priority task; whole stream lines skipped and counted in `streamDropped` if the host stops reading). On the box, `maxFrameMs` with any stream mode on is 15–18 ms, the same as streaming off (`nn` was 27–28 ms).
