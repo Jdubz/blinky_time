@@ -171,40 +171,65 @@ def main() -> None:
         check(st["hits"] == a.evaluate("S.onsets.length") and st["max_ms"] <= half_slot_ms + 15.1,
               f"snapping the track to the grid moves each hit at most half a 16th plus the attack window: {st}")
 
-        # Copy a section's pattern and paste it over others: 4 bars copied, pasted over the next 8 (twice),
-        # replacing every label there; each pasted hit sits at its copied place in the bar (or on the attack
-        # within 15 ms of it). One undo takes the whole paste back, and the other page gets the result.
+        # Copy a section and paste it: selections snap to quarter notes; with the selection still the copied
+        # one, Ctrl+V puts one copy right behind it and the pasted span becomes the selection, so Ctrl+V again
+        # carries on; with only a cursor, the copy starts at the cursor. Each pasted hit sits at its copied
+        # place (or on the attack within 15 ms of it). Undo takes each paste back; the other page follows.
         a.evaluate("S.region = null; S.sel.clear(); drawAll()")
         cp = a.evaluate("""(() => {
-            const g = S.meta.suspect.grid, bar = g.beat_s / 4 * g.slots_per_bar, half = g.beat_s / 8;
-            const b0 = Math.max(1, Math.ceil((S.duration * 0.25 - g.origin_s) / bar)), a0 = g.origin_s + b0 * bar;
+            const g = S.meta.suspect.grid, beat = g.beat_s, bar = beat * g.slots_per_bar / 4, half = beat / 8;
+            const k = Math.max(1, Math.ceil((S.duration * 0.25 - g.origin_s) / bar)), a0 = g.origin_s + k * bar;
             const inSpan = (a, e) => S.onsets.filter(o => o.time >= a - half && o.time < e - half);
-            const src = inSpan(a0, a0 + 4 * bar).map(o => ({ dt: o.time - a0, type: o.type }));
-            S.region = [a0 + 0.3 * bar, a0 + 3.8 * bar];   // rough ends: copy snaps them to bars
-            copyPattern();
-            const n0 = S.onsets.length, t0 = a0 + 4 * bar, t1 = t0 + 8 * bar, before = inSpan(t0, t1).length;
-            S.region = [t0 + 0.2 * bar, t1 - 0.2 * bar];
-            pastePattern();
-            const got = inSpan(t0, t1), off = [];
-            for (const x of [...src.map(s => ({ ...s, t: t0 + s.dt })), ...src.map(s => ({ ...s, t: t0 + 4 * bar + s.dt }))]) {
-                const m = got.filter(o => o.type === x.type).reduce((b, o) => Math.min(b, Math.abs(o.time - x.t)), Infinity);
-                off.push(m);
-            }
-            return { bars: S.clip.bars, copied: src.length, before, after: got.length, maxOff: Math.max(0, ...off), n0, n1: S.onsets.length,
-                     region: S.region, want: [t0, t1] };
+            const src = inSpan(a0, a0 + bar).map(o => ({ dt: o.time - a0, type: o.type }));
+            const placed = (t0) => { const got = inSpan(t0, t0 + bar); let worst = 0;
+                for (const x of src) worst = Math.max(worst, got.filter(o => o.type === x.type)
+                    .reduce((b, o) => Math.min(b, Math.abs(o.time - (t0 + x.dt))), Infinity));
+                return { n: got.length, worst }; };
+            const n0 = S.onsets.length;
+            S.region = [a0 + 0.3 * beat, a0 + bar - 0.2 * beat]; copyPattern();
+            const copied = { region: S.region.slice(), len: S.clip.len };
+            pastePattern(); const p1 = { region: S.region.slice(), ...placed(a0 + bar) };
+            pastePattern(); const p2 = { region: S.region.slice(), ...placed(a0 + 2 * bar) };
+            S.region = null; S.cursor = a0 + 6 * bar + 0.2 * beat; pastePattern();
+            const p3 = { region: S.region.slice(), ...placed(a0 + 6 * bar) };
+            return { a0, bar, copied, count: src.length, p1, p2, p3, n0, n1: S.onsets.length };
         })()""")
-        check(cp["bars"] == 4 and cp["copied"] > 0, f"Ctrl+C copies the region snapped to whole bars: {cp['bars']} bars, {cp['copied']} hits")
-        check(cp["after"] == 2 * cp["copied"] and cp["maxOff"] <= 0.0151,
-              f"Ctrl+V repeats it to fill 8 bars, replacing the {cp['before']} labels there with {cp['after']}, each in place "
-              f"(worst {1000 * cp['maxOff']:.1f} ms)")
-        check(abs(cp["region"][0] - cp["want"][0]) < 1e-6 and abs(cp["region"][1] - cp["want"][1]) < 1e-6,
-              "the paste snaps the target region to bar lines")
+        a0, bar, n = cp["a0"], cp["bar"], cp["count"]
+
+        def near(r: list[float], x: float, y: float) -> bool:
+            return abs(r[0] - x) < 1e-6 and abs(r[1] - y) < 1e-6
+
+        check(n > 0 and near(cp["copied"]["region"], a0, a0 + bar) and abs(cp["copied"]["len"] - bar) < 1e-6,
+              f"a rough selection snaps to quarter notes and Ctrl+C copies the bar ({n} hits)")
+        for key, t0, what in (("p1", a0 + bar, "Ctrl+V with the copied selection pastes right behind it"),
+                              ("p2", a0 + 2 * bar, "Ctrl+V again carries on behind the pasted bar"),
+                              ("p3", a0 + 6 * bar, "with only a cursor, the paste starts at the cursor's beat")):
+            r = cp[key]
+            check(near(r["region"], t0, t0 + bar) and r["n"] == n and r["worst"] <= 0.0151,
+                  f"{what}: {r['n']} hits, worst {1000 * r['worst']:.1f} ms")
         a.wait_for_function("!syncPending()", timeout=15000)
-        n_paste = cp["n1"]
-        b.wait_for_function(f"S.onsets.length === {n_paste}", timeout=15000)
-        check(True, "B sees the paste within seconds")
-        a.keyboard.press("Control+z")
-        check(a.evaluate(f"S.onsets.length === {cp['n0']}"), "one Ctrl+Z takes the whole paste back")
+        b.wait_for_function(f"S.onsets.length === {cp['n1']}", timeout=15000)
+        check(True, "B sees the pastes within seconds")
+
+        # Alt+drag starts a selection on a hit without moving the hit.
+        h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + bar}); "
+                       "return { id: o.id, time: o.time, type: o.type }; })()")
+        a.evaluate(f"setView({h['time']} - 1, 4)")
+        hx = box["x"] + a.evaluate(f"t2x({h['time']})")
+        hy = box["y"] + a.evaluate(f"LANE[{json.dumps(h['type'])}].y + 16")
+        a.keyboard.down("Alt")
+        a.mouse.move(hx, hy)
+        a.mouse.down()
+        a.mouse.move(hx + 120, hy, steps=5)
+        a.mouse.up()
+        a.keyboard.up("Alt")
+        alt = a.evaluate(f"({{ region: S.region, time: S.onsets.find(o => o.id === {json.dumps(h['id'])}).time }})")
+        check(alt["region"] is not None and abs(alt["time"] - h["time"]) < 1e-9 and alt["region"][0] <= h["time"] + 0.13,
+              f"Alt+drag on a hit makes a selection from there and leaves the hit where it was: {alt}")
+
+        for _ in range(3):
+            a.keyboard.press("Control+z")
+        check(a.evaluate(f"S.onsets.length === {cp['n0']}"), "three Ctrl+Z take the three pastes back")
         a.wait_for_function("!syncPending()", timeout=15000)
         b.wait_for_function(f"S.onsets.length === {cp['n0']}", timeout=15000)
         check(True, "and B sees the undo")

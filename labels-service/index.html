@@ -125,8 +125,8 @@
     <button id="btn-zin" title="Zoom in (+)">+</button>
     <button id="btn-suspect" title="Jump to the next suspect bar: red and amber in the suspect strip (J)">Next suspect</button>
     <button id="btn-break" title="Select the next snare that breaks the track's pattern (red ring): X deletes it, P skips (P)">Next break</button>
-    <button id="btn-copy" title="Copy the labels in the region (snapped to whole bars) as a pattern to paste elsewhere (Ctrl+C)">Copy bars</button>
-    <button id="btn-paste" title="Paste the copied pattern over the region, repeated to fill it, replacing every label there; no region: once at the cursor (Ctrl+V)">Paste bars</button>
+    <button id="btn-copy" title="Copy the labels in the selection (snapped to quarter notes) to paste behind it or at the cursor (Ctrl+C)">Copy</button>
+    <button id="btn-paste" title="Paste one copy of the copied section, replacing the labels there: right behind the selection if it is still the copied one, else at the selection's start or the cursor. Press again to carry on (Ctrl+V)">Paste</button>
     <button id="btn-track-review" class="primary" title="Mark the whole track reviewed, all at once, then add notes on it (R)">Mark track reviewed</button>
   </div>
 </div>
@@ -196,7 +196,7 @@
         <li><em>add an expected hit:</em> hollow markers show where the track's pattern expects a kick or snare that has no label. Listen; if it's really there, click the marker and it becomes a label (or select a region and press <kbd>A</kbd> to add every expected hit in it). Markers you leave alone are never saved;</li>
         <li><em>move:</em> hover a marker until the pointer turns into a hand and the marker lights up, then drag. In the kick lane you grab kicks, in the snare lane snares, in the waveform either. Dragging empty space selects a region instead;</li>
         <li><em>delete:</em> select it and press <kbd>X</kbd>;</li>
-        <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (say 4 bars), drag a region over it and press <kbd>Ctrl+C</kbd> (<em>Copy bars</em>). Then drag a region over the bars to fix and press <kbd>Ctrl+V</kbd> (<em>Paste bars</em>): the pattern repeats to fill the region and replaces every label in it. With no region it goes in once at the cursor. Both ends snap to bar lines, and each pasted hit snaps to the attack beside it. <kbd>Ctrl+Z</kbd> takes the whole paste back;</li>
+        <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (a bar, say) and select it: drag on the ruler, or <kbd>Alt</kbd>+drag over the lanes (a plain drag that starts on a hit moves the hit). Selections snap to quarter notes. Press <kbd>Ctrl+C</kbd> (<em>Copy</em>), then <kbd>Ctrl+V</kbd> (<em>Paste</em>): one copy goes right behind the section, replacing the labels there, and becomes the selection, so pressing <kbd>Ctrl+V</kbd> again carries on bar after bar to cover the track. To paste somewhere else, click there (or select a span) first: the copy starts at the cursor (or the selection's start). Each pasted hit snaps to the attack beside it. <kbd>Ctrl+Z</kbd> takes back one paste;</li>
         <li><em>swap kick ↔ snare:</em> select it and press <kbd>C</kbd>;</li>
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one 16th of the grid; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
       </ul></li>
@@ -228,8 +228,8 @@
     <tr><td><kbd>B</kbd> band solo full → low → mid</td><td><kbd>←</kbd> <kbd>→</kbd> move one grid 16th, <kbd>Shift</kbd> 1 ms off the grid (no selection: pan)</td><td><kbd>+</kbd> / <kbd>−</kbd> zoom, <kbd>0</kbd> whole track, <kbd>Z</kbd> 1 s zoom ↔ back</td></tr>
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
     <tr><td><kbd>J</kbd> next suspect bar, <kbd>P</kbd> next pattern break, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
-    <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear; <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd> copy / paste a section's pattern</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
-    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space = region (selects its hits; in a lane, that lane's class; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
+    <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear; <kbd>Ctrl+C</kbd> copy the selection, <kbd>Ctrl+V</kbd> paste behind it / at the cursor (again: continue)</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
+    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space, the ruler, or <kbd>Alt</kbd>+drag anywhere = region, snapped to quarter notes (selects its hits; in a lane, that lane's class; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
   </table>
 </div></div>
 <div id="tracks">
@@ -970,50 +970,53 @@ function addOnset(t, type) {
   S.lastSnap = `${type} @ ${fmtTime(time)}: ${pl.how} (${fmtMs(time - t)})`;
   flash(time, pl.how === "as clicked" ? "unsnapped" : `${pl.how} ${fmtMs(time - t)}`, type); updateInfo();
 }
-// ---------------------------------------------------------------- copy a section's pattern, paste it over others
-// For a track whose real hits repeat but whose labels are scattered: copy a section done right (say 4 bars),
-// then paste it over a region. The pattern repeats across the whole region and replaces every label in it;
-// with no region it goes in once at the cursor. With the grid snap on, both ends snap to bar lines, so the
-// repeats stay in phase with the bars, and each pasted hit then snaps to the attack beside it (+-15 ms), as a
-// new label does, so a track that drifts a little against its grid still lands on the real hits.
-// A hit up to half a 16th before a bar line belongs to that bar (an early kick on the downbeat).
-// One edit: Ctrl+Z takes the whole paste back.
+// ---------------------------------------------------------------- copy a section, paste it behind itself or at the cursor
+// For a track whose real hits repeat but whose labels are scattered: copy a section done right (say a bar),
+// then paste. A paste puts ONE copy of the whole section, replacing every label in that span:
+//   - straight behind the selection, when the selection is still the one copied (or last pasted): copy a bar,
+//     press Ctrl+V and the next bar gets its labels; press it again and the one after;
+//   - at the start of another selection, or at the cursor when nothing is selected.
+// After a paste the selection is the pasted span, so Ctrl+V again carries on behind it: one copied bar and
+// repeated pastes cover a track. With the grid snap on, selections (drags, Shift+click) and the paste point
+// snap to quarter notes of the track's grid; each pasted hit keeps its place in the section, then snaps to
+// the attack beside it (+-15 ms), as a new label does. A hit up to half a 16th before the section's start
+// belongs to it (an early kick on the downbeat). One edit per paste: Ctrl+Z takes it back.
 const MIN_SPAN = 0.05;
-function barGrid() {
-  const gr = snapGrid(); if (!gr) return null;
-  const step = gr.beat_s / 4; return { o: gr.origin_s, len: step * gr.slots_per_bar, half: step / 2 };
+function beatGrid() { const gr = snapGrid(); return gr ? { o: gr.origin_s, beat: gr.beat_s, half: gr.beat_s / 8 } : null; }
+function toBeat(t, bg) { return clamp(bg.o + Math.round((t - bg.o) / bg.beat) * bg.beat, 0, S.duration); }
+function snapRegion(a, b) {  // [a, b] to quarter notes; a drag that rounds to nothing still spans one beat
+  const bg = beatGrid(); if (!bg) return [a, b];
+  let x = toBeat(a, bg), y = toBeat(b, bg);
+  if (y - x < bg.beat / 2) y = Math.min(S.duration, x + bg.beat);
+  return [x, y];
 }
-function toBar(t, bg) { return bg.o + Math.round((t - bg.o) / bg.len) * bg.len; }
-function hitCounts(hits) {
-  const k = hits.filter(h => h.type === "kick").length; return `${plural(k, "kick")}, ${plural(hits.length - k, "snare")}`;
-}
-function clipText(c) { return `${c.bars ? plural(c.bars, "bar") : c.len.toFixed(2) + " s"} (${hitCounts(c.hits)})`; }
+function beatsText(len) { const bg = beatGrid(); if (!bg) return `${len.toFixed(2)} s`; const n = Math.round(len / bg.beat); return n % 4 === 0 ? plural(n / 4, "bar") : plural(n, "beat"); }
+function hitCounts(hits) { const k = hits.filter(h => h.type === "kick").length; return `${plural(k, "kick")}, ${plural(hits.length - k, "snare")}`; }
+function clipText(c) { return `${beatsText(c.len)} (${hitCounts(c.hits)})`; }
 function copyPattern() {
-  if (!S.region || S.region[1] - S.region[0] < MIN_SPAN) return toast("drag a region over the bars to copy first");
-  const bg = barGrid(); let [a, e] = S.region;
-  if (bg) { a = toBar(a, bg); e = toBar(e, bg); if (e - a < bg.len - 1e-6) e = a + bg.len; }
-  const h = bg ? bg.half : 0;
+  if (!S.region || S.region[1] - S.region[0] < MIN_SPAN) return toast("select the section to copy first: drag over it (on the ruler, or Alt+drag over hits)");
+  const [a, e] = snapRegion(S.region[0], S.region[1]), bg = beatGrid(), h = bg ? bg.half : 0;
   const hits = S.onsets.filter(o => o.time >= a - h && o.time < e - h).map(o => ({ dt: o.time - a, type: o.type }));
-  S.clip = { len: e - a, bars: bg ? Math.round((e - a) / bg.len) : 0, hits };
-  S.region = [a, e]; S.regionAnchor = a; drawAll(); updateInfo();
-  toast(`copied ${clipText(S.clip)}: drag a region over the bars to replace, then Ctrl+V`, 3500);
+  S.clip = { len: e - a, hits };
+  S.region = [a, e]; S.regionAnchor = a; S.pasteAfter = [a, e]; drawAll(); updateInfo();
+  toast(`copied ${clipText(S.clip)}: Ctrl+V pastes it right behind, or at the cursor`, 3500);
+}
+function pasteStart() {
+  const bg = beatGrid(), snap = (t) => (bg ? toBeat(t, bg) : t);
+  if (S.region && S.pasteAfter && Math.abs(S.region[0] - S.pasteAfter[0]) < 1e-6 && Math.abs(S.region[1] - S.pasteAfter[1]) < 1e-6) return S.region[1];
+  if (S.region) return snap(S.region[0]);
+  return snap(S.cursor);
 }
 function pastePattern() {
-  const c = S.clip; if (!c) return toast("copy a section first: drag a region over it, then Ctrl+C");
-  const bg = barGrid(), h = bg ? bg.half : 0; let A, B;
-  if (S.region && S.region[1] - S.region[0] >= MIN_SPAN) {
-    [A, B] = S.region; if (bg) { A = toBar(A, bg); B = toBar(B, bg); if (B - A < bg.len - 1e-6) B = A + bg.len; }
-  } else { A = bg ? toBar(S.cursor, bg) : S.cursor; B = A + c.len; }
-  A = Math.max(A, -h); B = Math.min(B, S.duration + h);
-  if (B - A < MIN_SPAN) return toast("nothing to paste over there");
-  const reps = Math.ceil((B - A) / c.len - 1e-6), win = bg ? GRID_ATTACK_WIN : SNAP_WIN, add = [];
-  for (let r = 0; r < reps; r++) {
-    for (const x of c.hits) {
-      const base = A + r * c.len + x.dt;
-      if (base >= B - h || base < 0 || base > S.duration) continue;
-      const s = $("snap-add").checked ? snapTime(base, x.type, win) : null;
-      add.push({ time: clamp(s === null ? base : s, 0, S.duration), type: x.type });
-    }
+  const c = S.clip; if (!c) return toast("copy a section first: select it, then Ctrl+C");
+  const bg = beatGrid(), h = bg ? bg.half : 0, A = pasteStart(), B = A + c.len;
+  if (A >= S.duration - MIN_SPAN) return toast("the end of the track: nothing left to paste over");
+  const win = bg ? GRID_ATTACK_WIN : SNAP_WIN, add = [];
+  for (const x of c.hits) {
+    const base = A + x.dt;
+    if (base < 0 || base > S.duration) continue;
+    const s = $("snap-add").checked ? snapTime(base, x.type, win) : null;
+    add.push({ time: clamp(s === null ? base : s, 0, S.duration), type: x.type });
   }
   let removed = 0;
   edit(() => {
@@ -1021,9 +1024,10 @@ function pastePattern() {
     const ids = add.map(x => { const id = newId(); S.onsets.push({ id, time: x.time, type: x.type }); return id; });
     S.sel = new Set(ids);
   });
-  S.region = [Math.max(0, A), Math.min(S.duration, B)]; S.regionAnchor = S.region[0]; drawAll(); updateInfo();
-  const span = bg ? plural(Math.round((B - A) / bg.len), "bar") : `${(B - A).toFixed(2)} s`;
-  toast(`pasted ${c.bars ? plural(c.bars, "bar") : "the section"} ${reps}× over ${span}: ${removed} labels replaced by ${add.length} (Ctrl+Z undoes)`, 4500);
+  S.region = [A, Math.min(B, S.duration)]; S.regionAnchor = A; S.pasteAfter = S.region.slice(); S.cursor = A;
+  if (B > S.view.start + S.view.dur || A < S.view.start) setView(A - 0.25 * S.view.dur);
+  drawAll(); updateInfo();
+  toast(`pasted ${beatsText(c.len)} at ${fmtTime(A)}: ${removed} labels replaced by ${add.length} · Ctrl+V again continues behind it`, 3500);
 }
 function deleteSelected() { if (!S.sel.size) return toast("nothing selected"); const n = S.sel.size; edit(() => { S.onsets = S.onsets.filter(o => !S.sel.has(o.id)); S.sel.clear(); }); toast(`deleted ${n}`); }
 // Re-snap the whole track: every hit to its nearest grid 16th, then its attack (placeTime). Two hits of one
@@ -1518,7 +1522,7 @@ function hitMarker(x, lane) {
 const EDGE_PX = 24;
 function extendRegion(d) {
   const t = clamp(x2t(clamp(d.lastX, 0, W)), 0, S.duration);
-  S.region = [Math.min(d.t0, t), Math.max(d.t0, t)]; S.regionAnchor = d.t0; drawMain();
+  S.region = snapRegion(Math.min(d.t0, t), Math.max(d.t0, t)); S.regionAnchor = d.t0 <= t ? S.region[0] : S.region[1]; drawMain();
 }
 function edgeScroll(d) {
   const over = d.lastX < EDGE_PX ? d.lastX - EDGE_PX : d.lastX > W - EDGE_PX ? d.lastX - (W - EDGE_PX) : 0;
@@ -1539,8 +1543,9 @@ function edgeScroll(d) {
 cvOv.addEventListener("mousedown", (e) => {
   if (!S.duration || e.button !== 0) return;
   cvOv.focus();
-  const { x, y } = evPos(e), lane = laneAt(y), t = x2t(x), hit = hitMarker(x, lane);
-  const ex = hit || e.shiftKey ? null : hitExpected(x, lane);
+  // Alt: a selection starts here even on a hit or a marker (a section's first hit sits on its start).
+  const { x, y } = evPos(e), lane = laneAt(y), t = x2t(x), hit = e.altKey ? null : hitMarker(x, lane);
+  const ex = hit || e.shiftKey || e.altKey ? null : hitExpected(x, lane);
   if (ex) { acceptExpected([ex]); drawAll(); e.preventDefault(); return; }
   if (hit) {
     if (e.shiftKey) { S.sel.has(hit.id) ? S.sel.delete(hit.id) : S.sel.add(hit.id); }
@@ -1586,7 +1591,7 @@ window.addEventListener("mouseup", (e) => {
     // the region without one): otherwise extend from the region's start, or from the cursor.
     const anc = S.region && (S.regionAnchor === S.region[0] || S.regionAnchor === S.region[1]) ? S.regionAnchor : null;
     const a = S.region ? anc ?? S.region[0] : S.cursor, t = clamp(d.t0, 0, S.duration);
-    S.region = [Math.min(a, t), Math.max(a, t)]; S.regionAnchor = a;
+    S.region = snapRegion(Math.min(a, t), Math.max(a, t)); S.regionAnchor = a <= t ? S.region[0] : S.region[1];
     toast(`region ${fmtTime(S.region[0])} – ${fmtTime(S.region[1])} (${(S.region[1] - S.region[0]).toFixed(1)} s): Add note to annotate it`);
   } else {
     if (!d.shift) S.sel.clear();
