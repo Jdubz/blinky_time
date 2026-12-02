@@ -125,6 +125,7 @@
     <button id="btn-zin" title="Zoom in (+)">+</button>
     <button id="btn-suspect" title="Jump to the next suspect bar: red and amber in the suspect strip (J)">Next suspect</button>
     <button id="btn-break" title="Select the next snare that breaks the track's pattern (red ring): X deletes it, P skips (P)">Next break</button>
+    <select id="copy-what" title="Which drum Copy takes, and so which drum Paste replaces: the other one's labels are left alone (often the kicks repeat and only the snares move)"><option value="both">kicks + snares</option><option value="kick">kicks</option><option value="snare">snares</option></select>
     <button id="btn-copy" title="Copy the labels in the selection (snapped to quarter notes) to paste behind it or at the cursor (Ctrl+C)">Copy</button>
     <button id="btn-paste" title="Paste one copy of the copied section, replacing the labels there: right behind the selection if it is still the copied one, else at the selection's start or the cursor. Press again to carry on (Ctrl+V)">Paste</button>
     <button id="btn-track-review" class="primary" title="Mark the whole track reviewed, all at once, then add notes on it (R)">Mark track reviewed</button>
@@ -196,7 +197,7 @@
         <li><em>add an expected hit:</em> hollow markers show where the track's pattern expects a kick or snare that has no label. Listen; if it's really there, click the marker and it becomes a label (or select a region and press <kbd>A</kbd> to add every expected hit in it). Markers you leave alone are never saved;</li>
         <li><em>move:</em> hover a marker until the pointer turns into a hand and the marker lights up, then drag. In the kick lane you grab kicks, in the snare lane snares, in the waveform either. Dragging empty space selects a region instead;</li>
         <li><em>delete:</em> select it and press <kbd>X</kbd>;</li>
-        <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (a bar, say) and select it: drag on the ruler, or <kbd>Alt</kbd>+drag over the lanes (a plain drag that starts on a hit moves the hit). Selections snap to quarter notes. Press <kbd>Ctrl+C</kbd> (<em>Copy</em>), then <kbd>Ctrl+V</kbd> (<em>Paste</em>): one copy goes right behind the section, replacing the labels there, and becomes the selection, so pressing <kbd>Ctrl+V</kbd> again carries on bar after bar to cover the track. To paste somewhere else, click there (or select a span) first: the copy starts at the cursor (or the selection's start). Each pasted hit snaps to the attack beside it. <kbd>Ctrl+Z</kbd> takes back one paste;</li>
+        <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (a bar, say) and select it: drag on the ruler, or <kbd>Alt</kbd>+drag over the lanes (a plain drag that starts on a hit moves the hit). Selections snap to quarter notes. Choose what to copy beside <em>Copy</em>: kicks + snares, kicks only or snares only (often the kick pattern never changes while the snares move): a paste replaces only that drum and leaves the other's labels alone. Press <kbd>Ctrl+C</kbd> (<em>Copy</em>), then <kbd>Ctrl+V</kbd> (<em>Paste</em>): one copy goes right behind the section, replacing the labels there, and becomes the selection, so pressing <kbd>Ctrl+V</kbd> again carries on bar after bar to cover the track. To paste somewhere else, click there (or select a span) first: the copy starts at the cursor (or the selection's start). Each pasted hit snaps to the attack beside it. <kbd>Ctrl+Z</kbd> takes back one paste;</li>
         <li><em>swap kick ↔ snare:</em> select it and press <kbd>C</kbd>;</li>
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one 16th of the grid; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
       </ul></li>
@@ -992,12 +993,18 @@ function snapRegion(a, b) {  // [a, b] to quarter notes; a drag that rounds to n
 }
 function beatsText(len) { const bg = beatGrid(); if (!bg) return `${len.toFixed(2)} s`; const n = Math.round(len / bg.beat); return n % 4 === 0 ? plural(n / 4, "bar") : plural(n, "beat"); }
 function hitCounts(hits) { const k = hits.filter(h => h.type === "kick").length; return `${plural(k, "kick")}, ${plural(hits.length - k, "snare")}`; }
-function clipText(c) { return `${beatsText(c.len)} (${hitCounts(c.hits)})`; }
+function clipText(c) {
+  const what = c.classes.length === 2 ? hitCounts(c.hits) : plural(c.hits.length, c.classes[0]);
+  return `${beatsText(c.len)} (${what})`;
+}
+function copyClasses() { const v = $("copy-what").value; return v === "kick" || v === "snare" ? [v] : ["kick", "snare"]; }
 function copyPattern() {
   if (!S.region || S.region[1] - S.region[0] < MIN_SPAN) return toast("select the section to copy first: drag over it (on the ruler, or Alt+drag over hits)");
   const [a, e] = snapRegion(S.region[0], S.region[1]), bg = beatGrid(), h = bg ? bg.half : 0;
-  const hits = S.onsets.filter(o => o.time >= a - h && o.time < e - h).map(o => ({ dt: o.time - a, type: o.type }));
-  S.clip = { len: e - a, hits };
+  // Only the chosen drum (kicks + snares, kicks, or snares): a paste then replaces only that drum.
+  const classes = copyClasses();
+  const hits = S.onsets.filter(o => classes.includes(o.type) && o.time >= a - h && o.time < e - h).map(o => ({ dt: o.time - a, type: o.type }));
+  S.clip = { len: e - a, hits, classes };
   S.region = [a, e]; S.regionAnchor = a; S.pasteAfter = [a, e]; drawAll(); updateInfo();
   toast(`copied ${clipText(S.clip)}: Ctrl+V pastes it right behind, or at the cursor`, 3500);
 }
@@ -1020,14 +1027,15 @@ function pastePattern() {
   }
   let removed = 0;
   edit(() => {
-    S.onsets = S.onsets.filter(o => { const inside = o.time >= A - h && o.time < B - h; if (inside) removed++; return !inside; });
+    S.onsets = S.onsets.filter(o => { const inside = c.classes.includes(o.type) && o.time >= A - h && o.time < B - h; if (inside) removed++; return !inside; });
     const ids = add.map(x => { const id = newId(); S.onsets.push({ id, time: x.time, type: x.type }); return id; });
     S.sel = new Set(ids);
   });
   S.region = [A, Math.min(B, S.duration)]; S.regionAnchor = A; S.pasteAfter = S.region.slice(); S.cursor = A;
   if (B > S.view.start + S.view.dur || A < S.view.start) setView(A - 0.25 * S.view.dur);
   drawAll(); updateInfo();
-  toast(`pasted ${beatsText(c.len)} at ${fmtTime(A)}: ${removed} labels replaced by ${add.length} · Ctrl+V again continues behind it`, 3500);
+  const which = c.classes.length === 2 ? "labels" : `${c.classes[0]}s`;
+  toast(`pasted ${beatsText(c.len)} at ${fmtTime(A)}: ${removed} ${which} replaced by ${add.length} · Ctrl+V again continues behind it`, 3500);
 }
 function deleteSelected() { if (!S.sel.size) return toast("nothing selected"); const n = S.sel.size; edit(() => { S.onsets = S.onsets.filter(o => !S.sel.has(o.id)); S.sel.clear(); }); toast(`deleted ${n}`); }
 // Re-snap the whole track: every hit to its nearest grid 16th, then its attack (placeTime). Two hits of one
@@ -1720,10 +1728,11 @@ for (const id of ["rate", "loop", "band"]) $(id).addEventListener("change", (e) 
 $("ref").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 $("snap-ref").addEventListener("change", (e) => { e.target.blur(); updateInfo(); });
 $("show-hats").addEventListener("change", () => drawMain());
+$("copy-what").addEventListener("change", (e) => { e.target.blur(); savePrefs(); });
 $("show-grid").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 $("show-expected").addEventListener("change", () => drawAll());
 // ---------------------------------------------------------------- settings, help, remembered prefs
-const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-grid", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks"];
+const PREF_IDS = ["copy-what", "rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "snap-grid", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks"];
 const PREF_KEY = "drumReviewer.prefs.v1", HELP_KEY = "drumReviewer.helpSeen.v1";
 function loadPrefs() {
   let p = {};
