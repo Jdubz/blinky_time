@@ -31,6 +31,7 @@ from ..firmware.flash_job import (
     TransportProbe,
     select_transport,
 )
+from ..firmware.swd_restore import _swd_restore_impl_for_job, bootloader_kit_dir
 from ..firmware.uf2_upload import _uf2_write_impl_for_job, uf2_drive_present, usb_serial_of_port
 from ..firmware.utils import extract_version
 from ..firmware.verify import run_verify
@@ -120,6 +121,13 @@ UF2_RETRY_SETTLE_S = 60.0
 # flash and recovery"). Longer than any reboot the box causes (a flash's verify, box_config's
 # reboot, the firmware's boot): those answer again within seconds.
 ESP32_RECOVERY_GRACE_S = 180.0
+# SWD escalation (docs/TEST_BOX.md, "Recovery chain"): the box's nRF52840 in its SWD probe is
+# restored over SWD when USB recovery has given up on it (three failed attempts), or when it has
+# been off USB altogether for SWD_ABSENT_S (no app and no bootloader enumerating: a chip only SWD
+# reaches). At most one SWD restore per chip per SWD_RETRY_WINDOW_S: a chip SWD can't fix needs
+# the owner, not a loop of mass erases.
+SWD_ABSENT_S = 600.0
+SWD_RETRY_WINDOW_S = 6 * 3600.0
 ESP32_PLATFORM = "esp32s3"
 # BLE OTA (_run_ble_ota_flash): ~1.5 MB in 512-byte chunks over NUS, with the transfer capped;
 # verify covers the restart and the device's confirmation of the new image at 60 s of uptime.
@@ -212,6 +220,10 @@ class FleetManager:
         self._esp32_recovery_device_ids: set[str] = set()
         # device_id → monotonic time an ESP32-S3 was first seen enumerated but not answering.
         self._esp32_unresponsive_since: dict[str, float] = {}
+        # SWD escalation: when each SWD chip was last seen off USB, and when each was last restored
+        # over SWD (the orchestrator's own budget, rebuilt from the audit log at start).
+        self._swd_absent_since: dict[str, float] = {}
+        self._recent_swd_attempts: dict[str, float] = {}
         # Per-canonical auto-recovery retry state. The orchestrator's
         # `_run_flash_job` finally writes it; `should_attempt_auto_recovery`
         # reads it to enforce max attempts + exponential backoff for
@@ -494,7 +506,7 @@ class FleetManager:
             return [j for j in self._flash_jobs.values() if j.is_active]
         return list(self._flash_jobs.values())
 
-    def should_attempt_auto_recovery(self, device_id: str) -> bool:
+    def should_attempt_auto_recovery(self, device_id: str, *, swd: bool = False) -> bool:
         """Decide whether auto-recovery may flash this device right now.
 
         Returns False if any of:
@@ -551,6 +563,11 @@ class FleetManager:
                 self.UF2_WRITE_AUTO_RECOVERY_BLOCK_S,
             )
             return False
+        # SWD escalation (``swd``): its own budget, one restore per chip per SWD_RETRY_WINDOW_S.
+        # USB recovery's exhausted three attempts are its precondition, not a block.
+        if swd:
+            last_swd = self._recent_swd_attempts.get(canonical)
+            return last_swd is None or (now - last_swd) >= SWD_RETRY_WINDOW_S
         # Max-attempts + exponential backoff. The orchestrator owns
         # this gating so it applies uniformly to every caller that
         # invokes `flash_device(force=False)` (currently just the
@@ -586,6 +603,7 @@ class FleetManager:
         expected_version: str | None = None,
         force: Literal[True] = True,
         ota: bool = False,
+        swd: bool = False,
     ) -> FlashJob: ...
 
     @overload
@@ -597,6 +615,7 @@ class FleetManager:
         expected_version: str | None = None,
         force: Literal[False],
         ota: bool = False,
+        swd: bool = False,
     ) -> FlashJob | None: ...
 
     async def flash_device(
@@ -607,6 +626,7 @@ class FleetManager:
         expected_version: str | None = None,
         force: bool = True,
         ota: bool = False,
+        swd: bool = False,
     ) -> FlashJob | None:
         """Flash request — operator-explicit (``force=True``, default) or
         auto-recovery (``force=False``).
@@ -670,6 +690,7 @@ class FleetManager:
                     str(existing.firmware_path) == str(firmware_path)
                     and existing.expected_version == expected_version
                     and existing.ota == ota
+                    and existing.swd == swd
                 )
                 if same_firmware:
                     log.info(
@@ -705,7 +726,7 @@ class FleetManager:
                     f"in-flight job {existing.job_id} or cancel it before "
                     f"re-flashing with a different image."
                 )
-            if not force and not self.should_attempt_auto_recovery(full_device_id):
+            if not force and not self.should_attempt_auto_recovery(full_device_id, swd=swd):
                 # Auto-recovery dedup said no (dedup window, max attempts,
                 # or backoff). Don't schedule — caller (auto-recovery
                 # loop) is responsible for trying again next cycle.
@@ -735,6 +756,7 @@ class FleetManager:
                 canonical_id=canonical,
                 is_auto_recovery=not force,
                 ota=ota,
+                swd=swd,
             )
             # Held from now until _run_flash_job ends, so a drain that starts before the task
             # first runs still waits for this flash.
@@ -1019,7 +1041,9 @@ class FleetManager:
                 job.set_error(mismatch)
                 job.transition(FlashJobState.FAILED)
                 return
-            probe = self._build_transport_probe(job.device_id, job.firmware_path, job.ota)
+            probe = self._build_transport_probe(
+                job.device_id, job.firmware_path, job.ota, swd=job.swd
+            )
             try:
                 transport = select_transport(probe)
             except NoReachableTransport as exc:
@@ -1036,6 +1060,8 @@ class FleetManager:
                 await self._run_esp32_flash(job)
             elif transport in (FlashTransport.BLE_OTA, FlashTransport.SERIAL_OTA):
                 await self._run_ble_ota_flash(job)
+            elif transport is FlashTransport.SWD:
+                await self._run_swd_flash(job)
             else:
                 # Exhaustiveness guard — if FlashTransport gains a variant,
                 # we want a loud error, not a silent fallthrough.
@@ -1085,6 +1111,8 @@ class FleetManager:
                 # [[project-deploy-flash-cascade-bug]].
                 if job.transport is FlashTransport.UF2 and job.write_completed_at is not None:
                     self._recent_uf2_writes[canonical] = job.write_completed_at
+                if job.transport is FlashTransport.SWD:
+                    self._recent_swd_attempts[canonical] = _time.time()
                 # Update the auto-recovery retry counter so the next
                 # ``flash_device(force=False)`` for this device honors
                 # max-attempts and backoff. Behavior:
@@ -1371,6 +1399,72 @@ class FleetManager:
         # esptool reset the chip itself (its output says so): the reboot is not a USB
         # re-enumeration to wait for.
         signals.assume_rebooted()
+        job.transition(FlashJobState.VERIFYING)
+        try:
+            await asyncio.wait_for(
+                self._verify_with_anomaly_checks(job, signals, history), timeout=300.0
+            )
+            job.transition(FlashJobState.COMPLETED)
+        except TimeoutError:
+            check_anomalies(job, history)
+            job.set_error("verify did not converge within 5 minutes")
+            job.transition(FlashJobState.FAILED)
+
+    async def _run_swd_flash(self, job: FlashJob) -> None:
+        """SWD branch of ``_run_flash_job``: the box's nRF52840 restored through its Debug Mate.
+
+        The bootloader kit is fetched (cached, verified), the server holds its reconnect off the
+        chip and lets go of its port, the tool checks the chip on the probe is this device and
+        restores it (erase, SoftDevice + bootloader + the job's app + settings page, verify,
+        reset), then the hold is lifted and verify waits for the app to answer with the expected
+        version. The erase clears the device config too: box_config uploads it again on connect.
+        """
+        device = self._devices.get(job.device_id)
+        if device is None:
+            job.set_error(f"device {job.device_id} disappeared between selection and write")
+            job.transition(FlashJobState.FAILED)
+            return
+        try:
+            kit_dir = await bootloader_kit_dir()
+        except Exception as exc:  # no kit, no restore: the reason goes on the job
+            job.set_error(f"no bootloader kit: {exc}")
+            job.transition(FlashJobState.FAILED)
+            return
+        from ..paths import data_dir
+
+        history = SignalHistory(
+            write_completed_at=_time.time(),
+            expected_version=job.expected_version,
+            previous_version=device.version,
+        )
+        signals = _FleetVerifySignals(fleet=self, device_id=job.device_id, history=history)
+        job.transition(FlashJobState.WRITING)
+        prior_hold = self._reconnect_blackout.get(job.device_id)
+        self.hold_reconnect(job.device_id, UF2_WRITE_HOLD_S)
+        write_hold = self._reconnect_blackout.get(job.device_id)
+        with contextlib.suppress(Exception):
+            await device.transport.disconnect()
+        try:
+            write_ok = await _swd_restore_impl_for_job(
+                job,
+                expect_serial=device.id.upper(),
+                app_hex=str(job.firmware_path),
+                kit_dir=kit_dir,
+                work_dir=data_dir() / "swd" / job.job_id,
+            )
+        finally:
+            if self._reconnect_blackout.get(job.device_id) == write_hold:
+                if prior_hold is not None and prior_hold > _time.monotonic():
+                    self._reconnect_blackout[job.device_id] = prior_hold
+                else:
+                    self.resume_reconnect(job.device_id)
+            self._reconnect_failures.pop(job.device_id, None)
+            self._backoff_skip.pop(job.device_id, None)
+        if not write_ok:
+            job.transition(FlashJobState.FAILED)
+            return
+        history.write_completed_at = job.write_completed_at or _time.time()
+        signals.assume_rebooted()  # the tool reset the chip itself
         job.transition(FlashJobState.VERIFYING)
         try:
             await asyncio.wait_for(
@@ -1830,7 +1924,12 @@ class FleetManager:
                 await anomaly_task
 
     def _build_transport_probe(
-        self, device_id: str, firmware_path: Path | None = None, ota: bool = False
+        self,
+        device_id: str,
+        firmware_path: Path | None = None,
+        ota: bool = False,
+        *,
+        swd: bool = False,
     ) -> TransportProbe:
         """Snapshot which interfaces reach this device *right now*.
 
@@ -1898,6 +1997,9 @@ class FleetManager:
             has_usb_esp32=has_usb_esp32,
             has_signed_ota=has_signed_ota,
             ota_requested=ota,
+            swd_requested=swd,
+            has_swd_probe=device is not None
+            and self.resolve_canonical(device_id) in self._swd_chips(),
         )
 
     async def start(self) -> None:
@@ -3395,6 +3497,12 @@ class FleetManager:
                     if not isinstance(canonical, str) or not isinstance(finished_at, (int, float)):
                         skipped_bad += 1
                         continue
+                    if entry.get("transport") == "swd" and (now - finished_at) < SWD_RETRY_WINDOW_S:
+                        # The SWD budget outlives the other windows: one restore per chip per
+                        # SWD_RETRY_WINDOW_S, across restarts.
+                        prev = self._recent_swd_attempts.get(canonical)
+                        if prev is None or finished_at > prev:
+                            self._recent_swd_attempts[canonical] = finished_at
                     if (now - finished_at) >= max_window:
                         skipped_old += 1
                         continue
@@ -3935,6 +4043,121 @@ class FleetManager:
         self._esp32_unresponsive_since.pop(device.id, None)
         self._watch_usb_recovery(job, device.id)
 
+    # ---------------------------------------------------------------- SWD escalation
+    def _swd_chips(self) -> set[str]:
+        """The chip in the box's SWD probe (``swd_chips.json``, testing/box_config.py), canonical.
+        Only on the test box (``--staging``): a fleet server never restores over SWD."""
+        if not self.staging_enabled:
+            return set()
+        from ..testing import box_config
+
+        return {self.resolve_canonical(c) for c in box_config.swd_chips()}
+
+    @staticmethod
+    def _usb_serial_enumerated(serial: str) -> bool:
+        """Is any USB device with this serial enumerated (app, bootloader, anything)?"""
+        want = serial.upper()
+        for f in Path("/sys/bus/usb/devices").glob("*/serial"):
+            with contextlib.suppress(OSError):
+                if f.read_text().strip().upper() == want:
+                    return True
+        return False
+
+    def _swd_candidates(self) -> list[tuple[str, str]]:
+        """(chip, reason) for each SWD chip due a restore: USB recovery gave up on it, or it has
+        been off USB for SWD_ABSENT_S. Tracks when each left USB; one that's back starts over."""
+        now = _time.monotonic()
+        out: list[tuple[str, str]] = []
+        chips = self._swd_chips()
+        for chip in chips:
+            if chip in self._device_in_flight:
+                continue
+            retry = self._recovery_retry_state.get(chip)
+            if retry is not None and retry.fails >= MAX_AUTO_RECOVERY_ATTEMPTS:
+                out.append((chip, f"USB recovery gave up after {retry.fails} attempts"))
+                continue
+            if self._usb_serial_enumerated(chip):
+                self._swd_absent_since.pop(chip, None)
+                continue
+            since = self._swd_absent_since.setdefault(chip, now)
+            if now - since >= SWD_ABSENT_S:
+                out.append((chip, f"off USB for {now - since:.0f} s"))
+        for gone in set(self._swd_absent_since) - chips:
+            del self._swd_absent_since[gone]
+        return out
+
+    def _swd_device(self, chip: str) -> Device:
+        """The chip's device record; a placeholder when it has been off USB since this server
+        started: a serial device at its stable by-id path, DISCONNECTED, which discovery adopts
+        once the restored app enumerates."""
+        for d in self._devices.values():
+            if self.resolve_canonical(d.id) == chip:
+                return d
+        from ..transport.discovery import DiscoveredDevice
+
+        disc = DiscoveredDevice(
+            device_id=chip,
+            platform="nrf52840",
+            transport_type="serial",
+            address=f"/dev/serial/by-id/usb-Seeed_XIAO_nRF52840_Sense_{chip}-if00",
+        )
+        placeholder = Device(
+            device_id=chip,
+            port=disc.address,
+            platform="nrf52840",
+            transport=_create_transport(disc),
+        )
+        placeholder.post_connect = self._post_connect
+        placeholder.state = DeviceState.DISCONNECTED
+        self._devices[chip] = placeholder
+        self._device_discovery[chip] = disc
+        log.warning(
+            "SWD chip %s is unknown to this server (off USB since it started): placeholder", chip
+        )
+        return placeholder
+
+    async def _auto_recover_swd_devices(self) -> None:
+        """The last tier of the box's recovery chain (docs/TEST_BOX.md): restore the SWD chip
+        over SWD with its armed stable app, through ``flash_device(force=False, swd=True)``, so
+        the dedup window, the cascade guard and the SWD budget (one per SWD_RETRY_WINDOW_S)
+        apply. Needs the chip armed for USB recovery (a stable deploy to it). Not waited on here
+        (verify needs this loop's reconnect)."""
+        candidates = self._swd_candidates()
+        if not candidates or any(not w.done() for w in self._usb_recovery_watchers):
+            return
+        chip, reason = candidates[0]
+        self._maybe_reload_recovery_whitelist()
+        firmware_path = self._recovery_firmware_path
+        whitelist = {self.resolve_canonical(w) for w in self._recovery_device_ids}
+        if not firmware_path or chip not in whitelist:
+            log.error(
+                "SWD chip %s is due an SWD restore (%s) but isn't armed for recovery: deploy a "
+                "stable release to it (POST /api/fleet/deploy), or run swd_recover.sh by hand",
+                chip,
+                reason,
+            )
+            return
+        image = images.load(firmware_path)
+        if image is None or not image.stable or image.platform == ESP32_PLATFORM:
+            log.error(
+                "SWD restore disarmed: %s is not a verified stable nRF52840 image (#251)",
+                firmware_path,
+            )
+            return
+        device = self._swd_device(chip)
+        job = await self.flash_device(device.id, Path(firmware_path), force=False, swd=True)
+        if job is None:
+            return  # dedup window, cascade guard, the SWD budget, or in flight
+        log.warning(
+            "SWD chip %s: %s. Restoring it over SWD with %s (job %s)",
+            chip,
+            reason,
+            image.version,
+            job.job_id,
+        )
+        self._swd_absent_since.pop(chip, None)
+        self._watch_usb_recovery(job, device.id)
+
     # Fallback ping cadence when systemd doesn't provide WATCHDOG_USEC
     # (running outside a unit, or WatchdogSec=0). 30s is conservative.
     WATCHDOG_PING_INTERVAL_FALLBACK_S = 30.0
@@ -4023,6 +4246,7 @@ class FleetManager:
                 if cycle % 6 == 0:
                     await self._auto_recover_dfu_devices()
                     await self._auto_recover_esp32_devices()
+                    await self._auto_recover_swd_devices()
                 # Reap long-dead non-recoverable devices every 6th cycle (~60s)
                 if cycle % REAP_INTERVAL_CYCLES == 0:
                     await self._reap_stale_devices()

@@ -69,6 +69,11 @@ class FlashTransport(enum.Enum):
     # The same protocol over the ESP32-S3's USB serial app link, only when the flash asks for
     # signed OTA (``FlashJob.ota``: a dev deploy with an OTA manifest, the bench test).
     SERIAL_OTA = "serial_ota"
+    # The test box's nRF52840 over SWD, through the XIAO Debug Mate it sits in: a full restore
+    # (CTRL-AP erase, SoftDevice + bootloader + app + settings page), the tier after USB recovery
+    # gives up (firmware/swd_restore.py, hosttools/swd_restore.py). Only when the flash asks for
+    # it (``FlashJob.swd``), never picked on its own.
+    SWD = "swd"
 
 
 class VerifySubState(enum.Enum):
@@ -212,6 +217,11 @@ class TransportProbe:
     # pair over its app link, the USB serial one included, never esptool.
     ota_requested: bool = False
 
+    # The flash asked for an SWD restore (``FlashJob.swd``: the escalation after USB recovery
+    # gave up), and whether the device sits in the box's SWD probe (``swd_chips.json``).
+    swd_requested: bool = False
+    has_swd_probe: bool = False
+
 
 def select_transport(probe: TransportProbe) -> FlashTransport:
     """Pick the flash transport for a job. Pinned for the job's lifetime.
@@ -238,6 +248,19 @@ def select_transport(probe: TransportProbe) -> FlashTransport:
     as above), else signed OTA over its NUS link when it is in BLE app mode and the image has
     a signed pair. No UF2 bootloader, no BLE-DFU. Otherwise → ``NoReachableTransport``.
     """
+    if probe.swd_requested:
+        # Asked for explicitly, and only ever this: an SWD restore never falls back to another
+        # transport, nor another transport to it.
+        if probe.platform != "nrf52840":
+            raise NoReachableTransport(
+                f"an SWD restore was asked for a {probe.platform}: nRF52840 only"
+            )
+        if not probe.has_swd_probe:
+            raise NoReachableTransport(
+                "an SWD restore was asked for, but the device isn't in the box's SWD probe "
+                "(swd_chips.json)"
+            )
+        return FlashTransport.SWD
     if probe.platform == "esp32s3":
         if probe.ota_requested:
             if not probe.has_signed_ota:
@@ -341,6 +364,11 @@ class FlashJob:
     # The flash asked for signed OTA over the device's app link (``TransportProbe.
     # ota_requested``): an ESP32-S3 with its image's signed pair, the bench test's path.
     ota: bool = False
+
+    # The flash asked for an SWD restore (``TransportProbe.swd_requested``): the escalation
+    # after USB recovery gave up on the box's nRF52840. The image is the app hex; the
+    # bootloader and SoftDevice come from the bootloader kit.
+    swd: bool = False
 
     # Bumped on every mutation so pollers can detect "anything changed
     # since the last snapshot" without diffing the whole struct. Pairs
