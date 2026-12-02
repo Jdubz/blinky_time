@@ -9,7 +9,7 @@ Where the project is going, in priority order, across all three repos:
 
 | Label | Priority | Open issues |
 |---|---|---|
-| `P0-tooling` | Test-box hardware testing, Spark and build-host workflow | [blinky_time](https://github.com/Jdubz/blinky_time/issues?q=is%3Aopen+label%3AP0-tooling) · [blinky-firmware](https://github.com/Jdubz/blinky-firmware/issues?q=is%3Aopen+label%3AP0-tooling) |
+| `P0-tooling` | Test-box hardware testing, Spark and build-host workflow (done 2026-12-01) | [blinky_time](https://github.com/Jdubz/blinky_time/issues?q=is%3Aopen+label%3AP0-tooling) · [blinky-firmware](https://github.com/Jdubz/blinky-firmware/issues?q=is%3Aopen+label%3AP0-tooling) |
 | `P1-audio` | Consistent drum-hit reactivity | [blinky-firmware](https://github.com/Jdubz/blinky-firmware/issues?q=is%3Aopen+label%3AP1-audio) · [blinky-corpus](https://github.com/Jdubz/blinky-corpus/issues?q=is%3Aopen+label%3AP1-audio) |
 | `P2-smoothness` | LED smoothness, no dropped frames | [blinky-firmware](https://github.com/Jdubz/blinky-firmware/issues?q=is%3Aopen+label%3AP2-smoothness) |
 | `P3-esp32` | ESP32-S3: dual cores, NN feasibility | [blinky-firmware](https://github.com/Jdubz/blinky-firmware/issues?q=is%3Aopen+label%3AP3-esp32) · [blinky_time](https://github.com/Jdubz/blinky_time/issues?q=is%3Aopen+label%3AP3-esp32) |
@@ -61,13 +61,17 @@ Heavy work runs on the Spark or the build host, never on the box.
 - **The box can SSH to the build host** (owner-authorized key, 2026-11-24) and fixed the org's CI runners there (homelab-stacks#10).
 - **blinky_time and blinky-firmware are decoupled** (owner, 2026-11-24: "they need to be completely decoupled"): no submodule, no source dependency, and neither repo reads the other's tree (#411, #413, #414 and the submodule's removal). They share three things: blinky-firmware's published artifacts (releases `bN` and staging builds with their manifest), which blinky-server and the console mirror download through blinky-server's own host tools (`blinky-server/hosttools/`); the mel contract files (`ml-training/spec/mel_frontend_v1.json` and `mel_golden_v1.npz`), carried identically by both and checked on each side in CI; and service APIs (the box's `Hardware test (staging)` status and promotion PRs, firmware's `release_promote.py` dispatching the console deploy, its `uf2_upload.py` calling blinky-server's HTTP API). A model reaches the firmware by a blinky-firmware PR that copies ml-training's exported header in.
 
-**Next:**
-- The ESP32-S3 ([blinky-firmware#50](https://github.com/Jdubz/blinky-firmware/issues/50)): flash path and recovery built (esptool through the single flash entry point, `TEST_BOX.md`, "ESP32-S3 flash and recovery"); first flash, enrolment and config done 2026-11-27 (staging build `b211-dev-22fd0774`). Since then: the mic's full-scale reading fixed (blinky-firmware#113, #119); its own camera region map, so PR and staging runs walk its 64 LEDs too (#512, 2026-11-29); b247 (stable 2026-11-29) is the first stable release with its image. Its USB recovery is armed (b247 deployed to it 2026-11-29, `recovery-firmware-esp32s3.json`).
-- Per-server device ownership (`TEST_BOX.md`, "Needed: per-server device ownership"): each device belongs to exactly one server; BLE testing on the box waits on it.
-- Camera: the follow test against drum labels, sound-to-light, and a review attached to each staging report.
-- Run the release gate on the box through the server API.
-- Recovery: USB auto-recovery on the box's enrolled chip ([#219](https://github.com/Jdubz/blinky_time/issues/219)), server-triggered SWD, and the bootloader gate runner.
-- Spark and the build host: put the surveyed services to work (#386): Grafana observability for the box, the artifact store for reports and captures, Spark `audio` / `gpu_task` jobs for heavy work.
+**Done (2026-12-01).** The loop runs hands-off with adequate observability, P0's bar. Closed out today:
+- **Recovery chain, hands-off on both tiers.** USB auto-recovery verified on the enrolled test chip (#219): the server parks a chip in its UF2 bootloader, flashes the armed stable after the grace and reconnects it configured; since #545 the recovery completes in seconds after the write instead of timing out its own verify. SWD escalation built (#547, #549; owner, 2026-12-01: "build it") and verified on the box: the test chip, mass-erased on purpose so nothing enumerated, was restored over SWD by the server with nobody touching it (the restore 3 min 44 s, back configured on b247 29.5 min after the erase, most of it the 30-minute cascade guard after the last UF2 write). The SoftDevice and bootloader come from blinky-firmware's bootloader kit release (fw#197).
+- **The box's chip now runs the fleet bootloader** (0.8.0-10; it was still on Seeed's factory one), and the firmware's bootloader entry works (fw#196: it wrote the wrong RAM magic and set GPREGRET behind the SoftDevice, so every flash reached UF2 only through a hub power-cycle). A firmware PR's upload phase went from 386 s to 114 s.
+- **Concurrent flashes:** a second fleet deploy while one runs is refused ("A fleet deploy is already running"; checked live, the running one wrote once); a deploy flashes its chips one after another (`flash_fleet`), as every hardware-check run does with the two box chips; auto-recovery and operator flashes of one chip meet in the single flash entry point's in-flight set.
+- **Already done before today, though the umbrella still listed them:** the ESP32-S3 on the box (fw#50: flash path, recovery armed, camera walk), registry-driven chip config, the box kept light, the release gate's checks run on the box through the server.
+
+**Moved out of P0:**
+- Per-server device ownership: closed by the owner (#403); only BLE testing needs it, and none is planned.
+- Camera: the follow test against drum labels moves to P1 (it needs the reviewed labels); sound-to-light and a camera review on each staging report wait with the camera's other secondary reviews ("Later").
+- The bootloader gate runner (blinky-firmware `docs/BOOTLOADER_WORKFLOW.md`): built when the next bootloader change needs it.
+- Heavy work on the Spark: the ADTOF training labels run there (#539); training as a `gpu_task` (#305) sits with P3; validation scoring and the tracker harness on recorded captures, and one view of what ran where, wait ("Later").
 
 ## P1: consistent drum-hit reactivity
 
@@ -86,6 +90,7 @@ Umbrella: [blinky-firmware#8](https://github.com/Jdubz/blinky-firmware/issues/8)
 - **[blinky-firmware#26](https://github.com/Jdubz/blinky-firmware/issues/26):** tempo multiple and phase on syncopated content. It feeds the pattern tracker the bias depends on.
 - **[blinky-firmware#9](https://github.com/Jdubz/blinky-firmware/issues/9):** simulator visual-impact metrics, the "ships when" check for #8.
 - **False onsets when the ESP32-S3's listener lags:** the tracker fires onsets in a quiet room when the listener takes 2+ frames per step. It matters if the onset NN makes the listener heavier (blinky-firmware `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: render isolation").
+- **The camera's follow test against the drum labels** (moved from P0, 2026-12-01): visual drum accuracy on the box's grid against the reviewed edm/ labels; it waits for those reviews.
 - **[blinky-corpus#4](https://github.com/Jdubz/blinky-corpus/issues/4):** hand-curated ground truth for the 18 edm/ tracks (owner time). It anchors absolute recall; repS doesn't need it.
   - **Progress (2026-11-30):** 4 of 18 complete: edm-trap-electro, reggaeton-fuego-lento, dnb-energetic-breakbeat and techno-machine-drum.
   - **What the reviews show:** blinky-corpus `docs/DRUM_LABEL_FINDINGS.md`. ADTOF's snares carry four failure modes:
@@ -135,6 +140,7 @@ Training as a Spark gpu_task (#305) and the mel front end (blinky-firmware#21) b
 
 ## Later: after P1–P3
 
+- **Test-box extras moved out of P0 (2026-12-01):** sound-to-light and a camera review attached to each staging report; validation scoring and the tracker harness run on the Spark from recorded captures; one view of what ran where.
 - **Record mode (#243):** wanted, but only after a pass at audio, smoothness and ESP32-S3 support (owner, 2026-11-23). Start with the #243 re-scope; its phone checks are listed there.
   - **It no longer fits on the nRF52840, and may be ESP32-S3 only** (owner, 2026-11-26: accepted for now). Record mode allocates one 32 KB block (`RecordStream.cpp`). The free heap fell from about 39 KB to about 25 KB this month: blinky-firmware#61's exact ACF tables took about 27 KB, #85 shrank the heap by about 8 KB, and #89 added the LED staging copy. So `record` now refuses to start with a `[FALLBACK]` error, loudly, not silently. Either it moves to the ESP32-S3 (8 MB PSRAM), or the nRF52 path gets a smaller buffer (under about 24 KB) or RAM back from elsewhere. Decide when #243 is picked up.
 
