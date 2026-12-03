@@ -637,8 +637,7 @@ class App:
     # -- hosted: refresh the clone, publish
     def _check(self, path: str, text: str, main_text: str | None) -> list[str]:
         stem = Path(path).name[: -len(labelcheck.HUMAN_SUFFIX)]
-        base = json.loads(main_text) if main_text else None
-        return labelcheck.check_human_doc(self.c.edm, stem, json.loads(text), base, self.c.seeds(),
+        return labelcheck.check_human_doc(self.c.edm, stem, json.loads(text),
                                           audio_sha256=self.c.audio_sha256(stem))  # cached per mp3
 
     def _adopt(self, path: str, main_text: str | None) -> None:

@@ -247,13 +247,13 @@ def test_one_unreadable_track_does_not_stop_publishing(env):
 def test_a_held_track_says_so(env):
     """A track the label checks refuse never publishes until it's fixed: its status says so (the
     page shows it), instead of "publishing soon" forever."""
-    ids = [o["id"] for o in env.app.store.view("a")["onsets"]]
-    env.edit("a", *({"op": "del", "id": i} for i in ids[:15]))
+    env.edit("a", {"op": "note_add", "id": "tab-aaaa-n1", "text": "fine", "range": None})
+    env.app.store._load("a")["notes"]["tab-aaaa-n1"]["text"] = "smuggled\u202e"  # past the op checks somehow
     assert env.app.status("a")["held"] is None  # not known before an export
     env.app.export()
     st = env.app.status("a")
-    assert st["unpublished"] and any("deletes 15 of the 19" in p for p in st["held"])
-    env.edit("a", *({"op": "add", "id": f"x{i}", "time": 0.5 + i, "type": "kick"} for i in range(10)))
+    assert st["unpublished"] and any("control or format" in p for p in st["held"])
+    env.edit("a", {"op": "note_del", "id": "tab-aaaa-n1"})
     out = env.app.export()
     assert list(out["tracks"]) == [A] and env.app.status("a")["held"] is None
 
@@ -269,14 +269,12 @@ def test_an_opened_track_follows_main_until_someone_edits_it(env):
     assert not env.events("adopted_main") and len(env.app.store.view("a")["onsets"]) == 17
 
 
-def test_vandalism_is_held_back(env):
+def test_the_human_review_is_trusted(env):
+    # the seeds can be far off: a review that deletes most of their hits publishes like any other
     ids = [o["id"] for o in env.app.store.view("a")["onsets"]]
     env.edit("a", *({"op": "del", "id": i} for i in ids[:15]))  # deletes 15 of 19
-    env.edit("b", {"op": "del", "id": "h1"})
     out = env.app.export()
-    assert list(out["tracks"]) == [B] and any("deletes 15 of the 19" in p for p in out["held"][A])
-    env.app.export()
-    assert len(env.events("publish_refused")) == 1  # logged once per version
+    assert list(out["tracks"]) == [A] and out["held"] == {} and not env.events("publish_refused")
 
 
 def test_notes_are_published_with_the_labels(env):

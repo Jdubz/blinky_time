@@ -4,7 +4,7 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
 
 - There are no users, names, drafts, locks or Save button.
 - **Each track has one shared set of labels.** Every edit saves by itself and appears on everyone else's page within a few seconds.
-- **The labels reach blinky-corpus by themselves.** The corpus's scheduled workflow pulls them, checks them for vandalism, and auto-merges them. The service holds no credential.
+- **The labels reach blinky-corpus by themselves.** The corpus's scheduled workflow pulls them, checks their schema, and auto-merges them. The service holds no credential.
 - The site serves the page, built from this directory. The service here is its API, deployed on the build host from `deploy/build-host/labels/`.
 
 ## How it works
@@ -22,10 +22,7 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
   - A compromised service can only offer bad label files, which is what the checks are for. Nobody but the owner can push code to the corpus.
   - The service notices its labels landing on `main` (published).
   - Partial progress is published: the scorer only uses a human file once it's `complete`.
-- **Anti-vandalism** (`labelcheck.py`, the same file as the corpus's `tools/labels/labelcheck.py`; copy it when it changes, and bump the `corpus` pin: CI's end-to-end job compares the two). Before publishing, a file must:
-  - match the schema;
-  - not delete more than half of `main`'s hits;
-  - not leave a class empty while a reference has hits in it.
+- **The label checks** (`labelcheck.py`, the same file as the corpus's `tools/labels/labelcheck.py`; copy it when it changes, and bump the `corpus` pin: CI's end-to-end job compares the two). Before publishing, a file must match the schema. The human review itself is trusted: nothing compares it with the seed or `main`'s file, however much it changes.
 
   A file that fails is held back (`publish_refused` in the logs). It stays held until someone fixes the track, so the page says so: the status line reads *not published: the label checks hold it back (...)* with the problems, and the track list shows *held back* (`held` in `/api/track`, `/api/ops` and `/api/tracks`, from the last export). The corpus workflow and CI run the same checks as the gate.
 - **The undo is git history.** A track whose file changes on `main` from outside (an owner's fix or revert) takes `main`'s version, and open pages reload it. That includes a deletion (a `labels-override` revert of the batch that added the file): the track goes back to its seed, even with unpublished edits on top of the deleted file.
@@ -79,7 +76,7 @@ Locally, every change is written straight to `edm/drums_human/<stem>.drums.json`
 
 - `tests/test_state.py`: the shared labels and their operations.
 - `tests/test_server.py`: HTTP, local mode, two pages on one track, refusals, CORS, rate limits, and migrating the old drafts.
-- `tests/test_publisher.py`: the export (readiness, vandalism held back), landing, an older version landing, outside changes winning, a revert sticking, and no credential anywhere. A local bare repository stands in for the corpus.
+- `tests/test_publisher.py`: the export (readiness, a big rewrite trusted), landing, an older version landing, outside changes winning, a revert sticking, and no credential anywhere. A local bare repository stands in for the corpus.
 - `python labels-service/check_js.py`: the page's syntax, and no external resources.
 - CI's **Labels service (container, end to end)** job:
   - builds the image and runs it in the production sandbox against a bare stand-in for the corpus;

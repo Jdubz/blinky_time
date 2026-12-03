@@ -235,7 +235,7 @@ class Publication:
     which those checks exist for.
 
     `export()` lists every edited track whose labels differ from main's file and pass the
-    anti-vandalism checks, and says whether it's `ready`: nobody has edited for `quiet_s`, or it's
+    label (schema) checks, and says whether it's `ready`: nobody has edited for `quiet_s`, or it's
     `max_wait_s` since the first unpublished edit while people keep editing.
 
     `tick()` (after each refresh of the clone) notices a track's labels landing on main (published),

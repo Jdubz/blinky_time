@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate human drum label files (edm/drums_human/<stem>.drums.json): anti-vandalism, not process.
+"""Validate human drum label files (edm/drums_human/<stem>.drums.json): their shape, never their content.
 
 The same file lives in two places, kept identical (copy it when it changes):
 * blinky-corpus tools/labels/labelcheck.py: corpus CI, the gate on every merge;
@@ -13,14 +13,14 @@ A change to human label files passes if every changed file:
 
 1. is added or modified (never deleted or renamed);
 2. matches the schema (keys, types, sorted 4-decimal onsets, merged ranges, the audio's sha256, the
-   manifest duration, and the optional reviewer notes: plain text, capped, no control characters);
-3. isn't vandalism against what it replaces (main's human file, else the seed it started from): it
-   doesn't delete more than half of that file's hits, and no class is empty while a reference has
-   hits in it.
+   manifest duration, and the optional reviewer notes: plain text, capped, no control characters).
+
+The human review is trusted: nothing compares a file's hits with the seed or the file it replaces
+(the seeds can be far off, so a correct review may delete most of their hits or empty a class).
 
 Partial progress is fine: the scorer only uses a human file once it's `complete`. With
 `--only-labels` (the labels service's labels/** branches, which auto-merge) nothing but human label
-files may change. `--override` (the owner's `labels-override` PR label) skips step 3.
+files may change. `--override` (the owner's `labels-override` PR label) allows deleting a file.
 
 Seed sources and their precedence come from seeds.json (see load_sources). Python standard library only.
 """
@@ -62,11 +62,6 @@ HUMAN_KEYS = ("schema", "track", "audio_sha256", "duration", "started_from", "re
 NOTES_KEY = "notes"
 MAX_NOTES = 100
 MAX_NOTE_CHARS = 1000
-
-# Plausibility (step 3). A correction moves, adds, deletes and re-classes hits; it doesn't throw most
-# of them away. Deletions are counted class-agnostic, so a kick relabelled as a snare isn't a delete.
-MAX_DELETED_SHARE = 0.5  # refuse deleting more than half of the replaced file's hits...
-MIN_HITS_FOR_DELETE_CHECK = 8  # ...when it has at least this many
 
 DEFAULT_SEEDS_FILE = Path(__file__).resolve().parent / "seeds.json"
 
@@ -374,61 +369,10 @@ def check_schema(doc: Any, stem: str, audio_sha256: str, mdur: float | None) -> 
     return p
 
 
-def plausibility(new: dict[str, list[float]], replaced: tuple[str, dict[str, list[float]]] | None,
-                 references: dict[str, dict[str, list[float]]]) -> list[str]:
-    """Vandalism checks against what `new` replaces. `replaced` is (name, labels) of the file it
-    replaces; `references` is every label set the empty-class check looks at (with the replaced one)."""
-    p: list[str] = []
-    refs = dict(references)
-    if replaced is not None:
-        refs.setdefault(replaced[0], replaced[1])
-        name, old = replaced
-        old_all = sorted(t for ty in LABEL_TYPES for t in old.get(ty, []))
-        new_all = sorted(t for ty in LABEL_TYPES for t in new.get(ty, []))
-        if len(old_all) >= MIN_HITS_FOR_DELETE_CHECK:
-            deleted = len(old_all) - match_count(old_all, new_all)
-            if deleted > MAX_DELETED_SHARE * len(old_all):
-                p.append(f"deletes {deleted} of the {len(old_all)} hits in {name} "
-                         f"({100 * deleted / len(old_all):.0f}%; the limit is "
-                         f"{100 * MAX_DELETED_SHARE:.0f}%)")
-    if not refs:
-        return p
-    for ty in LABEL_TYPES:
-        if not new.get(ty):
-            some = [name for name, r in refs.items() if r.get(ty)]
-            if some:
-                p.append(f"no {ty} hits, but {', '.join(some)} {'has' if len(some) == 1 else 'have'} some")
-    return p
-
-
-def replaced_labels(doc: dict[str, Any], base_doc: dict[str, Any] | None,
-                    seeds: dict[str, dict[str, Any]]) -> tuple[str, dict[str, list[float]]] | None:
-    """What a new human file replaces: the existing human file, else the seed it says it started
-    from, else the best seed available."""
-    if base_doc is not None:
-        return "the existing human file", human_labels(base_doc)
-    sf = doc.get("started_from")
-    src = sf.get("source") if isinstance(sf, dict) else sf if isinstance(sf, str) else None
-    if src in seeds:
-        return src, {t: seeds[src][t] for t in LABEL_TYPES}
-    for name, lab in seeds.items():
-        return name, {t: lab[t] for t in LABEL_TYPES}
-    return None
-
-
-def check_human_doc(edm: Path, stem: str, doc: Any, base_doc: dict[str, Any] | None,
-                    seeds: list[SeedSource], *, check_plausible: bool = True,
-                    audio_sha256: str | None = None) -> list[str]:
-    """Every check for one human label file. `base_doc` is the human file it replaces (None if new)."""
+def check_human_doc(edm: Path, stem: str, doc: Any, *, audio_sha256: str | None = None) -> list[str]:
+    """Every check for one human label file: its schema."""
     sha = audio_sha256 or file_sha256(edm / f"{stem}.mp3")
-    p = check_schema(doc, stem, sha, manifest_duration(edm, stem))
-    if p:
-        return p
-    if check_plausible:
-        avail = seed_labels(edm, stem, seeds)
-        refs = {n: {t: lab[t] for t in LABEL_TYPES} for n, lab in avail.items()}
-        p += plausibility(human_labels(doc), replaced_labels(doc, base_doc, avail), refs)
-    return p
+    return check_schema(doc, stem, sha, manifest_duration(edm, stem))
 
 
 # --- CI: the pull request's changed files ---------------------------------------------------------
@@ -446,10 +390,9 @@ def changed_files(repo: Path, base: str) -> tuple[str, list[tuple[str, str]]]:
     return mb, [(s, path) for s, path in rows]  # type: ignore[misc]
 
 
-def check_pr(repo: Path, base: str, seeds_file: Path | None, override: bool,
-             only_labels: bool = False) -> list[str]:
+def check_pr(repo: Path, base: str, override: bool, only_labels: bool = False) -> list[str]:
     edm = repo / "edm"
-    mb, changes = changed_files(repo, base)
+    _mb, changes = changed_files(repo, base)
     label_changes = [(s, f) for s, f in changes if f.startswith(f"edm/{HUMAN_DIR}/")]
     problems: list[str] = []
     if only_labels:
@@ -460,7 +403,6 @@ def check_pr(repo: Path, base: str, seeds_file: Path | None, override: bool,
     if not label_changes:
         print("no human label files changed")
         return problems
-    seeds = load_seeds(seeds_file or repo / "tools" / "labels" / "seeds.json")
     for status, path in label_changes:
         m = re.fullmatch(rf"edm/{HUMAN_DIR}/([^/]+){re.escape(HUMAN_SUFFIX)}", path)
         if not m or not STEM_RE.match(m.group(1)):
@@ -486,17 +428,10 @@ def check_pr(repo: Path, base: str, seeds_file: Path | None, override: bool,
         except json.JSONDecodeError as e:
             problems.append(f"{path} is not valid JSON: {e}")
             continue
-        base_doc = None
-        try:
-            base_doc = json.loads(_git(repo, "show", f"{mb}:{path}"))
-        except subprocess.CalledProcessError:
-            pass  # a new file: it replaces a seed
-        p = check_human_doc(edm, stem, doc, base_doc, seeds, check_plausible=not override)
+        p = check_human_doc(edm, stem, doc)
         if not p:
-            print(f"{path}: valid" + ("" if override else ", not vandalism"))
+            print(f"{path}: valid")
         problems += [f"{path}: {x}" for x in p]
-    if override:
-        print("labels-override: the vandalism checks were skipped by the owner's label")
     return problems
 
 
@@ -533,14 +468,13 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--base", help="the PR's base ref (e.g. origin/main): check the PR's changes")
     g.add_argument("--all", action="store_true", help="schema-check every human label file")
     ap.add_argument("--repo", type=Path, default=Path("."), help="the corpus checkout (default .)")
-    ap.add_argument("--seeds", type=Path, help="seeds.json (default: the repo's)")
     ap.add_argument("--override", action="store_true",
-                    help="skip the vandalism checks (the owner's labels-override PR label)")
+                    help="allow deleting a human label file (the owner's labels-override PR label)")
     ap.add_argument("--only-labels", action="store_true",
                     help="nothing but human label files may change (labels/** branches)")
     args = ap.parse_args(argv)
-    problems = check_all(args.repo) if args.all else check_pr(args.repo, args.base, args.seeds,
-                                                              args.override, args.only_labels)
+    problems = check_all(args.repo) if args.all else check_pr(args.repo, args.base, args.override,
+                                                              args.only_labels)
     for x in problems:
         print(f"::error::{gh_escape(x)}" if "GITHUB_ACTIONS" in __import__("os").environ else x,
               file=sys.stderr)
