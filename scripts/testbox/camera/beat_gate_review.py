@@ -118,6 +118,7 @@ def record(args: argparse.Namespace) -> Path:
                 "devices": [{k: d.get(k) for k in ("id", "platform", "version")} for d in devices],
                 "regions": {k: [v.start, v.stop] for k, v in owned.items()},
                 "tracks": args.track,
+                "seek_s": {t: seek_of(t, Path(args.track_dir)) for t in args.track},
                 "duration_ms": args.duration_ms,
             },
             indent=1,
@@ -346,6 +347,16 @@ def load_run(d: Path, dev: str) -> dict[str, Any]:
     }
 
 
+def seek_of(track: str, track_dir: Path) -> float:
+    """Where in the file the run started (s): the validation job plays each track from its
+    ``seekOffset`` in the corpus's ``track_manifest.json`` (0 when unlisted), the same lookup
+    as blinky-server's ``testing.workflows.plan``. Every run time is from the audio start, so a
+    label time is run time - lag + seek."""
+    path = track_dir / "track_manifest.json"
+    manifest = json.loads(path.read_text()) if path.exists() else {}
+    return float(manifest.get(track, {}).get("seekOffset", 0))
+
+
 def labels(track: str, track_dir: Path) -> tuple[np.ndarray, list[list[float]]]:
     d = json.loads((track_dir / "drums_human" / f"{track}.drums.json").read_text())
     if not d.get("complete"):
@@ -367,13 +378,14 @@ def analyze(out: Path, track_dir: Path) -> dict[str, Any]:
         cam: dict[str, Any] = {"follow": [], "lags": {}}
         for track in meta["tracks"]:
             hits, ranges = labels(track, track_dir)
+            seek = float((meta.get("seek_s") or {}).get(track, seek_of(track, track_dir)))
             runs = {}
             for mode in MODES:
                 r = load_run(out / track / mode, did)
                 fr = r["frames"]
                 bt, bi = beat_times(fr["t"], fr["ph"])
                 g = gates(fr)
-                lab = bt - r["lag_s"]
+                lab = bt - r["lag_s"] + seek
                 keep = (bt >= WARMUP_S) & np.array(
                     [any(a <= x <= b for a, b in ranges) for x in lab]
                 )
@@ -394,7 +406,7 @@ def analyze(out: Path, track_dir: Path) -> dict[str, Any]:
                         shown = g[rule][bi] > thr
                         pooled.setdefault(f"{gen}_{rule}_shown", []).append(shown[keep])
                         pooled.setdefault(f"{gen}_{rule}_good", []).append(good[keep])
-            row = {"track": track}
+            row = {"track": track, "seek_s": seek}
             for mode, x in runs.items():
                 row[f"clock_check_ms_{mode}"] = round(1000 * x["r"]["clock_check_s"], 1)
                 row[f"lag_ms_{mode}"] = round(1000 * x["r"]["lag_s"], 1)

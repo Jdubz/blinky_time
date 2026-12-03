@@ -121,3 +121,11 @@ def test_phase_offset_finds_a_steady_offset() -> None:
     assert bg.on_hit(beats - bg.phase_offset(beats, hits), hits).all()
     # too few beats near hits: no estimate
     assert bg.phase_offset(beats[:3], hits) is None
+
+
+def test_seek_comes_from_the_track_manifest(tmp_path: Path) -> None:
+    (tmp_path / "track_manifest.json").write_text(json.dumps({"a": {"seekOffset": 3}, "b": {}}))
+    assert bg.seek_of("a", tmp_path) == 3.0
+    assert bg.seek_of("b", tmp_path) == 0.0  # listed without a seek: from the start
+    assert bg.seek_of("c", tmp_path) == 0.0  # unlisted
+    assert bg.seek_of("a", tmp_path / "missing") == 0.0  # no manifest
