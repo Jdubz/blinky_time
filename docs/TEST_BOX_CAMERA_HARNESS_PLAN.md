@@ -182,6 +182,7 @@ The camera code lives in `scripts/testbox/camera/` and runs on the box's system 
 - Later: the staging suite runs a review and links it from its report, as information.
 - `camera_calibrate.py` (built): `walk`, `timing` and `pwm`, driving the firmware's `testpattern`. The baseline is not built.
 - `camera_lights.py` (built): the camera worker for the hardware checks' lights walk (`TEST_BOX.md`, "Hardware checks").
+- `beat_gate_review.py` (built): the beat gate's review (blinky-firmware plan 4a, `beatgatetrust`). Per track, one Water run with the gate on the rhythm strength and one on the trust Q, both grids on camera, the chips' stream tapped from the server's websocket (`stream_tap.py`, run on the server's venv for `websockets`) for phase, strength and Q per frame. It reports, per chip: of the beats each rule would show, the share that land on a human-reviewed kick or snare (complete reviews only, judged inside drum sections, after the run's measured lag), and the share of on-hit beats each rule misses; and whether the grid follows the rule that is on (its rise after beats where only one rule opens, regions chosen on the other run), with the rise's lag. Tests: `test_beat_gate_review.py` (synthetic).
 - `setup.sh` installs `python3-picamera2` and adds the user to the `video` group (done).
 
 ## Rollout

@@ -101,7 +101,9 @@ def _log_tail(path: Path, n: int = 5) -> str:
         return f"(no log: {e})"
 
 
-def run_capture(args: argparse.Namespace, out_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def run_capture(
+    args: argparse.Namespace, out_dir: Path, extra_commands: list[str] | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """The camera recording around one validation job: (capture summary, job). The helper's
     stderr (where it reports why it stopped) goes to ``camera.log`` and into any error here."""
     log_path = out_dir / "camera.log"
@@ -141,7 +143,7 @@ def run_capture(args: argparse.Namespace, out_dir: Path) -> tuple[dict[str, Any]
                 "track_names": args.track,
                 "duration_ms": args.duration_ms,
                 "num_runs": args.runs,
-                "commands": [f"gen {args.generator}"],
+                "commands": [f"gen {args.generator}", *(extra_commands or [])],
                 "persist_raw": True,
                 # The box's chips idle dark: the job lights them for the run, and fails
                 # instead of running dark if one can't be (blinky_server/testing/leds.py).
