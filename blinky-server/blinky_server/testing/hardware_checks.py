@@ -646,6 +646,12 @@ FIELDS.update({k: ("m", k) for k in RS_KEYS})
 # before them streams none of the three, and the rest of the check is unchanged for it.
 PS_KEYS = ("rps", "rpc", "psk")
 FIELDS.update({k: ("m", k) for k in PS_KEYS})
+# The cycle choice (blinky-firmware's plan 4.24, reported only): the chosen cycle in S3 cycles (1 = S3's
+# own), the chosen predictor's realised F and S3's 1x's (both null until measured). Checked like PS_KEYS:
+# on firmware that streams them.
+CC_KEYS = ("ccm", "ccf", "cc1")
+FIELDS.update({k: ("m", k) for k in CC_KEYS})
+OPTIONAL_RS_GROUPS = (PS_KEYS, CC_KEYS)
 
 
 def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
@@ -1107,21 +1113,30 @@ RS_RANGES: dict[str, tuple[float, float]] = {
     "rps": (-math.inf, 1.0),
     "rpc": (1.0, 2.0),
     "psk": (0.0, 4.0),
+    # CC_KEYS: ccm is the chosen cycle in S3 cycles (1, or a candidate of x2-x4 of S3's cycle when it formed,
+    # up to 16 after S3's cycle shrank by 4); ccf and cc1 are F values
+    "ccm": (1.0, 16.0),
+    "ccf": (0.0, 1.0),
+    "cc1": (0.0, 1.0),
 }
 RS_PRESENT = 0.95  # share of the capture's lines carrying every key (null or a value)
 RS_MEASURED = 0.5  # share of the groove's late lines with a value, per key
 
 
 def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
-    """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields (eleven
-    with the pattern-sequence table's, PS_KEYS, on firmware that streams them);
+    """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields (plus the
+    pattern-sequence table's, PS_KEYS, and the cycle choice's, CC_KEYS, on firmware that streams them);
     every value is in its range; in the groove's last seconds each is measured (not null) on most
     lines, and the lock period is within PERIOD_TOL of x1/2, 1, 2 or 4 beats of the groove's tempo."""
     rows = ctx["rows"]
     if not rows:
         return False, "no stream lines", {}
-    # the table's fields join the check when the firmware streams any of them (PS_KEYS)
-    keys = RS_KEYS + PS_KEYS if any(k in r for r in rows for k in PS_KEYS) else RS_KEYS
+    # an optional group (the table's PS_KEYS, the choice's CC_KEYS) joins the check when the firmware
+    # streams any of its fields
+    keys: tuple[str, ...] = RS_KEYS
+    for group in OPTIONAL_RS_GROUPS:
+        if any(k in r for r in rows for k in group):
+            keys = keys + group
     full = sum(1 for r in rows if all(k in r for k in keys))
     present = full / len(rows)
     bad = []
