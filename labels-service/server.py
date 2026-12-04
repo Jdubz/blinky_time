@@ -32,15 +32,18 @@ Files (paths relative to edm/):
                                         first and the hits their pattern expects (hints, read-only)
     section_seeds/<stem>.json           seed section markers (scripts/section_seeds.py): where sections
                                         might start, and the bar grid of the human labels (hints, read-only)
+    ../blinky_scoring/adtof_refine.py   the corpus's track_grid: the drawn grid of a reviewed track (drawn_grid)
 
 A track's shared state starts from its human file, else the first seeds.json source that has it.
-Python standard library only.
+Python standard library, plus numpy for the corpus's track_grid (the image has it; without it every
+track draws the automatic grid and says why).
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -68,6 +71,10 @@ from labelcheck import (  # noqa: E402
 )
 
 SUSPECT_DIR = "drums_suspect"
+# The corpus's own grid fit (blinky-corpus blinky_scoring/adtof_refine.py track_grid), relative to the corpus
+# root: the one the section seeds and the studies count bars on, from the same checkout as the seeds.
+GRID_CODE = Path("blinky_scoring") / "adtof_refine.py"
+GRID_FITS_CACHED = 64
 SECTION_SEEDS_DIR = "section_seeds"
 SEED_RULES = ("pattern", "kicks", "harmony")  # blinky-corpus blinky_scoring/section_seeds.py RULES
 SUSPECT_TIERS = ("high", "medium")  # the page shows these; "low" stays hidden
@@ -97,7 +104,10 @@ class Corpus:
         self._seeds: tuple[float, tuple[list[labelcheck.SeedSource], list[labelcheck.SeedSource]]] | None = None
         self._sha_cache: dict[str, tuple[float, int, str]] = {}
         self._hint_cache: dict[tuple[str, str], tuple[float, int, dict[str, Any] | str]] = {}
+        self._grid_code: tuple[tuple[int, int], Any] | None = None
+        self._fits: dict[tuple[Any, ...], dict[str, Any] | str] = {}
         self._lock = threading.Lock()
+        self._fit_lock = threading.Lock()
 
     def seeds_file(self) -> Path:
         """The corpus's own seeds.json when it has one (a new seed source takes effect when it's
@@ -196,6 +206,47 @@ class Corpus:
 
     def manifest_duration(self, stem: str) -> float | None:
         return labelcheck.manifest_duration(self.edm, stem)
+
+    def _grid_module(self) -> Any:
+        """The checkout's blinky_scoring/adtof_refine.py, loaded from its file (numpy, nothing else of the
+        corpus), reloaded when the file changes (a refresh of the clone)."""
+        path = self.edm.parent / GRID_CODE
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            raise ImportError(f"the corpus has no {GRID_CODE}") from None
+        key = (st.st_mtime_ns, st.st_size)
+        if self._grid_code is None or self._grid_code[0] != key:
+            spec = importlib.util.spec_from_file_location("corpus_adtof_refine", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)  # ImportError without numpy
+            self._grid_code = (key, mod)
+        return self._grid_code[1]
+
+    def label_grid(self, kicks: list[float], snares: list[float], duration: float) -> dict[str, Any] | str:
+        """The corpus's track_grid fitted to these kicks and snares, exactly as blinky-corpus's
+        scripts/section_seeds.py fits a human file (the grid the seeds and studies count bars on), in
+        _grid_public's shape; or why there's none. Cached per labels (a fit takes ~0.1 s)."""
+        with self._fit_lock:
+            try:
+                mod = self._grid_module()
+            except Exception as e:  # no numpy, an older corpus: the page draws the automatic grid and says why
+                return f"the grid code didn't load ({str(e)[:120]})"
+            ck = (self._grid_code[0], tuple(kicks), tuple(snares), duration)
+            hit = self._fits.get(ck)
+            if hit is not None:
+                return hit
+            try:
+                g = mod.track_grid(list(kicks), list(snares), float(duration))
+                out: dict[str, Any] | str = _grid_public({**g, "slots_per_bar": mod.SLOTS})
+                if out is None:
+                    raise ValueError("no beat or origin")
+            except Exception as e:  # too few labels to fit, a fit out of range: never a failed page load
+                out = (str(e) or type(e).__name__)[:200]
+            if len(self._fits) >= GRID_FITS_CACHED:
+                self._fits.clear()
+            self._fits[ck] = out
+            return out
 
 
 def now_iso() -> str:
@@ -378,6 +429,29 @@ def section_seeds_public(doc: Any) -> dict[str, Any]:
     inputs = doc.get("inputs") if isinstance(doc.get("inputs"), dict) else {}
     return {"schema": schema, "seeds": seeds, "grid": _grid_public(doc.get("grid")),
             "labels_complete": inputs.get("labels_complete") is True}
+
+
+GRID_WHY_LABELS = ("fitted to this track's reviewed kicks and snares when it opened (the grid its section seeds "
+                   "and the studies count bars on); reopen the track to refit it after editing them")
+GRID_WHY_AUTO = "fitted to ADTOF's hits (the suspect map's grid)"
+
+
+def drawn_grid(c: Corpus, doc: dict[str, Any] | None, sus: Any) -> dict[str, Any] | None:
+    """The one grid the page draws and snaps to (new hits, nudges, section markers): on a track whose drums
+    are marked reviewed (`doc`, the shared labels as their file, is complete) the corpus's track_grid fitted
+    to its kicks and snares (``source: "labels"``); otherwise, or when that fit fails, the suspect map's
+    (``"automatic"``); None when there's neither. ``why`` says which, for the page. Fitted per request, from
+    the labels as they are then: nothing here ever changes a label."""
+    why = "the drums aren't marked reviewed yet"
+    if doc is not None and doc.get("complete") is True:
+        kicks = [float(o["time"]) for o in doc["onsets"] if o["type"] == "kick"]
+        snares = [float(o["time"]) for o in doc["onsets"] if o["type"] == "snare"]
+        fit = c.label_grid(kicks, snares, float(doc["duration"]))
+        if isinstance(fit, dict):
+            return {**fit, "source": "labels", "why": GRID_WHY_LABELS}
+        why = f"the reviewed labels didn't fit a grid: {fit}"
+    auto = sus.get("grid") if isinstance(sus, dict) else None
+    return {**auto, "source": "automatic", "why": f"{GRID_WHY_AUTO}: {why}"} if auto else None
 
 
 def suspect_left(sus: dict[str, Any], ranges: list[list[float]]) -> tuple[float, float | None]:
@@ -660,8 +734,15 @@ class App:
         with self.rw.read():
             stem = self.c.validate_stem(stem)
             t = load_track(self.c, stem)
+            doc = None
             if not t["error"]:
                 t.update(self.store.view(stem))  # the shared labels: rev, onsets with ids, ranges
+                doc = self.store.doc(stem)  # the same labels as their file: complete, duration
+            t["grid"] = drawn_grid(self.c, doc, t["suspect"])
+            if doc is not None and doc.get("complete") is True and (t["grid"] or {}).get("source") != "labels":
+                why = (t["grid"] or {}).get("why") or "no grid fitted to the reviewed labels, and no suspect map"
+                t["warning"] = " ".join(filter(None, [t["warning"], f"The beat grid isn't fitted to your labels ({why})."]))
+                self.log.emit("grid_fallback", stem=stem, why=why[:300])
         t.update(self.status(stem))
         return t
 

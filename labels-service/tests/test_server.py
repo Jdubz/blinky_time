@@ -143,6 +143,79 @@ def test_the_suspect_map_passes_its_beat_grid(web, edm):
             srv.suspect_public({**m, "grid": bad})
 
 
+# --- the drawn grid: the reviewed labels' fit, else the suspect map's (drawn_grid) ----------------------
+
+# A stand-in for blinky-corpus blinky_scoring/adtof_refine.py (the real one needs numpy: test_human_grid.py runs
+# it on the real corpus): 120 BPM from the first kick, and the corpus's ValueError on too few labels.
+STUB_GRID_CODE = """
+SLOTS = 16
+def track_grid(kicks, snares, duration, tempo_hint=None):
+    if len(kicks) + len(snares) < 16:
+        raise ValueError(f"only {len(kicks) + len(snares)} kick/snare labels: too few to fit a grid")
+    return {"bpm": 120.0, "beat_s": 0.5, "origin_s": round(min(kicks), 4), "fit_within_12ms": 1.0,
+            "fit_residual_ms_median": 0.5, "bars": int(duration // 2)}
+"""
+AUTO = {"bpm": 119.0, "beat_s": 0.504202, "origin_s": 0.25, "slots_per_bar": 16, "fit_within_12ms": 0.9}
+
+
+def _with_auto_grid(edm):
+    write_json(edm / "drums_suspect" / "a.json", {**_suspect_map(), "grid": AUTO})
+
+
+def test_an_unreviewed_track_draws_the_automatic_grid(web, edm):
+    (edm.parent / "blinky_scoring").mkdir()
+    (edm.parent / "blinky_scoring" / "adtof_refine.py").write_text(STUB_GRID_CODE)
+    _with_auto_grid(edm)
+    g = web.req("GET", "/api/track?stem=a")[2]["grid"]
+    assert g == {"beat_s": 0.504202, "origin_s": 0.25, "slots_per_bar": 16, "bpm": 119.0, "fit": 0.9,
+                 "source": "automatic", "why": f"{srv.GRID_WHY_AUTO}: the drums aren't marked reviewed yet"}
+    web.ops("a", [{"op": "review", "a": 0, "b": 5, "on": True}])  # half reviewed is not reviewed
+    assert web.req("GET", "/api/track?stem=a")[2]["grid"]["source"] == "automatic"
+    assert web.req("GET", "/api/track?stem=b")[2]["grid"] is None  # no suspect map, not reviewed: no grid
+
+
+def test_a_reviewed_track_draws_its_labels_grid_refitted_on_load(web, edm):
+    """Complete: the corpus's track_grid on the shared labels. Refitted on each load (the page's open or
+    reload), never live; loading changes nothing in the state or the file; the suspect map's grid stays as is."""
+    (edm.parent / "blinky_scoring").mkdir()
+    (edm.parent / "blinky_scoring" / "adtof_refine.py").write_text(STUB_GRID_CODE)
+    _with_auto_grid(edm)
+    web.ops("a", [{"op": "review", "a": 0, "b": DUR, "on": True}])
+    hp = edm / "drums_human" / "a.drums.json"
+    before = hp.read_bytes()
+    t = web.req("GET", "/api/track?stem=a")[2]
+    assert t["grid"] == {"beat_s": 0.5, "origin_s": 0.5, "slots_per_bar": 16, "bpm": 120.0, "fit": 1.0,
+                         "source": "labels", "why": srv.GRID_WHY_LABELS}
+    assert t["suspect"]["grid"]["origin_s"] == 0.25  # the hint is untouched
+    rev = t["rev"]
+    t2 = web.req("GET", "/api/track?stem=a")[2]
+    assert t2["rev"] == rev and t2["onsets"] == t["onsets"] and hp.read_bytes() == before  # loading writes nothing
+    kick0 = next(o for o in t["onsets"] if o["time"] == 0.5)
+    web.ops("a", [{"op": "move", "id": kick0["id"], "time": 0.3}])
+    assert web.req("GET", "/api/track?stem=a")[2]["grid"]["origin_s"] == 0.3  # the next load refits
+
+
+def test_a_reviewed_track_that_doesnt_fit_draws_the_automatic_grid(web, edm):
+    (edm.parent / "blinky_scoring").mkdir()
+    (edm.parent / "blinky_scoring" / "adtof_refine.py").write_text(STUB_GRID_CODE)
+    _with_auto_grid(edm)
+    t = web.req("GET", "/api/track?stem=a")[2]
+    web.ops("a", [{"op": "review", "a": 0, "b": DUR, "on": True}]
+            + [{"op": "del", "id": o["id"]} for o in t["onsets"][:10]])
+    g = web.req("GET", "/api/track?stem=a")[2]["grid"]
+    assert g["source"] == "automatic" and g["origin_s"] == 0.25
+    assert "didn't fit a grid: only 9 kick/snare labels" in g["why"]
+
+
+def test_without_the_grid_code_a_reviewed_track_says_why(web, edm):
+    """An older corpus (no blinky_scoring/adtof_refine.py) or no numpy: the automatic grid, and the reason."""
+    _with_auto_grid(edm)
+    web.ops("a", [{"op": "review", "a": 0, "b": DUR, "on": True}])
+    g = web.req("GET", "/api/track?stem=a")[2]["grid"]
+    assert g["source"] == "automatic" and "the grid code didn't load" in g["why"]
+    assert "The beat grid isn't fitted to your labels" in web.req("GET", "/api/track?stem=a")[2]["warning"]  # said loudly
+
+
 def test_track_without_a_suspect_map(web):
     assert web.req("GET", "/api/track?stem=a")[2]["suspect"] is None
     a = {t["stem"]: t for t in web.req("GET", "/api/tracks")[2]["tracks"]}["a"]

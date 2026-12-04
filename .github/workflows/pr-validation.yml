@@ -595,11 +595,15 @@ jobs:
     if: ${{ always() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.labels_service == 'true') }}
     steps:
     - uses: actions/checkout@v5
+      with:
+        submodules: true  # the real corpus: test_human_grid.py's drawn grids
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - name: Install pytest
-      run: pip install pytest
+    - name: Install pytest and the image's numpy
+      run: |
+        pip install pytest
+        pip install -r labels-service/requirements.txt  # hash-checked
     - name: Service tests (state, HTTP, publisher)
       run: python -m pytest -v labels-service/tests/
     - name: The page (JS syntax, no external fetches)
@@ -658,9 +662,10 @@ jobs:
         test "$(docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}}' labels)" = "10001:10001 true"
     - name: End to end (API)
       run: python labels-service/tests/e2e_hosted.py --api http://127.0.0.1:8766 --origin https://site.example.invalid --host api.example.invalid --remote "$RUNNER_TEMP/remote.git"
-    - name: End to end (two browsers on one track)
+    - name: End to end (two browsers on one track; the drawn grid)
       run: |
         pip install playwright==1.49.1
+        pip install -r labels-service/requirements.txt  # the server's grid fit (hash-checked)
         python -m playwright install --with-deps chromium
         mkdir -p "$RUNNER_TEMP/site"
         sed 's#<meta name="drum-reviewer-api" content="">#<meta name="drum-reviewer-api" content="http://127.0.0.1:8767">#' \
@@ -670,6 +675,8 @@ jobs:
           --checkout "$RUNNER_TEMP/co2" --git-url "file://$RUNNER_TEMP/remote2.git" --refresh 2 --quiet 3 \
           --cors-origin http://127.0.0.1:8000 > "$RUNNER_TEMP/server2.log" 2>&1 &
         python labels-service/tests/browser_hosted.py --page http://127.0.0.1:8000/ --api http://127.0.0.1:8767
+        # the drawn grid of a reviewed track, on the same server (after the export check above)
+        python labels-service/tests/browser_grid.py --page http://127.0.0.1:8000/ --api http://127.0.0.1:8767 --edm "$RUNNER_TEMP/co2/edm"
     - name: Logs
       if: always()
       run: |

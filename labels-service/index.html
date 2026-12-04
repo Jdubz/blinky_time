@@ -130,6 +130,7 @@
     <button id="btn-zout" title="Zoom out (-)">−</button>
     <button id="btn-zin" title="Zoom in (+)">+</button>
     <select id="grid-div" title="Snap grid: where a hit you add, drag or nudge lands. Finer divisions and triplets for hits between the 16ths; off places hits where you click. Shift+double-click adds a hit exactly where you click, and Shift+drag moves one freely, whatever this says."><option value="4">grid 1/4</option><option value="8">grid 1/8</option><option value="16" selected>grid 1/16</option><option value="32">grid 1/32</option><option value="12">grid 1/8 triplet</option><option value="24">grid 1/16 triplet</option><option value="off">grid off</option></select>
+    <span id="grid-src" class="dim"></span>
     <button id="btn-suspect" title="Jump to the next suspect bar: red and amber in the suspect strip (J)">Next suspect</button>
     <button id="btn-break" title="Select the next snare that breaks the track's pattern (red ring): X deletes it, P skips (P)">Next break</button>
     <button id="btn-copy" title="Copy the selection's labels (snapped to quarter notes with the grid snap on); the cursor moves to its end, so Paste goes right behind it (Ctrl+C)">Copy</button>
@@ -190,7 +191,7 @@
     <div class="setting"><div class="ctl"><select id="snap-ref"><option value="attack">attack (150 Hz–5 kHz)</option><option value="lane">own lane band</option></select></div><div class="desc"><strong style="color:var(--text)">Snap target.</strong> What snapping aligns to. "attack" is the transient both drums share; a kick's low-frequency energy builds up a few ms after it.</div></div>
   <h3>Display</h3>
     <div class="setting"><div class="ctl"><select id="ref"><option value="">none</option></select></div><div class="desc"><strong style="color:var(--text)">Reference ticks.</strong> Faint ghost ticks at the bottom of each lane from another label set, for comparison. They're not editable.</div></div>
-    <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-grid" checked> show the beat grid</label></div><div class="desc"><strong style="color:var(--text)">Beat grid.</strong> Bar lines (strong), beats and 16ths (faint, when zoomed in enough) behind the waveform and the kick and snare lanes, with every other bar shaded and the bars numbered. The grid is fitted to the track (its tempo and first beat), so a hit that doesn't sit on the pattern the other bars repeat stands out. Shortcut <kbd>G</kbd>.</div></div>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-grid" checked> show the beat grid</label></div><div class="desc"><strong style="color:var(--text)">Beat grid.</strong> Bar lines (strong), beats and 16ths (faint, when zoomed in enough) behind the waveform and the kick and snare lanes, with every other bar shaded and the bars numbered. The grid is fitted to the track (its tempo and first beat), so a hit that doesn't sit on the pattern the other bars repeat stands out. On a track whose drums are marked reviewed it's fitted to your own kicks and snares (the grid its section seeds and the studies count bars on); before that it's automatic, fitted to ADTOF's hits. The toolbar says which. It's fitted when the track opens: your edits don't move it (reopen the track to refit), and it never moves a label by itself. New hits, nudges and section markers snap to it. Shortcut <kbd>G</kbd>.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-hats"> show seed hi-hats</label></div><div class="desc"><strong style="color:var(--text)">Hi-hat ticks.</strong> Faint read-only marks along the top of the snare lane where the best automatic labels heard hi-hats. Not labels you're reviewing. Off by default.</div></div>
 </div></div>
 <div id="help" class="modal-bg"><div class="modal" role="dialog" aria-label="Help">
@@ -225,7 +226,7 @@
     <tr><td class="sec">sections</td><td>The section markers: a pink flag where each section or phrase starts, named by its type (faint: <em>phrase</em>), with a faint line down through the lanes. Click one to set its type, drag to move it. The overview shows them as pink ticks. Hollow, dashed flags named with a <em>?</em> are seeds: suggestions, never saved; click one to use it.</td></tr>
     <tr><td>spectrogram</td><td>Frequency over time, 30 Hz–12 kHz. Drums show as vertical streaks.</td></tr>
     <tr><td>waveform</td><td>The full mix. Every label is drawn through it as a line.</td></tr>
-    <tr><td>beat grid</td><td>Behind the waveform and the kick and snare lanes: bar lines (numbered, every other bar shaded), beats, and 16ths when zoomed in. Fitted to the track, so the drum pattern lines up bar after bar and a hit that breaks it stands out. <kbd>G</kbd> or Settings turns it off.</td></tr>
+    <tr><td>beat grid</td><td>Behind the waveform and the kick and snare lanes: bar lines (numbered, every other bar shaded), beats, and 16ths when zoomed in. Fitted to the track, so the drum pattern lines up bar after bar and a hit that breaks it stands out: to your own labels once the drums are marked reviewed (<em>grid: from your labels</em> in the toolbar), else automatically (<em>grid: automatic</em>). <kbd>G</kbd> or Settings turns it off.</td></tr>
     <tr><td class="k">kick lane</td><td>The 30–150 Hz band: the fill is its loudness, the line its onset strength. Peaks in the line are likely kicks. Kick labels are the markers.</td></tr>
     <tr><td class="s">snare lane</td><td>The 150 Hz–5 kHz band, drawn the same way, with the snare labels.</td></tr>
     <tr><td>pattern breaks</td><td>A red ring on a snare label in a 16th the track's snares almost never use: most likely not a snare. Hover it for how rare the slot is. Only on tracks with one clear snare pattern.</td></tr>
@@ -622,10 +623,20 @@ const MEAS = document.createElement("canvas").getContext("2d");
 function sectionsOk() { return !!(S.meta && Array.isArray(S.meta.sections)); }
 function secName(ty) { return ty || "phrase"; }
 function sortSections() { S.sections.sort((a, b) => a.time - b.time); }
-function trackGrid() { return (S.meta && S.meta.suspect && S.meta.suspect.grid) || null; }
-// Section markers sit on the bars of the human labels' grid (the seed file's, fitted to the reviewed kicks
-// and snares, as the studies count bars) when the track has one, else on the suspect map's.
-function secGrid() { const sd = seedData(); return (sd && sd.grid) || trackGrid(); }
+// The track's one grid, drawn and snapped to by new hits, nudges and section markers alike: /api/track's grid,
+// the server's choice (source "labels": fitted to the reviewed kicks and snares, as the section seeds and the
+// studies count bars; "automatic": the suspect map's). Fixed while the track is open: edits never refit it,
+// reopening does, and it never moves a label by itself. An API without it: the suspect map's.
+function trackGrid() {
+  if (!S.meta) return null;
+  return ("grid" in S.meta ? S.meta.grid : S.meta.suspect && S.meta.suspect.grid) || null;
+}
+function gridSourceText() {
+  const gr = trackGrid();
+  return !gr ? "no grid" : gr.source === "labels" ? "grid: from your labels" : "grid: automatic";
+}
+// Section markers sit on the bar lines of the same grid.
+function secGrid() { return trackGrid(); }
 function barLen(gr) { return gr.beat_s / 4 * gr.slots_per_bar; }
 // The nearest bar line of the sections' grid (whatever the toolbar's hit grid says: that one is for hits).
 function barLine(t) { const gr = secGrid(); if (!gr) return clamp(t, 0, S.duration); const b = barLen(gr); return clamp(gr.origin_s + Math.round((t - gr.origin_s) / b) * b, 0, S.duration); }
@@ -853,8 +864,8 @@ function drawMain() {
   if (susBars().length) g.fillText("suspect", W - 50, LANE.sus.y + 10);
 }
 
-// ---------------------------------------------------------------- beat grid (from the suspect map's fitted grid)
-function gridOf() { return ($("show-grid").checked && S.meta && S.meta.suspect && S.meta.suspect.grid) || null; }
+// ---------------------------------------------------------------- beat grid (trackGrid: the labels' fit on a reviewed track)
+function gridOf() { return ($("show-grid").checked && trackGrid()) || null; }
 function gridSlots(gr) {  // the visible 16th slots: [k, time, position in the bar]
   const step = gr.beat_s / 4, spb = gr.slots_per_bar, v0 = S.view.start, v1 = v0 + S.view.dur, out = [];
   for (let k = Math.floor((v0 - gr.origin_s) / step); k <= Math.ceil((v1 - gr.origin_s) / step); k++) out.push([k, gr.origin_s + k * step, ((k % spb) + spb) % spb]);
@@ -1168,11 +1179,11 @@ function snapTime(t, type, win = SNAP_WIN) {
   const p = den < 0 ? clamp(0.5 * (a - c) / den, -0.5, 0.5) : 0;
   return (best + 0.5 + p) * h;
 }
-// Grid snap: the nearest line (1/16 by default, the toolbar's grid menu) of the track's fitted grid (the suspect map's, any octave: the grid is a
-// repeating slot structure), then optionally the attack beside that line. Placement only: labels keep the
+// Grid snap: the nearest line (1/16 by default, the toolbar's grid menu) of the track's grid (trackGrid: the drawn one), then
+// optionally the attack beside that line. Placement only: labels keep the
 // drum's real onset time, which can sit a few ms off a straight grid line (swing).
 const GRID_ATTACK_WIN = 0.015;   // attack search around a grid line: +-15 ms
-function snapGrid() { return $("grid-div").value !== "off" && S.meta && S.meta.suspect && S.meta.suspect.grid ? S.meta.suspect.grid : null; }
+function snapGrid() { return $("grid-div").value !== "off" ? trackGrid() : null; }
 // The toolbar's grid: divisions of a 4/4 bar (16 = 16ths, 12 = 8th triplets, 24 = 16th triplets).
 function gridDiv() { const v = Number($("grid-div").value); return v > 0 ? v : 16; }
 function gridStep(gr) { return gr.beat_s * 4 / gridDiv(); }
@@ -1804,7 +1815,11 @@ function updateInfo() {
   const sf = S.meta.started_from || {};
   if (S.sel.size && S.secSel) { S.secSel = null; drawAll(); }  // a marker or hits are selected, never both
   updateReviewButton(); updateSectionButtons();
-  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}${S.meta.suspect && S.meta.suspect.grid ? `<br>beat grid: ${S.meta.suspect.grid.bpm.toFixed(1)} BPM (G)` : ""}${sectionsOk() ? `<br><span class="sec">sections:</span> ${plural(S.sections.length, "marker")} · ${S.secReviewed ? '<b class="ok">reviewed</b>' : "not reviewed yet"}${seedData() ? ` · ${plural(seedsShown().length, "seed")} shown${seedData().labels_complete ? "" : ' <span class="dim">(from drum labels not reviewed yet)</span>'}` : ""}` : ""}`;
+  const gs = $("grid-src"), gr = trackGrid();
+  gs.textContent = gridSourceText();
+  gs.title = gr ? `The beat grid behind the lanes, ${gr.bpm.toFixed(1)} BPM: ${gr.why || "fitted to ADTOF's hits (the suspect map's grid)"}. New hits, nudges and section markers snap to it; it never moves a label by itself.`
+    : "This track has no beat grid: hits and section markers go where you point.";
+  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}${trackGrid() ? `<br>beat grid: ${trackGrid().bpm.toFixed(1)} BPM, ${trackGrid().source === "labels" ? "from your labels" : "automatic"} (G)` : ""}${sectionsOk() ? `<br><span class="sec">sections:</span> ${plural(S.sections.length, "marker")} · ${S.secReviewed ? '<b class="ok">reviewed</b>' : "not reviewed yet"}${seedData() ? ` · ${plural(seedsShown().length, "seed")} shown${seedData().labels_complete ? "" : ' <span class="dim">(from drum labels not reviewed yet)</span>'}` : ""}` : ""}`;
   const sel = selected();
   let si = sel.length ? `${sel.length} selected` : "none · Tab selects the next hit";
   if (sel.length === 1) { const o = sel[0], s = snapTime(o.time, o.type); si = `<span class="${o.type[0]}">${o.type}</span> @ ${o.time.toFixed(4)} s<br>onset peak: ${s === null ? "none within ±25 ms" : fmtMs(s - o.time) + " (N snaps)"}`; }
