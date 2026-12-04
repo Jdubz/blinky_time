@@ -193,7 +193,7 @@ def main() -> None:
             return abs(x - y) < 1e-6
 
         s0 = a.evaluate(snap)
-        a.evaluate(f"S.region = [{a0 + 0.3 * beat}, {a0 + bar - 0.2 * beat}]; S.sel.clear(); drawAll()")
+        a.evaluate(f"S.region = [{a0 + 0.3 * beat}, {a0 + bar - 0.2 * beat}]; S.regionLane = null; S.sel.clear(); drawAll()")  # a ruler selection: both drums
         a.focus("#overlay")
         a.keyboard.press("Control+c")
         st = a.evaluate("({ region: S.region, cursor: S.cursor, len: S.clip && S.clip.len })")
@@ -221,27 +221,44 @@ def main() -> None:
         a.keyboard.press("Control+v")
         rg = a.evaluate("S.region")
         check(near(rg[0], tgt) and near(rg[1], tgt + bar), f"a click on a hit places the cursor and Ctrl+V pastes at its beat: {rg} vs {tgt}")
-        # The drum selector applies at paste time: after copying both, "kicks" replaces only the kicks.
-        t8 = a0 + 9 * bar
-        sn_before = a.evaluate(f"S.onsets.filter(o => o.type === 'snare' && o.time >= {t8 - half} && o.time < {t8 + bar - half}).map(o => o.time).sort((x, y) => x - y)")
-        a.evaluate(f"document.getElementById('copy-what').value = 'kick'; S.region = null; S.cursor = {t8}; drawAll()")
-        a.keyboard.press("Control+v")
-        kp = a.evaluate(f"({placed})({t8}, 'kick')")
-        sn_after = a.evaluate(f"S.onsets.filter(o => o.type === 'snare' && o.time >= {t8 - half} && o.time < {t8 + bar - half}).map(o => o.time).sort((x, y) => x - y)")
-        a.evaluate("document.getElementById('copy-what').value = 'both'")
-        check(kp["n"] == kp["want"] and kp["worst"] <= 0.0151 and sn_after == sn_before,
-              f"with the selector on kicks, a paste replaces only the kicks ({kp}) and leaves the {len(sn_after)} snares alone")
         a.wait_for_function("!syncPending()", timeout=15000)
         s_end = a.evaluate(snap)
         b.wait_for_function(f"{snap} === {json.dumps(s_end)}", timeout=15000)
         check(True, "B sees exactly the pasted labels within seconds")
-        for _ in range(4):
+        for _ in range(3):
             a.keyboard.press("Control+z")
-        check(a.evaluate(snap) == s0, "four Ctrl+Z restore the labels exactly as they were before the pastes")
+        check(a.evaluate(snap) == s0, "three Ctrl+Z restore the labels exactly as they were before the pastes")
         a.wait_for_function("!syncPending()", timeout=15000)
         b.wait_for_function(f"{snap} === {json.dumps(s0)}", timeout=15000)
         check(True, "and B sees the undo")
         a.evaluate("S.region = null; S.sel.clear(); drawAll()")
+        # What's selected is what's copied: a section dragged in one drum's lane copies and pastes that drum
+        # only, and the other drum's labels at the paste are left exactly as they were.
+        for lane, other in (("snare", "kick"), ("kick", "snare")):
+            a.evaluate(f"setView({a0 - 0.5 * beat}, {bar + beat})")  # each paste scrolls the view to itself
+            ly = box["y"] + a.evaluate(f"LANE.{lane}.y + LANE.{lane}.h / 2")
+            a.keyboard.down("Alt")
+            a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + 0.2 * beat})"), ly)
+            a.mouse.down()
+            a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + bar - 0.2 * beat})"), ly, steps=8)
+            a.mouse.up()
+            a.keyboard.up("Alt")
+            sel = a.evaluate("({ lane: S.regionLane, types: [...new Set(selected().map(o => o.type))] })")
+            check(sel["lane"] == lane and sel["types"] in ([lane], []), f"an Alt+drag in the {lane} lane selects {lane}s only: {sel}")
+            a.keyboard.press("Control+c")
+            clip = a.evaluate("({ only: S.clip.only, types: [...new Set(S.clip.hits.map(h => h.type))] })")
+            check(clip["only"] == lane and clip["types"] in ([lane], []), f"Ctrl+C copies the {lane}s only: {clip}")
+            t9 = a0 + 11 * bar
+            oth = f"S.onsets.filter(o => o.type === '{other}' && o.time >= {t9 - half} && o.time < {t9 + bar - half}).map(o => o.time).sort((x, y) => x - y)"
+            o_before = a.evaluate(oth)
+            a.evaluate(f"S.region = null; S.regionLane = null; S.cursor = {t9}; drawAll()")
+            a.keyboard.press("Control+v")
+            lp = a.evaluate(f"({placed})({t9}, '{lane}')")
+            check(lp["n"] == lp["want"] and lp["worst"] <= 0.0151 and a.evaluate(oth) == o_before,
+                  f"so Ctrl+V replaces only the {lane}s ({lp}) and leaves the {len(o_before)} {other}s alone")
+            a.keyboard.press("Control+z")
+        check(a.evaluate(snap) == s0, "and Ctrl+Z takes both one-drum pastes back")
+        a.evaluate("S.region = null; S.regionLane = null; S.sel.clear(); drawAll()")
 
         # Alt+drag starts a selection on a hit without moving the hit.
         h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + bar}); "
@@ -276,7 +293,13 @@ def main() -> None:
         a.wait_for_function("isComplete()", timeout=15000)
         check(True, "A sees C mark the whole track reviewed")
         c.click("#btn-track-review")  # unmark (the confirm is accepted)
-        check(not c.evaluate("isComplete()") and c.evaluate("S.reviewed.length") == 0, "the same button takes the mark off the whole track")
+        try:
+            c.wait_for_function("!isComplete() && S.reviewed.length === 0", timeout=5000)
+            unmarked = True
+        except Exception:
+            unmarked = False
+        st = c.evaluate("({ complete: isComplete(), reviewed: S.reviewed, btn: document.getElementById('btn-track-review').textContent, toast: document.getElementById('toast').textContent, undo: S.undo.length })")
+        check(unmarked, f"the same button takes the mark off the whole track: {st}")
         c.wait_for_function("!syncPending()", timeout=15000)
         a.wait_for_function("!isComplete() && S.reviewed.length === 0", timeout=15000)
         check(True, "A sees C take it off")
