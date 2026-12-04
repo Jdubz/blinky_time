@@ -152,14 +152,14 @@ def main() -> None:
         check(wrong["missing"] > 0, f"must fail: on a page drawing the automatic grid the check finds the labels' lines missing: {wrong}")
 
         # A kick double-clicked a third of a 16th past a line lands on that 16th (attack snap off, so exactly);
-        # a spot with no kick within a beat, where the automatic grid has no line within 5 ms.
+        # a 16th with no kick on it or the next one (where the nudge goes), and no automatic-grid line within 5 ms.
         a.evaluate("document.getElementById('snap-add').checked = false; document.getElementById('show-seeds').checked = false")
         st = gr["beat_s"] / 4
         spot = a.evaluate("""(() => { const g = trackGrid(), au = S.meta.suspect.grid, st = g.beat_s / 4, ast = au.beat_s / 4;
             for (let k = Math.ceil((S.duration * 0.3 - g.origin_s) / st); k * st < S.duration * 0.9; k++) {
               const t = g.origin_s + k * st, da = Math.abs(t - (au.origin_s + Math.round((t - au.origin_s) / ast) * ast));
-              if (da > 0.005 && !S.onsets.some(o => o.type === 'kick' && Math.abs(o.time - t) < g.beat_s)
-                  && !S.onsets.some(o => o.type === 'kick' && Math.abs(o.time - t - st) < g.beat_s)) return { t, k };
+              if (da > 0.005 && !S.onsets.some(o => o.type === 'kick' && (Math.abs(o.time - t) < 0.6 * st || Math.abs(o.time - t - st) < 0.6 * st)))
+                return { t, k };
             } return null; })()""")
         check(spot is not None, f"an empty spot in the kick lane: {spot}")
         line_t = spot["t"]
