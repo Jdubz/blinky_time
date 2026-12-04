@@ -452,7 +452,15 @@ async def main() -> None:
         wid = await durable.submit(workflows.validate, REQ)
         wid_file.write_text(wid)
         if kill.startswith("two-"):
-            # A second job, queued behind the first on the audio lock.
+            # A second job, queued behind the first on the audio lock. Submitted only once the first holds
+            # it: DBOS starts workflows concurrently, so two submitted together take it in either order, and
+            # when the second won, test_drain_holds_a_job_waiting_for_the_audio_lock failed (#569's CI).
+            for _ in range(1000):  # 10 s
+                if workflows._AUDIO.locked():
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                raise SystemExit("the first job never took the audio lock")
             second = await durable.submit(workflows.validate, {**REQ, "commands": ["set x 2"]})
             (out / "second_id").write_text(second)
     else:
