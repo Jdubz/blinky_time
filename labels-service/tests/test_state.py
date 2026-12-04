@@ -218,3 +218,160 @@ def test_a_state_from_before_notes_loads(tmp_path):
     (tmp_path / "t" / "a.json").write_text(json.dumps(raw))
     s2 = state.TrackStore(tmp_path / "t", lambda stem: init())
     assert s2.view("a")["notes"] == [] and "notes" not in s2.doc("a")
+
+
+# --- section markers ---------------------------------------------------------------------------
+
+
+def test_section_operations(store):
+    rev = apply(store, {"op": "section_add", "id": "tab-aaaa-s1", "time": 4.00004, "type": "drop"},
+                {"op": "section_add", "id": "tab-aaaa-s2", "time": 1.0, "type": None},
+                {"op": "section_add", "id": "tab-aaaa-s3", "time": 8.0, "type": "outro"})
+    assert rev == 3 and store.edited_since_base("a")
+    v = store.view("a")
+    assert v["sections"] == [{"id": "tab-aaaa-s2", "time": 1.0, "type": None},  # sorted by time
+                             {"id": "tab-aaaa-s1", "time": 4.0, "type": "drop"},
+                             {"id": "tab-aaaa-s3", "time": 8.0, "type": "outro"}]
+    assert v["sections_reviewed"] is False
+    apply(store, {"op": "section_move", "id": "tab-aaaa-s1", "time": 4.5}, {"op": "section_type", "id": "tab-aaaa-s2", "type": "intro"},
+          {"op": "section_type", "id": "tab-aaaa-s3", "type": None}, {"op": "sections_reviewed", "on": True})
+    v = store.view("a")
+    assert [(m["time"], m["type"]) for m in v["sections"]] == [(1.0, "intro"), (4.5, "drop"), (8.0, None)]
+    assert v["sections_reviewed"] is True
+    apply(store, {"op": "section_del", "id": "tab-aaaa-s3"}, {"op": "section_add", "id": "tab-aaaa-s1", "time": 5.0, "type": "breakdown"})
+    assert [(m["id"], m["time"], m["type"]) for m in store.view("a")["sections"]] == [
+        ("tab-aaaa-s2", 1.0, "intro"), ("tab-aaaa-s1", 5.0, "breakdown")]  # an existing id: moved and retyped
+    rev = store.view("a")["rev"]
+    # nothing changes: a deleted marker, the same type, the same place, the flag as it is
+    assert apply(store, {"op": "section_del", "id": "tab-aaaa-s3"}, {"op": "section_move", "id": "tab-aaaa-s3", "time": 2.0},
+                 {"op": "section_type", "id": "tab-aaaa-s2", "type": "intro"}, {"op": "section_move", "id": "tab-aaaa-s1", "time": 5.0},
+                 {"op": "sections_reviewed", "on": True}) == rev
+    doc = store.doc("a")
+    assert doc["sections"] == [{"time": 1.0, "type": "intro"}, {"time": 5.0, "type": "breakdown"}]
+    assert doc["sections_reviewed"] is True and len(doc["onsets"]) == 3  # the drums are untouched
+    assert labelcheck.check_sections(doc["sections"], DUR) == []
+    text = store.text("a")
+    assert '  "sections_reviewed": true,\n' in text
+    assert '  "sections": [\n    {"time": 1.0, "type": "intro"},\n    {"time": 5.0, "type": "breakdown"}\n  ],\n  "onsets"' in text
+
+
+def test_section_ops_from_two_pages(store):
+    apply(store, {"op": "section_add", "id": "tab-aaaa-s1", "time": 2.0, "type": None}, tab="tab-aaaa")
+    apply(store, {"op": "section_type", "id": "tab-aaaa-s1", "type": "build"}, tab="tab-bbbb")
+    apply(store, {"op": "section_move", "id": "tab-aaaa-s1", "time": 3.0}, tab="tab-aaaa")
+    assert [(m["time"], m["type"]) for m in store.view("a")["sections"]] == [(3.0, "build")]  # both edits land
+    ops = store.since("a", 0)["ops"]
+    assert [(by, op["op"]) for _, by, op in ops] == [("tab-aaaa", "section_add"), ("tab-bbbb", "section_type"),
+                                                     ("tab-aaaa", "section_move")]
+    assert ops[0][2] == {"op": "section_add", "id": "tab-aaaa-s1", "time": 2.0, "type": None}
+
+
+def test_section_reviewed_alone_and_unmarking(store):
+    """The flag is its own edit: a track with no markers can be marked (the owner says there are none)."""
+    apply(store, {"op": "sections_reviewed", "on": True})
+    doc = store.doc("a")
+    assert doc["sections_reviewed"] is True and doc["sections"] == [] and doc["complete"] is False
+    apply(store, {"op": "sections_reviewed", "on": False})
+    assert store.view("a")["sections_reviewed"] is False
+    assert "sections" not in store.doc("a") and "sections_reviewed" not in store.doc("a")  # back to no keys
+    assert "section" not in store.text("a")
+
+
+def test_no_markers_leaves_the_file_as_it_was(store):
+    """A track nobody marks sections on writes exactly the file it wrote before markers existed."""
+    apply(store, {"op": "move", "id": "h1", "time": 1.01})
+    before = store.text("a")
+    apply(store, {"op": "section_add", "id": "s-1", "time": 2.0, "type": "drop"})
+    assert store.text("a") != before
+    apply(store, {"op": "section_del", "id": "s-1"})
+    assert store.text("a") == before and "section" not in before
+
+
+def test_two_markers_at_one_time_publish_as_one(store):
+    """Two pages putting a marker on the same bar at once: the file has one per time (a typed one wins)."""
+    apply(store, {"op": "section_add", "id": "s-a", "time": 4.0, "type": None},
+          {"op": "section_add", "id": "s-b", "time": 4.0, "type": "drop"},
+          {"op": "section_add", "id": "s-c", "time": 6.0, "type": "outro"},
+          {"op": "section_add", "id": "s-d", "time": 6.0, "type": "build"})
+    assert len(store.view("a")["sections"]) == 4  # the state keeps both (each page can still edit its own)
+    doc = store.doc("a")
+    assert doc["sections"] == [{"time": 4.0, "type": "drop"}, {"time": 6.0, "type": "build"}]
+    assert labelcheck.check_schema(doc, "a", SHA, DUR) == []
+
+
+@pytest.mark.parametrize("op", [
+    {"op": "section_add", "id": "s-x", "time": 1.0, "type": "verse"},
+    {"op": "section_add", "id": "s-x", "time": 1.0, "type": "Drop"},
+    {"op": "section_add", "id": "s-x", "time": 1.0, "type": ["drop"]},
+    {"op": "section_add", "id": "s-x", "time": 1.0},  # no type key (null must be said)
+    {"op": "section_add", "id": "s-x", "type": "drop"},  # no time
+    {"op": "section_add", "id": "s-x", "time": -0.1, "type": None},
+    {"op": "section_add", "id": "s-x", "time": DUR + 5, "type": None},
+    {"op": "section_add", "id": "s-x", "time": "1.0", "type": None},
+    {"op": "section_add", "id": "s-x", "time": True, "type": None},
+    {"op": "section_add", "id": "s-x", "time": float("nan"), "type": None},
+    {"op": "section_add", "id": "s x", "time": 1.0, "type": None},
+    {"op": "section_add", "id": 5, "time": 1.0, "type": None},
+    {"op": "section_move", "id": "s-x"},
+    {"op": "section_move", "id": "s-x", "time": DUR + 5},
+    {"op": "section_type", "id": "s-x"},
+    {"op": "section_type", "id": "s-x", "type": "chorus"},
+    {"op": "section_del"},
+    {"op": "sections_reviewed"},
+    {"op": "sections_reviewed", "on": "yes"},
+    {"op": "sections_reviewed", "on": 1},
+    {"op": "section_rename", "id": "s-x", "type": "drop"},
+])
+def test_bad_section_operations_are_refused(store, op):
+    with pytest.raises(state.OpError):
+        apply(store, op)
+    assert store.view("a")["rev"] == 0
+
+
+def test_a_bad_section_op_refuses_the_whole_batch(store):
+    with pytest.raises(state.OpError):
+        apply(store, {"op": "section_add", "id": "s-1", "time": 1.0, "type": "drop"}, {"op": "del", "id": "h1"},
+              {"op": "section_add", "id": "s-2", "time": 2.0, "type": "verse"})
+    v = store.view("a")
+    assert v["rev"] == 0 and v["sections"] == [] and len(v["onsets"]) == 3
+
+
+def test_section_cap(store):
+    n = labelcheck.MAX_SECTIONS
+    apply(store, *[{"op": "section_add", "id": f"s-{i}", "time": round(i * 0.04, 4), "type": None} for i in range(n)])
+    with pytest.raises(state.OpError, match="at most"):
+        apply(store, {"op": "section_add", "id": "s-extra", "time": 9.9, "type": None})
+    apply(store, {"op": "section_add", "id": "s-0", "time": 9.9, "type": "outro"})  # an existing id: a move, not a new one
+    apply(store, {"op": "section_del", "id": "s-1"}, {"op": "section_add", "id": "s-new", "time": 9.95, "type": None})
+    assert len(store.view("a")["sections"]) == n
+    assert labelcheck.check_sections(store.doc("a")["sections"], DUR) == []
+
+
+def test_sections_from_the_human_file_and_a_reset(tmp_path):
+    secs = [{"time": 0.0, "type": "intro"}, {"time": 4.0, "type": None}]
+    s = state.TrackStore(tmp_path / "t", lambda stem: init(sections=secs, sections_reviewed=True))
+    v = s.view("a")
+    assert v["sections"] == [{"id": "s1", "time": 0.0, "type": "intro"}, {"id": "s2", "time": 4.0, "type": None}]
+    assert v["sections_reviewed"] is True and not v["edited"]
+    assert s.doc("a")["sections"] == secs and s.doc("a")["sections_reviewed"] is True
+    s.reset("a", init(sections=[{"time": 2.0, "type": "drop"}]))  # main's version (sections not reviewed there)
+    v = s.view("a")
+    assert v["sections"] == [{"id": "r1s1", "time": 2.0, "type": "drop"}] and v["sections_reviewed"] is False
+    # a page on the old generation: its ops name markers that no longer exist and change nothing
+    assert s.apply("a", [{"op": "section_del", "id": "s1"}, {"op": "section_type", "id": "s2", "type": "drop"}],
+                   "tab-aaaa", SHA, DUR, DUR) == 1
+
+
+def test_a_state_from_before_sections_loads(tmp_path):
+    s = state.TrackStore(tmp_path / "t", lambda stem: init())
+    s.view("a")
+    s._save(s._load("a"))
+    raw = json.loads((tmp_path / "t" / "a.json").read_text())
+    raw.pop("sections")
+    raw.pop("sections_reviewed")
+    (tmp_path / "t" / "a.json").write_text(json.dumps(raw))
+    s2 = state.TrackStore(tmp_path / "t", lambda stem: init())
+    v = s2.view("a")
+    assert v["sections"] == [] and v["sections_reviewed"] is False and "sections" not in s2.doc("a")
+    s2.apply("a", [{"op": "section_add", "id": "s-1", "time": 1.0, "type": "intro"}], "tab-aaaa", SHA, DUR, DUR)
+    assert s2.doc("a")["sections"] == [{"time": 1.0, "type": "intro"}]

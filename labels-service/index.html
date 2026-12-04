@@ -15,7 +15,7 @@
   :root {
     --bg: #14161c; --panel: #1c1f27; --panel2: #242833; --line: #333846; --text: #e3e6ee; --dim: #8a90a0;
     --kick: #ff9f1c; --snare: #3ec5ff; --hihat: #9aa0ad; --sel: #ffffff; --rev: #2bb673; --unrev: #5a2a2a;
-    --warn: #e0a800; --err: #e5484d; --region: rgba(120,160,255,0.18); --play: #ff4d6d; --note: #b48cff;
+    --warn: #e0a800; --err: #e5484d; --region: rgba(120,160,255,0.18); --play: #ff4d6d; --note: #b48cff; --section: #ff7ad9;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -95,6 +95,12 @@
   #notes-list button { padding: 0 6px; font-size: 12px; }
   .sus-high { color: var(--err); } .sus-med { color: var(--warn); }
   .swatch { display: inline-block; width: 18px; height: 8px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+  #sec-pop { position: absolute; z-index: 5; display: none; gap: 3px; align-items: center; background: var(--panel); border: 1px solid var(--section); border-radius: 5px; padding: 3px; box-shadow: 0 4px 14px #000a; }
+  #sec-pop button { padding: 1px 7px; font-size: 11px; }
+  #sec-pop button.on { background: var(--section); border-color: var(--section); color: #1a0f18; font-weight: 600; }
+  #sec-pop .del { color: var(--err); }
+  button.sec-done { border-color: var(--section); color: var(--section); }
+  .sec { color: var(--section); }
   #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #000d; padding: 6px 14px; border-radius: 6px; display: none; z-index: 20; }
 </style>
 </head>
@@ -130,10 +136,14 @@
     <button id="btn-paste" title="Paste one copy of the copied section at the cursor, replacing the copied drum's labels there (a section selected in the kick or snare lane is that drum only, one on the ruler both); the cursor moves to its end, so pressing again carries on (Ctrl+V)">Paste</button>
     <button id="btn-track-review" class="primary" title="Mark the whole track reviewed, all at once, then add notes on it (R)">Mark track reviewed</button>
   </div>
+  <div class="grp">
+    <button id="btn-section" title="Add a section marker at the cursor (the playhead while playing), on the nearest bar line. M adds one at the mouse, Shift+M exactly there, off the bar lines" disabled>Add section</button>
+    <button id="btn-sections-reviewed" title="Mark this track's section markers reviewed: your final word on them, separate from the drums" disabled>Mark sections reviewed</button>
+  </div>
 </div>
 <div id="view">
   <canvas id="overview"></canvas>
-  <div id="stackwrap"><canvas id="main"></canvas><canvas id="overlay" tabindex="0"></canvas></div>
+  <div id="stackwrap"><canvas id="main"></canvas><canvas id="overlay" tabindex="0"></canvas><div id="sec-pop" role="toolbar" aria-label="Section type"></div></div>
 </div>
 <div id="info">
   <div class="box"><h3>Track</h3><div id="info-track" class="mono">—</div></div>
@@ -202,6 +212,7 @@
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one 16th of the grid; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
       </ul></li>
     <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
+    <li><strong>Mark the sections</strong> (on the same page, any time): where the intro, build-ups, drops, breakdowns and outro start, and the phrase changes (every 8, 16 or 32 bars) in between. Press <kbd>M</kbd> at the mouse (or the playhead while playing), double-click in the <span class="sec">sections</span> lane under the time ruler, or use <em>Add section</em> (at the cursor). A marker lands on the nearest bar line of the track's grid; hold <kbd>Shift</kbd> to place it exactly. Click a marker to choose what starts there (intro, build, drop, breakdown, outro, other, or <em>phrase</em>: a phrase change inside the current section, which every new marker starts as); drag it to move it (bar lines, <kbd>Shift</kbd>: free); select it and press <kbd>X</kbd> (or ✕ on it) to delete it. When a track's sections are right, press <em>Mark sections reviewed</em>: that's separate from the drums, so do it before or after them. <kbd>Ctrl+Z</kbd> undoes marker edits too, and everyone sees them within seconds.</li>
     <li><strong>Write down patterns you notice</strong> in <em>Notes</em> (under the lanes), for example "snares under the filter sweep all dropped". To select a section longer than the screen, drag past the edge (the view scrolls with you), scroll the wheel while dragging, or click its start, scroll, and <kbd>Shift</kbd>+click its end. <em>Add note</em> attaches it to the selected region, or to the whole track; the box that opens when you mark the track reviewed adds a whole-track note. Notes show as violet marks on the time ruler and the overview; click one in the list to jump there. Everyone sees them and anyone can edit or delete them; they're published with the labels and help tune the automatic labels.</li>
     <li><strong>That's it: there's no Save.</strong> Every change saves by itself, and everyone works on the same labels: other people's changes show up within a few seconds. The labels are published to the corpus every few minutes; the scorer uses a track once it's marked reviewed.</li>
   </ol>
@@ -209,6 +220,7 @@
   <table class="lanes">
     <tr><td>overview</td><td>The whole track. Green is reviewed, red and amber are suspect bars, violet is notes; the box is the current view. Click to jump.</td></tr>
     <tr><td>time ruler</td><td>Seconds. Violet bars under it are notes: hover one to read it.</td></tr>
+    <tr><td class="sec">sections</td><td>The section markers: a pink flag where each section or phrase starts, named by its type (faint: <em>phrase</em>), with a faint line down through the lanes. Click one to set its type, drag to move it. The overview shows them as pink ticks.</td></tr>
     <tr><td>spectrogram</td><td>Frequency over time, 30 Hz–12 kHz. Drums show as vertical streaks.</td></tr>
     <tr><td>waveform</td><td>The full mix. Every label is drawn through it as a line.</td></tr>
     <tr><td>beat grid</td><td>Behind the waveform and the kick and snare lanes: bar lines (numbered, every other bar shaded), beats, and 16ths when zoomed in. Fitted to the track, so the drum pattern lines up bar after bar and a hit that breaks it stands out. <kbd>G</kbd> or Settings turns it off.</td></tr>
@@ -228,9 +240,9 @@
     <tr><td><kbd>Shift+K</kbd> / <kbd>Shift+S</kbd> kick / snare clicks</td><td><kbd>X</kbd> / <kbd>Del</kbd> delete selected</td><td><kbd>I</kbd> next check issue</td></tr>
     <tr><td><kbd>B</kbd> band solo full → low → mid</td><td><kbd>←</kbd> <kbd>→</kbd> move one grid 16th, <kbd>Shift</kbd> 1 ms off the grid (no selection: pan)</td><td><kbd>+</kbd> / <kbd>−</kbd> zoom, <kbd>0</kbd> whole track, <kbd>Z</kbd> 1 s zoom ↔ back</td></tr>
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
-    <tr><td><kbd>J</kbd> next suspect bar, <kbd>P</kbd> next pattern break, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
+    <tr><td><kbd>J</kbd> next suspect bar, <kbd>P</kbd> next pattern break, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td><kbd>M</kbd> add a section marker on the nearest bar (<kbd>Shift+M</kbd>: exactly there)</td></tr>
     <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear; <kbd>Ctrl+C</kbd> copy the selection, <kbd>Ctrl+V</kbd> paste at the cursor (right after a copy: behind it; again: continue)</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
-    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space, the ruler, or <kbd>Alt</kbd>+drag anywhere = region, snapped to quarter notes (selects its hits; in a lane, that lane's drum only, and Copy/Paste then work on that drum only; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add (<kbd>Shift</kbd>: exactly there, off the grid) · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
+    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space, the ruler, or <kbd>Alt</kbd>+drag anywhere = region, snapped to quarter notes (selects its hits; in a lane, that lane's drum only, and Copy/Paste then work on that drum only; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add (<kbd>Shift</kbd>: exactly there, off the grid) · in the sections lane: double-click = add a marker on the nearest bar (<kbd>Shift</kbd>: exactly), click a marker = choose its type, drag = move it by bars (<kbd>Shift</kbd>: free) · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
   </table>
 </div></div>
 <div id="tracks">
@@ -238,7 +250,7 @@
     <strong>Tracks</strong><span class="dim" id="tracks-sum"></span><span class="spacer"></span><button id="btn-tracks-close">Close (Esc)</button>
   </div>
   <table>
-    <thead><tr><th>#</th><th>track</th><th>reviewed</th><th title="The share of the track's suspect bars (red and amber) left to check: all of them until the track is marked reviewed">suspect left</th><th>labels</th><th class="k">kicks</th><th class="s">snares</th><th title="1 − mean per-class F-measure (±50 ms) between the two best automatic label sets: higher = they disagree more, review first">seed disagreement</th><th>published</th><th>updated</th></tr></thead>
+    <thead><tr><th>#</th><th>track</th><th>reviewed</th><th title="The share of the track's suspect bars (red and amber) left to check: all of them until the track is marked reviewed">suspect left</th><th>labels</th><th class="k">kicks</th><th class="s">snares</th><th class="sec" title="Section markers on the track; ✓ once its sections are marked reviewed">sections</th><th title="1 − mean per-class F-measure (±50 ms) between the two best automatic label sets: higher = they disagree more, review first">seed disagreement</th><th>published</th><th>updated</th></tr></thead>
     <tbody id="tracks-body"></tbody>
   </table>
   <p class="dim">Sorted by work left: tracks with suspect bars to check, most left first; then the other unfinished tracks by seed disagreement; finished ones last. A track is done once it's marked reviewed.</p>
@@ -377,19 +389,20 @@ const MIN_VIEW = 0.2, DEFAULT_VIEW = 6;
 const DUP_WIN = 0.020;         // same-class hits closer than this are flagged
 const EXP_WIN = 0.030;         // an expected-hit marker hides when a label of its class is this close
 const LANES = [
-  { id: "ruler", h: 18 }, { id: "spec", h: 72 }, { id: "wave", h: 90 },
+  { id: "ruler", h: 18 }, { id: "sec", h: 18 }, { id: "spec", h: 72 }, { id: "wave", h: 90 },
   { id: "kick", h: 84 }, { id: "snare", h: 84 }, { id: "sus", h: 12 }, { id: "rev", h: 12 },
 ];
 let y0 = 0; for (const l of LANES) { l.y = y0; y0 += l.h; }
 const STACK_H = y0;
 const LANE = Object.fromEntries(LANES.map(l => [l.id, l]));
-const COL = { kick: "#ff9f1c", snare: "#3ec5ff", hihat: "#9aa0ad", sel: "#ffffff", rev: "#2bb673", unrev: "#5a2a2a", play: "#ff4d6d", cursor: "#ffd75e", high: "#e5484d", medium: "#e0a800", note: "#b48cff" };
+const COL = { kick: "#ff9f1c", snare: "#3ec5ff", hihat: "#9aa0ad", sel: "#ffffff", rev: "#2bb673", unrev: "#5a2a2a", play: "#ff4d6d", cursor: "#ffd75e", high: "#e5484d", medium: "#e0a800", note: "#b48cff", section: "#ff7ad9" };
 
 const $ = (id) => document.getElementById(id);
 const S = {
   tracks: [], stem: null, meta: null,
   buf: null, sr: 44100, duration: 0, ana: null, analyzing: "",
   onsets: [], reviewed: [], sel: new Set(), notes: [],
+  sections: [], secReviewed: false, secSel: null, hoverSec: null,
   undo: [], redo: [], clip: null,
   view: { start: 0, dur: DEFAULT_VIEW }, prevZoom: null,
   cursor: 0, region: null, regionLane: null, hover: null, hoverHit: null, hoverExp: null, drag: null, flash: null,
@@ -595,6 +608,97 @@ $("note-range-use").onclick = () => { const r = selectionRange(); if (!r) return
 $("note-range-clear").onclick = () => { NF.range = null; renderNoteRange(); };
 $("note-text").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveNote(); } else if (e.key === "Escape") { e.preventDefault(); closeNoteForm(); } });
 
+// ---------------------------------------------------------------- section markers (shared, published with the labels)
+// Where the track's sections and phrases start: a time and a type (null: a phrase change inside the current
+// section, shown as "phrase"). They live in the sections lane under the time ruler, are edited like hits
+// (edit(): undoable, synced as section_* operations) and land on the nearest bar line of the track's fitted
+// grid unless Shift is held. An API without them (no "sections" in /api/track) means they're off.
+const SECTION_TYPES = ["intro", "build", "drop", "breakdown", "outro", "other"];
+const SEC_SAME = 0.0005;  // two markers closer than this are on the same spot: one per spot
+const SEC_FONT = "bold 10px system-ui, sans-serif";
+const MEAS = document.createElement("canvas").getContext("2d");
+function sectionsOk() { return !!(S.meta && Array.isArray(S.meta.sections)); }
+function secName(ty) { return ty || "phrase"; }
+function sortSections() { S.sections.sort((a, b) => a.time - b.time); }
+function trackGrid() { return (S.meta && S.meta.suspect && S.meta.suspect.grid) || null; }
+function barLen(gr) { return gr.beat_s / 4 * gr.slots_per_bar; }
+// The nearest bar line of the track's grid (whatever the toolbar's hit grid says: that one is for hits).
+function barLine(t) { const gr = trackGrid(); if (!gr) return clamp(t, 0, S.duration); const b = barLen(gr); return clamp(gr.origin_s + Math.round((t - gr.origin_s) / b) * b, 0, S.duration); }
+function barNo(t) { const gr = trackGrid(); return gr ? Math.round((t - gr.origin_s) / barLen(gr)) + 1 : null; }
+function secPlace(t, free) { return +(free ? clamp(t, 0, S.duration) : barLine(t)).toFixed(4); }
+function sectionAt(t, exceptId) { return S.sections.find(m => m.id !== exceptId && Math.abs(m.time - t) < SEC_SAME) || null; }
+function selectedSection() { return S.secSel ? S.sections.find(m => m.id === S.secSel) || null : null; }
+function selectSection(id) { S.secSel = id; if (id) S.sel.clear(); drawAll(); updateInfo(); }
+function addSection(t, free) {
+  if (!S.duration) return;
+  if (!sectionsOk()) return toast("section markers need the updated reviewer server: reload in a few minutes");
+  if (viewOnly()) return;
+  const time = secPlace(t, free), there = sectionAt(time);
+  if (there) { selectSection(there.id); return toast(`there's already a section marker at ${fmtTime(time)}: pick its type, or drag it`); }
+  const id = newId();
+  edit(() => { S.sections.push({ id, time, type: null }); });
+  selectSection(id);
+  const bar = barNo(time);
+  toast(`section marker at ${fmtTime(time)}${free || bar === null ? "" : ` (bar ${bar})`}: pick what starts here`);
+}
+function setSectionType(id, type) {
+  const m = S.sections.find(x => x.id === id); if (!m) return;
+  if (m.type !== type) edit(() => { m.type = type; });
+  selectSection(null);
+  toast(`${secName(type)} at ${fmtTime(m.time)}`);
+}
+function deleteSection(id) {
+  const m = S.sections.find(x => x.id === id); if (!m) return;
+  edit(() => { S.sections = S.sections.filter(x => x.id !== id); });
+  S.secSel = null; drawAll(); updateInfo(); toast(`deleted the ${secName(m.type)} marker at ${fmtTime(m.time)}`);
+}
+function toggleSectionsReviewed() {
+  if (!S.duration) return;
+  if (!sectionsOk()) return toast("section markers need the updated reviewer server: reload in a few minutes");
+  const on = !S.secReviewed;
+  edit(() => { S.secReviewed = on; });
+  toast(on ? `sections marked reviewed (${plural(S.sections.length, "marker")}): everyone sees it` : "sections no longer marked reviewed");
+}
+function updateSectionButtons() {
+  const ok = sectionsOk() && !!S.duration, b = $("btn-sections-reviewed");
+  $("btn-section").disabled = !ok; b.disabled = !ok;
+  b.textContent = S.secReviewed ? "✓ Sections reviewed" : "Mark sections reviewed";
+  b.classList.toggle("sec-done", !!S.secReviewed);
+  b.title = !sectionsOk() && S.meta ? "Section markers need the updated reviewer server: reload in a few minutes"
+    : S.secReviewed ? "This track's section markers are marked reviewed. Click to take the mark off" : "Mark this track's section markers reviewed: your final word on them, separate from the drums";
+}
+function secFlag(m) { MEAS.font = SEC_FONT; return { x: Math.round(t2x(m.time)) + 0.5, w: Math.ceil(MEAS.measureText(secName(m.type)).width) + 8 }; }
+function hitSection(x, lane) {  // in the sections lane: inside a flag (the topmost), else the nearest flag pole within HIT_PX
+  if (lane !== "sec" || !S.duration) return null;
+  let inFlag = null, best = null, bd = HIT_PX + 1;
+  for (const m of S.sections) {
+    const f = secFlag(m), d = Math.abs(f.x - x);
+    if (x >= f.x && x <= f.x + f.w) inFlag = m;
+    if (d < bd) { bd = d; best = m; }
+  }
+  return inFlag || best;
+}
+function buildSecPop() {
+  const pop = $("sec-pop");
+  for (const ty of [...SECTION_TYPES, null]) {
+    const b = document.createElement("button"); b.textContent = secName(ty); b.dataset.type = ty || "";
+    b.title = ty ? `a ${ty} starts here` : "a phrase change inside the current section";
+    b.onclick = (e) => { e.currentTarget.blur(); cvOv.focus(); if (S.secSel) setSectionType(S.secSel, ty); };
+    pop.appendChild(b);
+  }
+  const del = document.createElement("button"); del.textContent = "✕"; del.className = "del"; del.title = "Delete this marker (X)";
+  del.onclick = (e) => { e.currentTarget.blur(); cvOv.focus(); if (S.secSel) deleteSection(S.secSel); };
+  pop.appendChild(del);
+}
+function positionSecPop() {  // the type picker sits under the selected marker while it's on screen
+  const pop = $("sec-pop"), m = selectedSection();
+  if (!m || !S.duration || (S.drag && S.drag.kind === "section") || m.time < S.view.start || m.time > S.view.start + S.view.dur) { pop.style.display = "none"; return; }
+  pop.style.display = "flex";
+  for (const b of pop.children) b.classList.toggle("on", "type" in b.dataset && (b.dataset.type || null) === m.type);
+  pop.style.left = clamp(t2x(m.time) - 8, 0, Math.max(0, W - pop.offsetWidth)) + "px";
+  pop.style.top = (LANE.sec.y + LANE.sec.h + 2) + "px";
+}
+
 // ---------------------------------------------------------------- canvases & view
 const cvMain = $("main"), cvOv = $("overlay"), cvOver = $("overview");
 let W = 800, DPR = 1;
@@ -652,6 +756,7 @@ function drawMain() {
   drawWave(g);
   drawSuspect(g);
   drawReviewed(g);
+  drawSections(g);
   if (S.region) {
     const x0 = t2x(S.region[0]), x1 = t2x(S.region[1]), d = S.drag;
     const rl = d && d.kind === "region" ? (d.lane === "kick" || d.lane === "snare" ? d.lane : null) : S.regionLane;
@@ -671,6 +776,7 @@ function drawMain() {
     g.fillStyle = COL.snare; g.fillText(`SNARE  ${b.mid[0]}–${b.mid[1] / 1000} kHz${$("show-hats").checked ? "   · hihat ticks (read-only) on top" : ""}`, 4, LANE.snare.y + 10);
   }
   g.fillStyle = "#8a90a0"; g.fillText("reviewed", W - 50, LANE.rev.y + 10);
+  drawSectionFlags(g);  // on top of the captions
   if (susBars().length) g.fillText("suspect", W - 50, LANE.sus.y + 10);
 }
 
@@ -799,6 +905,32 @@ function drawNotes(g) {
   }
   g.globalAlpha = 1;
 }
+function drawSections(g) {  // a faint line down through the lanes from each marker
+  const v0 = S.view.start - 0.05, v1 = S.view.start + S.view.dur + 0.05, top = LANE.sec.y + LANE.sec.h;
+  g.strokeStyle = COL.section; g.lineWidth = 1;
+  for (const m of S.sections) {
+    if (m.time < v0 || m.time > v1) continue;
+    const x = Math.round(t2x(m.time)) + 0.5;
+    g.globalAlpha = m.id === S.secSel ? 0.75 : m.type ? 0.38 : 0.2;
+    g.beginPath(); g.moveTo(x, top); g.lineTo(x, STACK_H); g.stroke();
+  }
+  g.globalAlpha = 1;
+}
+function drawSectionFlags(g) {  // the flags in the sections lane: typed ones solid, phrase changes faint
+  const L = LANE.sec;
+  g.font = "10px system-ui, sans-serif"; g.fillStyle = "#8a90a0";
+  if (sectionsOk()) g.fillText(S.secReviewed ? "sections ✓ reviewed" : "sections", W - (S.secReviewed ? 104 : 50), L.y + 12);
+  g.font = SEC_FONT;
+  for (const m of S.sections) {
+    if (m.time < S.view.start - 1 || m.time > S.view.start + S.view.dur) continue;
+    const f = secFlag(m), sel = m.id === S.secSel;
+    g.globalAlpha = m.type ? 1 : 0.55;
+    g.fillStyle = COL.section; g.fillRect(f.x - 1, L.y + 1, 2, L.h - 2); g.fillRect(f.x, L.y + 2, f.w, L.h - 6);
+    g.globalAlpha = 1; g.fillStyle = "#1a0f18"; g.fillText(secName(m.type), f.x + 4, L.y + 12);
+    if (sel) { g.strokeStyle = "#ffffff"; g.lineWidth = 1.5; g.strokeRect(f.x - 1, L.y + 1.5, f.w + 1, L.h - 5); g.lineWidth = 1; }
+  }
+  g.globalAlpha = 1;
+}
 function drawSuspect(g) {
   const L = LANE.sus, v0 = S.view.start, v1 = S.view.start + S.view.dur;
   for (const b of susBars()) {
@@ -857,10 +989,21 @@ function drawOverlay() {
   const g = cvOv.getContext("2d"); g.setTransform(DPR, 0, 0, DPR, 0, 0); g.clearRect(0, 0, W, STACK_H);
   // The grabbable marker under the mouse, recomputed on every redraw (not only on mousemove), so a
   // delete, class swap, undo/redo or zoom never leaves a stale highlight or grab cursor behind.
+  S.hoverSec = S.duration && S.hover && !S.drag ? hitSection(S.hover.x, S.hover.lane) : null;
   S.hoverHit = S.duration && S.hover && !S.drag ? hitMarker(S.hover.x, S.hover.lane) : null;
   S.hoverExp = S.duration && S.hover && !S.drag && !S.hoverHit ? hitExpected(S.hover.x, S.hover.lane) : null;
-  if (!S.drag) cvOv.style.cursor = S.hoverHit ? "grab" : S.hoverExp ? "pointer" : "crosshair";
+  if (!S.drag) cvOv.style.cursor = S.hoverHit || S.hoverSec ? "grab" : S.hoverExp ? "pointer" : "crosshair";
+  positionSecPop();
   if (!S.duration) return;
+  if (S.hoverSec) {
+    const f = secFlag(S.hoverSec), L = LANE.sec;
+    g.strokeStyle = "#ffffff"; g.lineWidth = 1.5; g.strokeRect(f.x - 1, L.y + 1.5, f.w + 1, L.h - 5); g.lineWidth = 1;
+    if (S.hoverSec.id !== S.secSel) { g.font = "10px system-ui, sans-serif"; g.fillStyle = "#ffffff"; g.fillText("click: its type · drag: move by bars (Shift: free) · X deletes", f.x + f.w + 6, L.y + 12); }
+  } else if (S.hover && S.hover.lane === "sec" && !S.drag && sectionsOk()) {  // where M or a double-click would put one
+    const t = secPlace(S.hover.t, S.hover.shift), x = Math.round(t2x(t)) + 0.5, L = LANE.sec;
+    g.strokeStyle = COL.section; g.globalAlpha = 0.7; g.setLineDash([2, 2]); g.beginPath(); g.moveTo(x, L.y + 1); g.lineTo(x, L.y + L.h - 1); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+    g.font = "10px system-ui, sans-serif"; g.fillStyle = "#cfd3dc"; g.fillText(`M or double-click: a section marker here${S.hover.shift ? " (exactly)" : barNo(t) === null ? "" : ` (bar ${barNo(t)})`}`, x + 4, L.y + 12);
+  }
   if (S.hoverHit && !S.drag) {
     const o = S.hoverHit, L = LANE[o.type], x = Math.round(t2x(o.time)) + 0.5;
     g.strokeStyle = "#ffffff"; g.globalAlpha = 0.9; g.lineWidth = 3;
@@ -915,6 +1058,9 @@ function drawOverview() {
     g.fillStyle = COL[b.tier]; g.globalAlpha = barReviewed(b) ? 0.25 : 0.95;
     g.fillRect(ox(b.start), 26, Math.max(1, ox(b.end) - ox(b.start)), 4);
   }
+  g.globalAlpha = 1;
+  g.fillStyle = COL.section;
+  for (const m of S.sections) { g.globalAlpha = m.type ? 0.95 : 0.45; g.fillRect(Math.round(ox(m.time)), 3, 2, 22); }
   g.globalAlpha = 1;
   g.fillStyle = COL.note;
   for (const n of S.notes) if (n.range) { g.fillRect(ox(n.range[0]), 0, Math.max(2, ox(n.range[1]) - ox(n.range[0])), 3); }
@@ -974,10 +1120,11 @@ function findIssues() {
 
 // ---------------------------------------------------------------- editing (every change goes through edit())
 // The cursor and selection ride along, so undoing a paste puts the paste point back with the labels.
-function snapshot() { return { onsets: S.onsets.map(o => ({ ...o })), reviewed: S.reviewed.map(r => r.slice()), cursor: S.cursor, region: S.region ? S.region.slice() : null, anchor: S.regionAnchor }; }
+function snapshot() { return { onsets: S.onsets.map(o => ({ ...o })), reviewed: S.reviewed.map(r => r.slice()), sections: S.sections.map(m => ({ ...m })), secReviewed: S.secReviewed, cursor: S.cursor, region: S.region ? S.region.slice() : null, anchor: S.regionAnchor }; }
 function checkpoint() { S.undo.push(snapshot()); if (S.undo.length > 500) S.undo.shift(); S.redo = []; }
-function restore(st) { S.onsets = st.onsets.map(o => ({ ...o })); S.reviewed = st.reviewed.map(r => r.slice()); if (st.cursor !== undefined) { S.cursor = st.cursor; S.region = st.region ? st.region.slice() : null; S.regionAnchor = st.anchor ?? null; } const ids = new Set(S.onsets.map(o => o.id)); for (const id of [...S.sel]) if (!ids.has(id)) S.sel.delete(id); }
-function edited() { sortOnsets(); scheduleSync(); drawAll(); updateInfo(); }
+function restore(st) { S.onsets = st.onsets.map(o => ({ ...o })); S.reviewed = st.reviewed.map(r => r.slice()); if (st.cursor !== undefined) { S.cursor = st.cursor; S.region = st.region ? st.region.slice() : null; S.regionAnchor = st.anchor ?? null; } const ids = new Set(S.onsets.map(o => o.id)); for (const id of [...S.sel]) if (!ids.has(id)) S.sel.delete(id);
+  S.sections = st.sections.map(m => ({ ...m })); S.secReviewed = st.secReviewed; if (!selectedSection()) S.secSel = null; }
+function edited() { sortOnsets(); sortSections(); scheduleSync(); drawAll(); updateInfo(); }
 function viewOnly() { if (!(S.meta && S.meta.error)) return false; toast("editing is off for this track: " + S.meta.error, 5000); return true; }
 function edit(fn) { if (viewOnly()) return; checkpoint(); fn(); edited(); }
 function undo() { if (viewOnly()) return; if (!S.undo.length) return toast("nothing to undo"); S.redo.push(snapshot()); restore(S.undo.pop()); edited(); }
@@ -1084,7 +1231,7 @@ function pastePattern() {
   const which = classes.length === 2 ? "labels" : `${classes[0]}s`;
   toast(`pasted ${beatsText(B - A)} at ${fmtTime(A)}: ${removed} ${which} replaced by ${add.length} · Ctrl+V again continues behind it`, 3500);
 }
-function deleteSelected() { if (!S.sel.size) return toast("nothing selected"); const n = S.sel.size; edit(() => { S.onsets = S.onsets.filter(o => !S.sel.has(o.id)); S.sel.clear(); }); toast(`deleted ${n}`); }
+function deleteSelected() { if (S.secSel && !S.sel.size) return deleteSection(S.secSel); if (!S.sel.size) return toast("nothing selected"); const n = S.sel.size; edit(() => { S.onsets = S.onsets.filter(o => !S.sel.has(o.id)); S.sel.clear(); }); toast(`deleted ${n}`); }
 // Re-snap the whole track: every hit to its nearest grid 16th, then its attack (placeTime). Two hits of one
 // class that land within DUP_WIN of each other become one (the one nearer its old time stays). One edit:
 // undoable, synced like any other.
@@ -1298,6 +1445,7 @@ function renderTracks() {
       t.label_source === "human" ? '<span class="badge human">human</span>' : t.label_source === "none" ? '<span class="badge empty">none</span>'
         : `<span class="badge ${seedBad(t.label_source) ? "bad" : "seed"}">${escapeHtml(seedLabel(t.label_source))}</span>`,
       String(t.counts.kick), String(t.counts.snare),
+      t.sections === undefined ? '<span class="dim">—</span>' : `${t.sections}${t.sections_reviewed ? ' <span class="ok" title="sections reviewed">✓</span>' : ""}`,
       t.disagreement === null ? '<span class="dim">—</span>' : t.disagreement.toFixed(3),
       trackStatus(t),
       t.updated ? t.updated.replace("T", " ").slice(0, 16) : "",
@@ -1322,13 +1470,15 @@ async function openTrack(stem) {
   stopPlayback(true);
   let meta;
   try { meta = await api(`/api/track?stem=${encodeURIComponent(stem)}`); } catch (e) { return toast(`open failed: ${e.message}`, 5000); }
-  Object.assign(S, { stem, meta, buf: null, ana: null, duration: 0, onsets: [], reviewed: [], sel: new Set(), undo: [], redo: [], clip: null, region: null, regionLane: null, regionAnchor: null, cursor: 0, lastSnap: null, issueIdx: -1 });
+  Object.assign(S, { stem, meta, buf: null, ana: null, duration: 0, onsets: [], reviewed: [], sel: new Set(), secSel: null, undo: [], redo: [], clip: null, region: null, regionLane: null, regionAnchor: null, cursor: 0, lastSnap: null, issueIdx: -1 });
   S.view = { start: 0, dur: DEFAULT_VIEW };
   history.replaceState(null, "", `#${encodeURIComponent(stem)}`);
   S.onsets = (meta.onsets || []).map(o => ({ id: o.id, time: +o.time, type: o.type }));
   sortOnsets();
   S.reviewed = mergeRanges(meta.reviewed_ranges || []);
   S.notes = (meta.notes || []).map(n => ({ id: n.id, text: n.text, range: n.range ? [n.range[0], n.range[1]] : null }));
+  S.sections = (meta.sections || []).map(m => ({ id: m.id, time: +m.time, type: m.type || null })); sortSections();
+  S.secReviewed = meta.sections_reviewed === true;
   syncReset(meta); closeNoteForm(); renderNotes();
   $("trackname").textContent = stem;
   const badge = $("seedbadge"); badge.style.display = "";
@@ -1382,12 +1532,14 @@ function runAnalysis(stem) {
 const TAB = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 let hitSeq = 0;
 function newId() { return `${TAB}-${(++hitSeq).toString(36)}`; }
-const SY = { rev: 0, known: new Map(), knownRanges: [], knownNotes: new Map(), sending: false, timer: null, pulling: false, published: null, unpublished: false, held: null, error: "" };
+const SY = { rev: 0, known: new Map(), knownRanges: [], knownNotes: new Map(), knownSecs: new Map(), knownSecRev: false, sending: false, timer: null, pulling: false, published: null, unpublished: false, held: null, error: "" };
 function syncReset(meta) {
   SY.rev = meta.rev || 0; SY.error = "";
   SY.known = new Map((meta.onsets || []).map(o => [o.id, { time: +o.time, type: o.type }]));
   SY.knownRanges = mergeRanges(meta.reviewed_ranges || []);
   SY.knownNotes = new Map((meta.notes || []).map(n => [n.id, { text: n.text, range: n.range || null }]));
+  SY.knownSecs = new Map((meta.sections || []).map(m => [m.id, { time: +m.time, type: m.type || null }]));
+  SY.knownSecRev = meta.sections_reviewed === true;
   SY.published = meta.published; SY.unpublished = meta.unpublished; SY.held = meta.held || null;
 }
 function rangeMinus(A, B) {  // the parts of ranges A not covered by ranges B
@@ -1415,11 +1567,31 @@ function diffOps() {
       else if (k.text !== n.text || !sameRange(k.range, n.range)) ops.push({ op: "note_edit", id: n.id, text: n.text, range: n.range });
     }
   }
+  if (sectionsOk()) {
+    const curS = new Map(S.sections.map(m => [m.id, m]));
+    for (const id of SY.knownSecs.keys()) if (!curS.has(id)) ops.push({ op: "section_del", id });
+    for (const m of S.sections) {
+      const k = SY.knownSecs.get(m.id), t = +m.time.toFixed(4);
+      if (!k) ops.push({ op: "section_add", id: m.id, time: t, type: m.type });
+      else { if (Math.abs(k.time - t) > 5e-5) ops.push({ op: "section_move", id: m.id, time: t }); if (k.type !== m.type) ops.push({ op: "section_type", id: m.id, type: m.type }); }
+    }
+    if (S.secReviewed !== SY.knownSecRev) ops.push({ op: "sections_reviewed", on: S.secReviewed });
+  }
   return ops.filter(o => o.op !== "review" || o.b > o.a);
 }
 function syncPending() { return !!S.meta && !S.meta.error && (SY.sending || diffOps().length > 0); }
-function applyOp(st, op) {  // st: { onsets: [...], reviewed: [...] }: one operation, in place
+function isSecOp(op) { return op.op.startsWith("section"); }  // section_* and sections_reviewed
+function applySection(st, op) {  // st: { sections: [...], secReviewed }: one section operation, in place
+  if (op.op === "sections_reviewed") { st.secReviewed = op.on; return; }
+  const i = st.sections.findIndex(m => m.id === op.id);
+  if (op.op === "section_del") { if (i >= 0) st.sections.splice(i, 1); return; }
+  if (op.op === "section_add") { if (i >= 0) Object.assign(st.sections[i], { time: op.time, type: op.type }); else st.sections.push({ id: op.id, time: op.time, type: op.type }); return; }
+  if (i < 0) return;
+  if (op.op === "section_move") st.sections[i].time = op.time; else if (op.op === "section_type") st.sections[i].type = op.type;
+}
+function applyOp(st, op) {  // st: { onsets: [...], reviewed: [...], sections?, secReviewed? }: one operation, in place
   if (op.op.startsWith("note_")) return;  // notes aren't labels: never in an undo snapshot
+  if (isSecOp(op)) { if (st.sections) applySection(st, op); return; }  // section markers are (undo covers them)
   if (op.op === "review") {
     if (op.on) st.reviewed = mergeRanges([...st.reviewed, [op.a, op.b]]); else st.reviewed = rangeMinus(st.reviewed, [[op.a, op.b]]);
     return;
@@ -1439,6 +1611,10 @@ function applyNote(notes, op) {  // one note operation on a list of notes, in pl
   if ("range" in op) notes[i].range = op.range || null;
 }
 function knownApply(op) {
+  if (isSecOp(op)) {
+    const st = { sections: [...SY.knownSecs].map(([id, k]) => ({ id, ...k })), secReviewed: SY.knownSecRev }; applySection(st, op);
+    SY.knownSecs = new Map(st.sections.map(m => [m.id, { time: m.time, type: m.type }])); SY.knownSecRev = st.secReviewed; return;
+  }
   if (op.op.startsWith("note_")) {
     const list = [...SY.knownNotes].map(([id, k]) => ({ id, ...k })); applyNote(list, op);
     SY.knownNotes = new Map(list.map(n => [n.id, { text: n.text, range: n.range }])); return;
@@ -1482,6 +1658,8 @@ async function pullOps() {
       S.onsets = m.onsets.map(o => ({ id: o.id, time: +o.time, type: o.type })); sortOnsets();
       S.reviewed = mergeRanges(m.reviewed_ranges || []); S.undo = []; S.redo = []; S.sel.clear();
       S.notes = (m.notes || []).map(n => ({ id: n.id, text: n.text, range: n.range || null })); closeNoteForm();
+      S.sections = (m.sections || []).map(x => ({ id: x.id, time: +x.time, type: x.type || null })); sortSections();
+      S.secReviewed = m.sections_reviewed === true; S.secSel = null;
       syncReset(m); renderNotes(); drawAll(); updateInfo(); toast("this track was reloaded from the server"); return;
     }
     let changed = false, notesChanged = false;
@@ -1492,6 +1670,17 @@ async function pullOps() {
         const mineN = (!!k !== !!n) || (k && n && (k.text !== n.text || !sameRange(k.range, n.range)));
         knownApply(op);
         if (!mineN) { applyNote(S.notes, op); notesChanged = true; }
+        continue;
+      }
+      if (isSecOp(op)) {  // like hits: a marker (or the flag) we've changed but not sent yet keeps our version
+        if (!sectionsOk()) continue;  // sections are off for this server
+        const mineS = op.op === "sections_reviewed" ? S.secReviewed !== SY.knownSecRev
+          : (() => { const k = SY.knownSecs.get(op.id), m = S.sections.find(x => x.id === op.id); return (!!k !== !!m) || (k && m && (Math.abs(k.time - m.time) > 5e-5 || k.type !== m.type)); })();
+        knownApply(op);
+        if (mineS) continue;
+        const st = { sections: S.sections, secReviewed: S.secReviewed }; applySection(st, op); S.secReviewed = st.secReviewed;
+        if (by !== TAB) for (const snap of [...S.undo, ...S.redo]) applyOp(snap, op);
+        changed = true;
         continue;
       }
       // Every operation goes through here in the server's order, our own included: then a slower
@@ -1511,7 +1700,7 @@ async function pullOps() {
     }
     SY.rev = r.rev;
     if (notesChanged) { renderNotes(); if (NF.open && NF.id && !S.notes.some(n => n.id === NF.id)) { closeNoteForm(); toast("someone deleted the note you were editing"); } if (!changed) drawAll(); }
-    if (changed) { sortOnsets(); for (const id of [...S.sel]) if (!S.onsets.some(o => o.id === id)) S.sel.delete(id); drawAll(); updateInfo(); }
+    if (changed) { sortOnsets(); sortSections(); for (const id of [...S.sel]) if (!S.onsets.some(o => o.id === id)) S.sel.delete(id); if (!selectedSection()) S.secSel = null; drawAll(); updateInfo(); }
     else updateStatus();
   } catch (e) { /* offline for a moment: the next pull catches up */ } finally { SY.pulling = false; }
 }
@@ -1532,11 +1721,14 @@ function updateInfo() {
   const nk = S.onsets.filter(o => o.type === "kick").length, ns = S.onsets.length - nk;
   $("counts").innerHTML = `<span class="k">${nk} kicks</span> · <span class="s">${ns} snares</span>`;
   const sf = S.meta.started_from || {};
-  updateReviewButton();
-  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}${S.meta.suspect && S.meta.suspect.grid ? `<br>beat grid: ${S.meta.suspect.grid.bpm.toFixed(1)} BPM (G)` : ""}`;
+  if (S.sel.size && S.secSel) { S.secSel = null; drawAll(); }  // a marker or hits are selected, never both
+  updateReviewButton(); updateSectionButtons();
+  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}${S.meta.suspect && S.meta.suspect.grid ? `<br>beat grid: ${S.meta.suspect.grid.bpm.toFixed(1)} BPM (G)` : ""}${sectionsOk() ? `<br><span class="sec">sections:</span> ${plural(S.sections.length, "marker")} · ${S.secReviewed ? '<b class="ok">reviewed</b>' : "not reviewed yet"}` : ""}`;
   const sel = selected();
   let si = sel.length ? `${sel.length} selected` : "none · Tab selects the next hit";
   if (sel.length === 1) { const o = sel[0], s = snapTime(o.time, o.type); si = `<span class="${o.type[0]}">${o.type}</span> @ ${o.time.toFixed(4)} s<br>onset peak: ${s === null ? "none within ±25 ms" : fmtMs(s - o.time) + " (N snaps)"}`; }
+  const sm = selectedSection();
+  if (sm) { const bn = barNo(sm.time); si = `<span class="sec">section marker:</span> <b>${secName(sm.type)}</b> @ ${fmtTime(sm.time)}${bn === null ? "" : ` · bar ${bn}`}<br><span class="dim">pick its type on it · drag to move · X deletes</span>`; }
   if (S.region) si += `<br>region ${fmtTime(S.region[0])} – ${fmtTime(S.region[1])} (${((S.region[1] - S.region[0])).toFixed(3)} s)`;
   if (S.clip) si += `<br>copied: ${clipText(S.clip)} · Ctrl+V pastes at the cursor`;
   if (S.lastSnap) si += `<br><span class="dim">last: ${escapeHtml(S.lastSnap)}</span>`;
@@ -1602,6 +1794,14 @@ cvOv.addEventListener("mousedown", (e) => {
   if (!S.duration || e.button !== 0) return;
   cvOv.focus();
   if (window.getSelection) window.getSelection().removeAllRanges();  // work on the lanes ends a text selection
+  // A section marker: select it (its type picker shows) and maybe drag it. Anything else deselects it.
+  const sp = evPos(e), sec = e.altKey ? null : hitSection(sp.x, laneAt(sp.y));
+  if (sec) {
+    S.secSel = sec.id; S.sel.clear();
+    S.drag = { kind: "section", x0: sp.x, m: sec, t0: sec.time, moved: false };
+    drawAll(); updateInfo(); e.preventDefault(); return;
+  }
+  S.secSel = null;
   // Alt: a selection starts here even on a hit or a marker (a section's first hit sits on its start).
   const { x, y } = evPos(e), lane = laneAt(y), t = x2t(x), hit = e.altKey ? null : hitMarker(x, lane);
   const ex = hit || e.shiftKey || e.altKey ? null : hitExpected(x, lane);
@@ -1616,10 +1816,13 @@ cvOv.addEventListener("mousedown", (e) => {
 window.addEventListener("mousemove", (e) => {
   if (!S.duration) return;
   const { x, y } = evPos(e), inside = x >= 0 && x <= W && y >= 0 && y <= STACK_H;
-  S.hover = inside ? { x, t: x2t(x), lane: laneAt(y) } : null;
+  S.hover = inside ? { x, t: x2t(x), lane: laneAt(y), shift: e.shiftKey } : null;
   const d = S.drag;
-  if (d && d.kind === "move") cvOv.style.cursor = "grabbing";
-  if (d && d.kind === "move") {
+  if (d && (d.kind === "move" || d.kind === "section")) cvOv.style.cursor = "grabbing";
+  if (d && d.kind === "section") {  // to the nearest bar line; Shift: exactly
+    if (!d.moved && Math.abs(x - d.x0) > 2) { if (viewOnly()) { S.drag = null; drawOverlay(); return; } d.moved = true; checkpoint(); }
+    if (d.moved) { d.m.time = secPlace(d.t0 + (x - d.x0) * S.view.dur / W, e.shiftKey); d.free = e.shiftKey; drawMain(); }
+  } else if (d && d.kind === "move") {
     if (!d.moved && Math.abs(x - d.x0) > 2) { if (viewOnly()) { S.drag = null; drawOverlay(); return; } d.moved = true; checkpoint(); }
     if (d.moved) {
       let dt = (x - d.x0) * S.view.dur / W;
@@ -1638,6 +1841,14 @@ window.addEventListener("mousemove", (e) => {
 });
 window.addEventListener("mouseup", (e) => {
   const d = S.drag; if (!d) return; S.drag = null;
+  if (d.kind === "section") {
+    if (d.moved) {
+      if (sectionAt(d.m.time, d.m.id)) { restore(S.undo.pop()); edited(); toast("there's already a section marker there: this one went back"); }
+      else { edited(); const bn = barNo(d.m.time); toast(`${secName(d.m.type)} moved to ${fmtTime(d.m.time)}${d.free ? " (exactly)" : bn === null ? "" : ` (bar ${bn})`}`); }
+    } else S.cursor = d.m.time;  // a click: selected, its type picker shows
+    $("time").textContent = fmtTime(S.cursor);
+    drawAll(); updateInfo(); return;
+  }
   if (d.kind === "move") {
     if (d.moved) {
       if (!d.free && snapGrid()) { const gr = snapGrid(); for (const o of S.onsets) if (d.orig.has(o.id)) o.time = placeTime(gridLine(o.time, gr), o.type).time; }
@@ -1668,8 +1879,9 @@ window.addEventListener("mouseup", (e) => {
 cvOv.addEventListener("dblclick", (e) => {
   const { x, y } = evPos(e), lane = laneAt(y);
   if (lane === "kick" || lane === "snare") addOnset(x2t(x), lane, e.shiftKey);
+  else if (lane === "sec" && !hitSection(x, lane)) addSection(x2t(x), e.shiftKey);  // on a marker: it's selected
 });
-cvOv.addEventListener("mouseleave", () => { S.hover = null; S.hoverHit = null; drawOverlay(); });
+cvOv.addEventListener("mouseleave", () => { S.hover = null; S.hoverHit = null; S.hoverSec = null; drawOverlay(); });
 cvOv.addEventListener("wheel", (e) => {
   if (!S.duration) return; e.preventDefault();
   const { x } = evPos(e);
@@ -1682,7 +1894,8 @@ cvOver.addEventListener("mousemove", (e) => {
   if (!S.duration) return;
   const b = susAt((e.clientX - cvOver.getBoundingClientRect().left) / W * S.duration);
   const t = (e.clientX - cvOver.getBoundingClientRect().left) / W * S.duration, n = noteAt(t);
-  cvOver.title = [n ? "note: " + n.text : "", b ? suspectWhy(b) + (barReviewed(b) ? " (reviewed)" : "") : ""].filter(Boolean).join("\n") || "The whole track: click to jump";
+  const sm = S.sections.find(m => Math.abs(m.time - t) * W / S.duration <= 3);
+  cvOver.title = [sm ? `section: ${secName(sm.type)} at ${fmtTime(sm.time)}` : "", n ? "note: " + n.text : "", b ? suspectWhy(b) + (barReviewed(b) ? " (reviewed)" : "") : ""].filter(Boolean).join("\n") || "The whole track: click to jump";
 });
 function overviewSeek(e) { const r = cvOver.getBoundingClientRect(), t = (e.clientX - r.left) / W * S.duration; setView(t - S.view.dur / 2); }
 cvOver.addEventListener("mousedown", (e) => { if (!S.duration) return; overviewSeek(e); const mv = (ev) => overviewSeek(ev), up = () => { window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up); }; window.addEventListener("mousemove", mv); window.addEventListener("mouseup", up); });
@@ -1744,7 +1957,8 @@ document.addEventListener("keydown", (e) => {
       break;
     }
     case "Tab": stepSelect(e.shiftKey ? -1 : 1); break;
-    case "Escape": S.sel.clear(); S.region = null; S.regionLane = null; S.regionAnchor = null; drawAll(); updateInfo(); break;
+    case "m": addSection(addPoint(), e.shiftKey); break;
+    case "Escape": S.sel.clear(); S.secSel = null; S.region = null; S.regionLane = null; S.regionAnchor = null; drawAll(); updateInfo(); break;
     case "r": markTrack(!e.shiftKey); break;
     case "j": nextSuspect(); break;
     case "g": toggleChk("show-grid", "beat grid"); drawAll(); break;
@@ -1786,6 +2000,9 @@ $("btn-snap-all").onclick = () => { closeModal("settings"); snapAllButton(); };
 $("btn-break").onclick = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "p" }));
 $("btn-copy").onclick = (e) => { e.currentTarget.blur(); if (S.duration) copyPattern(); };
 $("btn-paste").onclick = (e) => { e.currentTarget.blur(); if (S.duration) pastePattern(); };
+$("btn-section").onclick = (e) => { e.currentTarget.blur(); if (S.duration) addSection(P.playing ? playPos() : S.cursor, false); };
+$("btn-sections-reviewed").onclick = (e) => { e.currentTarget.blur(); toggleSectionsReviewed(); };
+buildSecPop();
 $("show-breaks").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 for (const id of ["rate", "loop", "band"]) $(id).addEventListener("change", (e) => { e.target.blur(); restartIfPlaying(); });
 $("ref").addEventListener("change", (e) => { e.target.blur(); drawMain(); });

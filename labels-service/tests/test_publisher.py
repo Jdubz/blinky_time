@@ -288,6 +288,47 @@ def test_notes_are_published_with_the_labels(env):
     assert "notes" not in json.loads(env.app.export()["tracks"][A])  # deleting the last one drops the key
 
 
+def test_sections_are_published_with_the_labels(env):
+    env.edit("a", {"op": "section_add", "id": "tab-aaaa-s1", "time": 4.0, "type": "drop"},
+             {"op": "section_add", "id": "tab-aaaa-s2", "time": 0.0, "type": "intro"})
+    out = env.publish()  # a markers-only edit is an edit: the track's file carries them
+    doc = json.loads(out["tracks"][A])
+    assert doc["sections"] == [{"time": 0.0, "type": "intro"}, {"time": 4.0, "type": "drop"}]
+    assert doc["sections_reviewed"] is False and len(doc["onsets"]) == 19 and out["held"] == {}
+    env.app.tick()
+    assert env.app.status("a")["unpublished"] is False and env.app.export()["tracks"] == {}
+    env.edit("a", {"op": "sections_reviewed", "on": True})  # the flag alone publishes too
+    out = env.publish()
+    assert json.loads(out["tracks"][A])["sections_reviewed"] is True
+    env.app.tick()
+    assert env.app.export()["tracks"] == {}
+    env.edit("a", {"op": "sections_reviewed", "on": False}, {"op": "section_del", "id": "tab-aaaa-s1"},
+             {"op": "section_del", "id": "tab-aaaa-s2"})
+    doc = json.loads(env.app.export()["tracks"][A])  # deleting the last marker (unreviewed) drops both keys
+    assert "sections" not in doc and "sections_reviewed" not in doc
+
+
+def test_main_with_sections_is_adopted(env):
+    """A file on main with markers (an owner's fix, or the published batch) is what an unedited track opens with."""
+    text = human(env.edm, "a", KICKS[:9])
+    doc = json.loads(text)
+    doc.update(sections_reviewed=True, sections=[{"time": 1.0, "type": "intro"}, {"time": 5.0, "type": "breakdown"}])
+    doc["onsets"].sort(key=lambda o: (o["time"], o["type"]))  # as the service writes them
+    env.app.store.view("a")
+    env.push_to_main({A: dumps_doc(doc)}, "a human file with sections lands from elsewhere")
+    env.app.tick()
+    v = env.app.store.view("a")
+    assert [(m["time"], m["type"]) for m in v["sections"]] == [(1.0, "intro"), (5.0, "breakdown")] and v["sections_reviewed"]
+    assert env.app.store.text("a") == dumps_doc(doc) and not v["edited"]  # round-trips byte for byte
+
+
+def test_a_bad_section_is_held_back(env):
+    env.edit("a", {"op": "section_add", "id": "tab-aaaa-s1", "time": 4.0, "type": "drop"})
+    env.app.store._load("a")["sections"]["tab-aaaa-s1"][1] = "chorus"  # past the op checks somehow
+    out = env.app.export()
+    assert out["tracks"] == {} and any("type must be one of" in p for p in out["held"][A])
+
+
 def test_a_bad_note_is_held_back(env):
     env.edit("a", {"op": "note_add", "id": "tab-aaaa-n1", "text": "fine", "range": None})
     env.app.store._load("a")["notes"]["tab-aaaa-n1"]["text"] = "smuggled\u202e"  # past the op checks somehow

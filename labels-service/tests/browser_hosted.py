@@ -8,8 +8,10 @@ Each person's edit shows up on the other's page within a few seconds, nothing ha
 and the service's export offers the result to the corpus. The suspect strip, Next suspect, the beat
 grid and the expected-hit markers work (a clicked marker becomes a label on both pages; markers are never saved),
 reviewer notes sync between pages and are published with the labels, marking the track reviewed is
-all or nothing and opens a box for a whole-track note, and the page still works against an API that
-doesn't send the suspect map or notes yet.
+all or nothing and opens a box for a whole-track note, section markers are added (M, Shift+M, a
+double-click, the button), typed, dragged by bars, deleted, undone and marked reviewed with the real
+mouse and keyboard and sync and publish, and the page still works against an API that doesn't send
+the suspect map, notes or section markers yet.
 Fails on any page error.
 """
 
@@ -65,9 +67,13 @@ def main() -> None:
                     body = r.json()
                     body.pop("suspect", None)
                     body.pop("notes", None)
+                    body.pop("sections", None)
+                    body.pop("sections_reviewed", None)
                     for t in body.get("tracks", []):
                         t.pop("suspect_s", None)
                         t.pop("suspect_left", None)
+                        t.pop("sections", None)
+                        t.pop("sections_reviewed", None)
                     route.fulfill(response=r, json=body)
                 ctx.route(lambda url: "/api/track?" in url or url.endswith("/api/tracks"), strip)
             page = ctx.new_page()
@@ -309,12 +315,173 @@ def main() -> None:
               f"Alt+drag on a hit makes a selection from there and leaves the hit where it was: {alt}")
 
 
+        # --- section markers, with the real mouse and keyboard; B watches every change.
+        # A marker lands on the nearest bar line of the track's grid; Shift places it exactly. Each step resets
+        # the view first (an add or a paste can scroll it), and reads state only once the page shows it.
+        b_len = a.evaluate("barLen(S.meta.suspect.grid)")
+        t_a = a.evaluate("(() => { const g = S.meta.suspect.grid, b = barLen(g); return g.origin_s + Math.round((S.duration * 0.4 - g.origin_s) / b) * b; })()")
+        sec_y = box["y"] + a.evaluate("LANE.sec.y + LANE.sec.h / 2")
+        secs = "(() => S.sections.map(m => ({ id: m.id, time: m.time, type: m.type })))()"
+        on_b = "(t, ty) => S.sections.some(m => Math.abs(m.time - t) < 1e-3 && m.type === ty)"
+
+        def sx(page, t: float) -> float:
+            return box["x"] + page.evaluate(f"t2x({t})")
+
+        def at(page, t: float):
+            return page.evaluate(f"(() => {{ const m = S.sections.find(m => Math.abs(m.time - {t}) < 1e-3); return m ? {{ id: m.id, time: m.time, type: m.type }} : null; }})()")
+
+        check(a.evaluate("S.sections.length") == 0 and a.locator("#btn-section").is_enabled(), "the track starts with no section markers; Add section is on")
+        a.keyboard.press("Escape")
+        a.evaluate(f"setView({t_a} - 2, 8)")
+        a.mouse.move(sx(a, t_a + 0.3 * b_len), sec_y, steps=2)
+        a.focus("#overlay")
+        a.keyboard.press("m")
+        a.wait_for_function("S.sections.length === 1")
+        m1 = a.evaluate(f"{secs}[0]")
+        check(abs(m1["time"] - t_a) < 1e-3 and m1["type"] is None, f"M at the mouse adds a phrase marker on the nearest bar line: {m1} vs {t_a}")
+        check(a.evaluate(f"S.secSel === {json.dumps(m1['id'])}") and a.locator("#sec-pop").is_visible(), "it's selected, with its type picker showing")
+        a.locator("#sec-pop").get_by_role("button", name="drop", exact=True).click()
+        a.wait_for_function(f"({on_b})({t_a}, 'drop') && S.secSel === null")
+        check(not a.locator("#sec-pop").is_visible(), "picking drop types it and closes the picker")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"({on_b})({t_a}, 'drop')", timeout=15000)
+        check(True, "B sees the drop marker within seconds")
+
+        # Add section (the button) puts one at the cursor, on the nearest bar: place the cursor with a click on the ruler.
+        a.evaluate(f"setView({t_a} + 6 * {b_len}, 8)")
+        a.mouse.click(sx(a, t_a + 8.4 * b_len), box["y"] + a.evaluate("LANE.ruler.y + 9"))
+        check(abs(a.evaluate("S.cursor") - (t_a + 8.4 * b_len)) <= 2 * a.evaluate("S.view.dur / W"), "a click on the ruler places the cursor")
+        a.click("#btn-section")
+        a.wait_for_function("S.sections.length === 2")
+        m2 = at(a, t_a + 8 * b_len)
+        check(m2 is not None and m2["type"] is None, f"Add section puts a marker on the cursor's nearest bar: {a.evaluate(secs)}")
+        a.locator("#sec-pop").get_by_role("button", name="breakdown", exact=True).click()
+        a.wait_for_function(f"({on_b})({t_a} + 8 * {b_len}, 'breakdown')")
+        check(True, "and its picker types it breakdown")
+
+        # Shift+M: exactly at the mouse, off the bar lines.
+        t_f = t_a + 4.37 * b_len
+        a.evaluate(f"setView({t_a} + 2 * {b_len}, 8)")
+        a.mouse.move(sx(a, t_f), sec_y, steps=2)
+        a.keyboard.press("Shift+M")
+        a.wait_for_function("S.sections.length === 3")
+        px_s = a.evaluate("S.view.dur / W")
+        mf = a.evaluate(f"S.sections.find(m => m.time > {t_a} + 4 * {b_len} && m.time < {t_a} + 5 * {b_len}) || null")
+        check(mf is not None and abs(mf["time"] - t_f) <= 2 * px_s and mf["type"] is None,
+              f"Shift+M adds a marker exactly at the mouse, off the bar lines: {mf} vs {t_f}")
+        a.keyboard.press("Escape")
+
+        # A double-click in the sections lane adds one on the nearest bar.
+        a.evaluate(f"setView({t_a} + 10 * {b_len}, 8)")
+        a.mouse.dblclick(sx(a, t_a + 12.3 * b_len), sec_y)
+        a.wait_for_function("S.sections.length === 4")
+        md = at(a, t_a + 12 * b_len)
+        check(md is not None and md["type"] is None, f"a double-click in the sections lane adds a marker on the nearest bar: {a.evaluate(secs)}")
+
+        # Drag it by bars, then with Shift freely. The grab is inside its flag; the view is reset before each drag.
+        def drag(t_from: float, t_to: float, shift: bool = False) -> None:
+            x0 = sx(a, t_from) + 5
+            x1 = x0 + (sx(a, t_to) - sx(a, t_from))
+            a.mouse.move(x0, sec_y, steps=2)
+            if shift:
+                a.keyboard.down("Shift")
+            a.mouse.down()
+            a.mouse.move(x1, sec_y, steps=8)
+            a.mouse.up()
+            if shift:
+                a.keyboard.up("Shift")
+
+        a.evaluate(f"setView({t_a} + 10 * {b_len}, 6 * {b_len})")
+        drag(md["time"], t_a + 13.4 * b_len)
+        a.wait_for_function(f"S.sections.some(m => m.id === {json.dumps(md['id'])} && Math.abs(m.time - ({t_a} + 13 * {b_len})) < 1e-3)")
+        check(len(a.evaluate(secs)) == 4, "dragging a marker moves it to the nearest bar line (the same marker)")
+        a.evaluate(f"setView({t_a} + 10 * {b_len}, 6 * {b_len})")
+        t_s = t_a + 13.55 * b_len
+        drag(t_a + 13 * b_len, t_s, shift=True)
+        px_s = a.evaluate("S.view.dur / W")
+        ms = a.evaluate(f"S.sections.find(m => m.id === {json.dumps(md['id'])})")
+        check(abs(ms["time"] - t_s) <= 2 * px_s, f"Shift+drag moves it freely, off the bar lines: {ms} vs {t_s}")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"S.sections.some(m => m.id === {json.dumps(md['id'])} && Math.abs(m.time - {ms['time']}) < 1e-3)", timeout=15000)
+        check(True, "B sees the moved marker")
+        # A drag onto another marker's spot puts it back: two markers never share one.
+        a.evaluate(f"setView({t_a} + 3 * {b_len}, 7 * {b_len})")
+        drag(mf["time"], t_a + 8.2 * b_len)
+        a.wait_for_function("S.drag === null")
+        check(abs(a.evaluate(f"S.sections.find(m => m.id === {json.dumps(mf['id'])}).time") - mf["time"]) < 1e-6
+              and len(a.evaluate(secs)) == 4, "a drag onto another marker's bar puts the marker back")
+
+        # Select by clicking its flag, then X deletes it; Ctrl+Z brings it back, Ctrl+Shift+Z deletes it again.
+        a.evaluate(f"setView({t_a} + 10 * {b_len}, 6 * {b_len})")
+        a.mouse.click(sx(a, ms["time"]) + 5, sec_y)
+        check(a.evaluate(f"S.secSel === {json.dumps(md['id'])}") and a.locator("#sec-pop").is_visible(), "a click on a marker selects it and shows its picker")
+        a.keyboard.press("x")
+        a.wait_for_function("S.sections.length === 3")
+        check(at(a, ms["time"]) is None, "X deletes the selected marker")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function("S.sections.length === 3", timeout=15000)
+        check(True, "B sees the delete")
+        a.keyboard.press("Control+z")
+        a.wait_for_function(f"S.sections.some(m => m.id === {json.dumps(md['id'])} && Math.abs(m.time - {ms['time']}) < 1e-3)")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"S.sections.some(m => Math.abs(m.time - {ms['time']}) < 1e-3)", timeout=15000)
+        check(True, "Ctrl+Z brings the marker back, for B too")
+        a.keyboard.press("Control+Shift+z")
+        a.wait_for_function("S.sections.length === 3")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function("S.sections.length === 3", timeout=15000)
+        check(True, "Ctrl+Shift+Z deletes it again, for B too")
+        # Undo covers a type change.
+        a.evaluate(f"setView({t_a} + 6 * {b_len}, 6 * {b_len})")
+        a.mouse.click(sx(a, t_a + 8 * b_len) + 5, sec_y)
+        a.locator("#sec-pop").get_by_role("button", name="outro", exact=True).click()
+        a.wait_for_function(f"({on_b})({t_a} + 8 * {b_len}, 'outro')")
+        a.keyboard.press("Control+z")
+        a.wait_for_function(f"({on_b})({t_a} + 8 * {b_len}, 'breakdown')")
+        check(True, "Ctrl+Z takes a type change back")
+
+        # B changes a type on its own page with its own mouse; A sees it.
+        b.evaluate(f"setView({t_a} - 2, 8)")
+        b.mouse.click(sx(b, t_a) + 5, sec_y)
+        b.locator("#sec-pop").get_by_role("button", name="intro", exact=True).click()
+        b.wait_for_function(f"({on_b})({t_a}, 'intro')")
+        b.wait_for_function("!syncPending()", timeout=15000)
+        a.wait_for_function(f"({on_b})({t_a}, 'intro')", timeout=15000)
+        check(True, "B retypes the drop marker intro and A sees it")
+
+        # Mark sections reviewed: a toggle, undoable, separate from the drums' reviewed mark.
+        check(a.inner_text("#btn-sections-reviewed") == "Mark sections reviewed", "sections start not reviewed")
+        a.click("#btn-sections-reviewed")
+        a.wait_for_function("S.secReviewed === true")
+        check(a.inner_text("#btn-sections-reviewed") == "✓ Sections reviewed" and not a.evaluate("isComplete()"),
+              "Mark sections reviewed marks them (the drums stay as they were)")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function("S.secReviewed === true", timeout=15000)
+        check(b.inner_text("#btn-sections-reviewed") == "✓ Sections reviewed", "B sees the sections reviewed")
+        a.keyboard.press("Control+z")
+        a.wait_for_function("S.secReviewed === false")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function("S.secReviewed === false", timeout=15000)
+        check(True, "Ctrl+Z takes the mark off, for B too")
+        a.click("#btn-sections-reviewed")
+        a.wait_for_function("S.secReviewed === true && !syncPending()", timeout=15000)
+        final_secs = sorted((round(m["time"], 4), m["type"]) for m in a.evaluate(secs))
+        b.wait_for_function(f"S.secReviewed === true && JSON.stringify(S.sections.map(m => [Math.round(m.time * 1e4) / 1e4, m.type]).sort((x, y) => x[0] - y[0])) === {json.dumps(json.dumps([list(x) for x in final_secs]))}", timeout=15000)
+        check(final_secs == sorted([(round(t_a, 4), "intro"), (round(mf["time"], 4), None), (round(t_a + 8 * b_len, 4), "breakdown")]),
+              f"A and B agree on the markers: {final_secs}")
+        a.keyboard.press("Escape")
+
         # The page against an API that doesn't send the suspect map yet.
         c = person("C (old API)", old_api=True)
         check(c.evaluate("susBars().length === 0 && expHits().length === 0 && gridOf() === null && breakHits().length === 0"),
               "old API: no suspect bars, no markers, no grid, no pattern breaks")
         c.click("#btn-suspect")
         check("no suspect map" in c.inner_text("#toast"), "old API: Next suspect says there's no suspect map")
+        check(c.locator("#btn-section").is_disabled() and c.locator("#btn-sections-reviewed").is_disabled()
+              and c.evaluate("S.sections.length === 0"), "old API: no section markers and the section buttons are off")
+        c.focus("#overlay")
+        c.keyboard.press("m")
+        check(c.evaluate("S.sections.length === 0") and "updated reviewer server" in c.inner_text("#toast"), "old API: M says why it does nothing")
         # Old API (no notes): marking the track still works; the note box is off and says why.
         c.click("#btn-track-review")
         check(c.locator("#review-dlg").is_visible() and c.locator("#review-note").is_disabled()
@@ -387,6 +554,7 @@ def main() -> None:
         c.wait_for_timeout(4000)  # a few pulls of note operations
         check(c.locator("#btn-note-add").is_disabled() and "updated reviewer server" in c.inner_text("#notes-hint")
               and c.evaluate("S.notes.length") == 0, "old API: the notes panel is off and says why")
+        check(c.evaluate("S.sections.length === 0 && S.secReviewed === false"), "old API: the page ignores the section operations it pulls")
         browser.close()
 
     deadline = time.monotonic() + 60
@@ -404,6 +572,8 @@ def main() -> None:
                     {"text": "snares under the filter sweep all dropped", "range": [10.0, 12.0]}],
           "and the notes: the remaining ranged one and the whole-track one from Mark track reviewed")
     check(doc.get("complete") is True, "the published file is complete: the whole track is reviewed")
+    check(doc.get("sections_reviewed") is True and [(m["time"], m["type"]) for m in doc.get("sections") or []] == final_secs,
+          f"and the section markers, reviewed: {doc.get('sections')}")
     check(not errors, "no page errors" + ("" if not errors else ": " + " | ".join(errors[:5])))
     print("browser: all checks passed")
 
