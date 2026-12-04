@@ -321,11 +321,13 @@ def main() -> None:
         b_len = a.evaluate("barLen(S.meta.suspect.grid)")
         t_a = a.evaluate("(() => { const g = S.meta.suspect.grid, b = barLen(g); return g.origin_s + Math.round((S.duration * 0.4 - g.origin_s) / b) * b; })()")
         sec_y = box["y"] + a.evaluate("LANE.sec.y + LANE.sec.h / 2")
+        box_b = b.locator("#overlay").bounding_box()
+        sec_y_b = box_b["y"] + b.evaluate("LANE.sec.y + LANE.sec.h / 2")
         secs = "(() => S.sections.map(m => ({ id: m.id, time: m.time, type: m.type })))()"
         on_b = "(t, ty) => S.sections.some(m => Math.abs(m.time - t) < 1e-3 && m.type === ty)"
 
         def sx(page, t: float) -> float:
-            return box["x"] + page.evaluate(f"t2x({t})")
+            return (box_b if page is b else box)["x"] + page.evaluate(f"t2x({t})")
 
         def at(page, t: float):
             return page.evaluate(f"(() => {{ const m = S.sections.find(m => Math.abs(m.time - {t}) < 1e-3); return m ? {{ id: m.id, time: m.time, type: m.type }} : null; }})()")
@@ -442,7 +444,7 @@ def main() -> None:
 
         # B changes a type on its own page with its own mouse; A sees it.
         b.evaluate(f"setView({t_a} - 2, 8)")
-        b.mouse.click(sx(b, t_a) + 5, sec_y)
+        b.mouse.click(sx(b, t_a) + 5, sec_y_b)
         b.locator("#sec-pop").get_by_role("button", name="intro", exact=True).click()
         b.wait_for_function(f"({on_b})({t_a}, 'intro')")
         b.wait_for_function("!syncPending()", timeout=15000)
@@ -466,8 +468,11 @@ def main() -> None:
         a.click("#btn-sections-reviewed")
         a.wait_for_function("S.secReviewed === true && !syncPending()", timeout=15000)
         final_secs = sorted((round(m["time"], 4), m["type"]) for m in a.evaluate(secs))
-        b.wait_for_function(f"S.secReviewed === true && JSON.stringify(S.sections.map(m => [Math.round(m.time * 1e4) / 1e4, m.type]).sort((x, y) => x[0] - y[0])) === {json.dumps(json.dumps([list(x) for x in final_secs]))}", timeout=15000)
-        check(final_secs == sorted([(round(t_a, 4), "intro"), (round(mf["time"], 4), None), (round(t_a + 8 * b_len, 4), "breakdown")]),
+        b.wait_for_function("(w) => S.secReviewed === true && S.sections.length === w.length"
+                            " && w.every(([t, ty]) => S.sections.some(m => Math.abs(m.time - t) < 1e-3 && m.type === ty))",
+                            arg=[list(x) for x in final_secs], timeout=15000)
+        want = [(t_a, "intro"), (mf["time"], None), (t_a + 8 * b_len, "breakdown")]
+        check(len(final_secs) == 3 and all(abs(x[0] - y[0]) < 1e-3 and x[1] == y[1] for x, y in zip(final_secs, want)),
               f"A and B agree on the markers: {final_secs}")
         a.keyboard.press("Escape")
 
