@@ -293,7 +293,13 @@ def main() -> None:
         a.wait_for_function("isComplete()", timeout=15000)
         check(True, "A sees C mark the whole track reviewed")
         c.click("#btn-track-review")  # unmark (the confirm is accepted)
-        check(not c.evaluate("isComplete()") and c.evaluate("S.reviewed.length") == 0, "the same button takes the mark off the whole track")
+        try:
+            c.wait_for_function("!isComplete() && S.reviewed.length === 0", timeout=5000)
+            unmarked = True
+        except Exception:
+            unmarked = False
+        st = c.evaluate("({ complete: isComplete(), reviewed: S.reviewed, btn: document.getElementById('btn-track-review').textContent, toast: document.getElementById('toast').textContent, undo: S.undo.length })")
+        check(unmarked, f"the same button takes the mark off the whole track: {st}")
         c.wait_for_function("!syncPending()", timeout=15000)
         a.wait_for_function("!isComplete() && S.reviewed.length === 0", timeout=15000)
         check(True, "A sees C take it off")
