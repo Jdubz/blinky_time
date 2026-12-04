@@ -203,6 +203,7 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         # RhythmSignals' time per frame (window mean) and state size: firmware before
         # blinky-firmware#258, None.
         "rs_us": info.get("rsUs"),
+        "rs_max_us": info.get("rsMaxUs"),  # the window's worst frame (a cycle start, a decision)
         "rs_bytes": info.get("rsBytes"),
         "where": where,
     }
@@ -347,6 +348,15 @@ def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
         where=w.get("where"),
         samples=len(got),
         bytes=w.get("rs_bytes"),
+        # the worst single frame over every window (not judged: a mean-per-frame budget), and where
+        max_us=max(
+            (float(x["rs_max_us"]) for x in got if x.get("rs_max_us") is not None), default=None
+        ),
+        max_where=max(
+            (x for x in got if x.get("rs_max_us") is not None),
+            key=lambda x: float(x["rs_max_us"]),
+            default={},
+        ).get("where"),
     )
 
 
