@@ -234,8 +234,8 @@ def main() -> None:
         a.evaluate("S.region = null; S.sel.clear(); drawAll()")
         # What's selected is what's copied: a section dragged in one drum's lane copies and pastes that drum
         # only, and the other drum's labels at the paste are left exactly as they were.
-        a.evaluate(f"setView({a0 - 0.5 * beat}, {bar + beat})")
         for lane, other in (("snare", "kick"), ("kick", "snare")):
+            a.evaluate(f"setView({a0 - 0.5 * beat}, {bar + beat})")  # each paste scrolls the view to itself
             ly = box["y"] + a.evaluate(f"LANE.{lane}.y + LANE.{lane}.h / 2")
             a.keyboard.down("Alt")
             a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + 0.2 * beat})"), ly)
