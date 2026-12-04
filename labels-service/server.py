@@ -30,6 +30,8 @@ Files (paths relative to edm/):
     <seed dir>/<stem><suffix>           seed labels, in the precedence of seeds.json (read-only)
     drums_suspect/<stem>.json           the suspect map (scripts/drum_suspect.py): which bars to check
                                         first and the hits their pattern expects (hints, read-only)
+    section_seeds/<stem>.json           seed section markers (scripts/section_seeds.py): where sections
+                                        might start, and the bar grid of the human labels (hints, read-only)
 
 A track's shared state starts from its human file, else the first seeds.json source that has it.
 Python standard library only.
@@ -66,6 +68,8 @@ from labelcheck import (  # noqa: E402
 )
 
 SUSPECT_DIR = "drums_suspect"
+SECTION_SEEDS_DIR = "section_seeds"
+SEED_RULES = ("pattern", "kicks", "harmony")  # blinky-corpus blinky_scoring/section_seeds.py RULES
 SUSPECT_TIERS = ("high", "medium")  # the page shows these; "low" stays hidden
 DEFAULT_EDM = STATIC_DIR.parent.parent / "edm"  # a corpus clone; /edm in the image (unused there)
 MAX_POST_BYTES = 2 * 1024 * 1024  # a 1000-hit track is ~50 KB
@@ -92,7 +96,7 @@ class Corpus:
         self._seeds_file = seeds_file
         self._seeds: tuple[float, tuple[list[labelcheck.SeedSource], list[labelcheck.SeedSource]]] | None = None
         self._sha_cache: dict[str, tuple[float, int, str]] = {}
-        self._suspect_cache: dict[str, tuple[float, int, dict[str, Any] | str]] = {}
+        self._hint_cache: dict[tuple[str, str], tuple[float, int, dict[str, Any] | str]] = {}
         self._lock = threading.Lock()
 
     def seeds_file(self) -> Path:
@@ -144,25 +148,36 @@ class Corpus:
     def suspect_path(self, stem: str) -> Path:
         return self._inside(self.edm / SUSPECT_DIR / f"{stem}.json", self.edm / SUSPECT_DIR)
 
-    def suspect(self, stem: str) -> dict[str, Any] | str | None:
-        """The track's suspect map as the page uses it (suspect_public), None when it has none, or
-        the reason it's unreadable. Cached until the file changes (the track list reads all 18)."""
-        path = self.suspect_path(stem)
+    def section_seeds_path(self, stem: str) -> Path:
+        return self._inside(self.edm / SECTION_SEEDS_DIR / f"{stem}.json", self.edm / SECTION_SEEDS_DIR)
+
+    def _hint(self, kind: str, path: Path, public) -> dict[str, Any] | str | None:
+        """A read-only hint file as the page uses it (public(doc)), None when there's none, or the reason
+        it's unreadable. Cached until the file changes (the track list reads all 18)."""
         try:
             st = path.stat()
         except FileNotFoundError:
             return None
+        key = (kind, path.name)
         with self._lock:
-            hit = self._suspect_cache.get(stem)
+            hit = self._hint_cache.get(key)
             if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
                 return hit[2]
         try:
-            out: dict[str, Any] | str = suspect_public(json.loads(path.read_text()))
+            out: dict[str, Any] | str = public(json.loads(path.read_text()))
         except (ValueError, TypeError, KeyError) as e:
             out = f"{path.name}: {e}"[:300]
         with self._lock:
-            self._suspect_cache[stem] = (st.st_mtime, st.st_size, out)
+            self._hint_cache[key] = (st.st_mtime, st.st_size, out)
         return out
+
+    def suspect(self, stem: str) -> dict[str, Any] | str | None:
+        """The track's suspect map (suspect_public), None, or why it's unreadable."""
+        return self._hint("suspect", self.suspect_path(stem), suspect_public)
+
+    def section_seeds(self, stem: str) -> dict[str, Any] | str | None:
+        """The track's seed section markers (section_seeds_public), None, or why they're unreadable."""
+        return self._hint("section_seeds", self.section_seeds_path(stem), section_seeds_public)
 
     def stems(self) -> list[str]:
         return sorted(p.stem for p in self.edm.glob("*.mp3") if STEM_RE.match(p.stem))
@@ -336,6 +351,35 @@ def _grid_public(g: Any) -> dict[str, Any] | None:
             "bpm": round(60.0 / beat, 3), "fit": round(_num(fit, "the grid's fit"), 3) if fit is not None else None}
 
 
+def section_seeds_public(doc: Any) -> dict[str, Any]:
+    """What the page needs from edm/section_seeds/<stem>.json (blinky-corpus scripts/section_seeds.py):
+    the seeds ({time, type, bar, why}: suggestions the page draws hollow, never state) and the bar grid
+    of the human labels they sit on (``grid``, the suspect map's shape; the page puts section markers on
+    its bar lines). Raises ValueError on a malformed file."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("seeds"), list):
+        raise ValueError("no seeds")
+    schema = doc.get("schema")
+    if not isinstance(schema, int) or schema < 1:
+        raise ValueError(f"bad schema {schema!r}")
+    seeds = []
+    for e in doc["seeds"]:
+        if not isinstance(e, dict):
+            raise ValueError("a seed is not an object")
+        ty = e.get("type")
+        if ty is not None and ty not in labelcheck.SECTION_TYPES:
+            raise ValueError(f"a seed's type {ty!r:.40} is not a section type")
+        why = e.get("why")
+        if not isinstance(why, list) or not why or any(w not in SEED_RULES for w in why):
+            raise ValueError(f"a seed's why {why!r:.60} is not a list of {', '.join(SEED_RULES)}")
+        bar = e.get("bar")
+        seeds.append({"time": round(_num(e.get("time"), "a seed's time"), 4), "type": ty,
+                      "bar": bar if isinstance(bar, int) and not isinstance(bar, bool) else None, "why": list(why)})
+    seeds.sort(key=lambda e: e["time"])
+    inputs = doc.get("inputs") if isinstance(doc.get("inputs"), dict) else {}
+    return {"schema": schema, "seeds": seeds, "grid": _grid_public(doc.get("grid")),
+            "labels_complete": inputs.get("labels_complete") is True}
+
+
 def suspect_left(sus: dict[str, Any], ranges: list[list[float]]) -> tuple[float, float | None]:
     """The high and medium bars' seconds, and the share of them not yet marked reviewed."""
     total = left = 0.0
@@ -384,6 +428,7 @@ def track_summary(c: Corpus, stem: str, human_override: dict[str, Any] | None = 
     reviewed_s = covered(ranges, duration)
     sus = c.suspect(stem)
     sus_s, sus_left = suspect_left(sus, ranges) if isinstance(sus, dict) else (None, None)
+    sd = c.section_seeds(stem)
     return {
         "stem": stem,
         "duration": duration,
@@ -401,6 +446,7 @@ def track_summary(c: Corpus, stem: str, human_override: dict[str, Any] | None = 
         "suspect_left": sus_left,
         "sections": len(human[labelcheck.SECTIONS_KEY]) if human and isinstance(human.get(labelcheck.SECTIONS_KEY), list) else 0,
         "sections_reviewed": bool(human and human.get(labelcheck.SECTIONS_REVIEWED_KEY) is True),
+        "section_seeds": len(sd["seeds"]) if isinstance(sd, dict) else None,
     }
 
 
@@ -485,6 +531,10 @@ def load_track(c: Corpus, stem: str, human_override: dict[str, Any] | None = Non
     out["suspect"] = sus if isinstance(sus, dict) else None
     if isinstance(sus, str):
         out["warning"] = " ".join(filter(None, [out["warning"], f"The suspect map is unreadable ({sus}): no suspect lane."]))
+    sd = c.section_seeds(stem)
+    out["section_seeds"] = sd if isinstance(sd, dict) else None
+    if isinstance(sd, str):
+        out["warning"] = " ".join(filter(None, [out["warning"], f"The seed section markers are unreadable ({sd}): none shown."]))
 
     return out
 

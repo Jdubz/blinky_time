@@ -184,6 +184,64 @@ def test_unreadable_suspect_map_is_said_not_fatal(web, edm):
     assert len(t["onsets"]) == 19
 
 
+def _section_seeds():
+    """Seed section markers as blinky-corpus scripts/section_seeds.py writes them: 120 BPM, a 2 s bar."""
+    return {"schema": 1, "track": "a", "purpose": "suggestions, never truth", "generator": "scripts/section_seeds.py",
+            "inputs": {"labels": "edm/drums_human/a.drums.json", "labels_fingerprint": "0" * 64,
+                       "labels_complete": True, "audio_sha256": "0" * 64},
+            "params": {}, "grid": {"bpm": 120.0, "beat_s": 0.5, "origin_s": 0.0, "slots_per_bar": 16,
+                                   "fit_within_12ms": 1.0, "fit_residual_ms_median": 0.0},
+            "bars": 5, "seeds": [{"time": 6.0, "bar": 4, "type": "drop", "why": ["pattern", "kicks"]},
+                                 {"time": 2.0, "bar": 2, "type": None, "why": ["harmony"]}]}
+
+
+def test_track_with_section_seeds(web, edm):
+    """The page gets the seeds (sorted) and the human labels' bar grid; the track list counts them. They're
+    hints: nothing of them reaches the shared state or the label file until someone adds a marker."""
+    write_json(edm / "section_seeds" / "a.json", _section_seeds())
+    t = web.req("GET", "/api/track?stem=a")[2]
+    assert t["section_seeds"] == {
+        "schema": 1, "labels_complete": True,
+        "seeds": [{"time": 2.0, "type": None, "bar": 2, "why": ["harmony"]},
+                  {"time": 6.0, "type": "drop", "bar": 4, "why": ["pattern", "kicks"]}],
+        "grid": {"beat_s": 0.5, "origin_s": 0.0, "slots_per_bar": 16, "bpm": 120.0, "fit": 1.0}}
+    assert t["sections"] == [] and t["sections_reviewed"] is False
+    tracks = {x["stem"]: x for x in web.req("GET", "/api/tracks")[2]["tracks"]}
+    assert tracks["a"]["section_seeds"] == 2 and tracks["b"]["section_seeds"] is None
+    web.ops("a", [{"op": "review", "a": 0, "b": 1, "on": True}])  # any edit writes the file
+    doc = json.loads((edm / "drums_human" / "a.drums.json").read_text())
+    assert "sections" not in doc and "sections_reviewed" not in doc and "section_seeds" not in doc
+    # Accepting one is an ordinary marker: the owner's, with whatever type it was given.
+    web.ops("a", [{"op": "section_add", "id": "tab-aaaa-s1", "time": 6.0, "type": "drop"}])
+    doc = json.loads((edm / "drums_human" / "a.drums.json").read_text())
+    assert doc["sections"] == [{"time": 6.0, "type": "drop"}] and doc["sections_reviewed"] is False
+
+
+def test_track_without_section_seeds(web):
+    assert web.req("GET", "/api/track?stem=a")[2]["section_seeds"] is None
+
+
+@pytest.mark.parametrize("bad", [
+    {"seeds": "x"},
+    {"seeds": [{"time": 1.0, "type": "chorus", "why": ["pattern"]}]},
+    {"seeds": [{"time": 1.0, "type": None, "why": []}]},
+    {"seeds": [{"time": 1.0, "type": None, "why": ["vibes"]}]},
+    {"seeds": [{"time": "x", "type": None, "why": ["pattern"]}]},
+    {"schema": 0},
+    {"grid": {"beat_s": 0.0, "origin_s": 0.0}},
+])
+def test_malformed_section_seeds_raise(bad):
+    with pytest.raises(ValueError):
+        srv.section_seeds_public({**_section_seeds(), **bad})
+
+
+def test_unreadable_section_seeds_are_said_not_fatal(web, edm):
+    write_json(edm / "section_seeds" / "a.json", {**_section_seeds(), "seeds": [{"time": 1.0, "type": "chorus", "why": ["pattern"]}]})
+    st, _, t = web.req("GET", "/api/track?stem=a")
+    assert st == 200 and t["section_seeds"] is None and "seed section markers are unreadable" in t["warning"]
+    assert len(t["onsets"]) == 19
+
+
 def test_notes_two_pages_and_the_file(web, edm):
     t = web.req("GET", "/api/track?stem=a")[2]
     assert t["notes"] == []
