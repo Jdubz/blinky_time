@@ -138,6 +138,7 @@
   </div>
   <div class="grp">
     <button id="btn-section" title="Add a section marker at the cursor (the playhead while playing), on the nearest bar line. M adds one at the mouse, Shift+M exactly there, off the bar lines" disabled>Add section</button>
+    <button id="btn-seeds" title="Make every seed marker (the hollow, dashed flags: suggestions from the drum labels and the harmony) a section marker, typed as its seed; then move, retype or delete each one. A click on one seed takes just that one" disabled>Use seeds</button>
     <button id="btn-sections-reviewed" title="Mark this track's section markers reviewed: your final word on them, separate from the drums" disabled>Mark sections reviewed</button>
   </div>
 </div>
@@ -181,6 +182,7 @@
   <h3>Reviewing</h3>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-breaks" checked> ring pattern breaks</label></div><div class="desc"><strong style="color:var(--text)">Pattern breaks.</strong> A red ring on each snare that sits in a 16th of the bar the track's snares almost never use (under 35% of the bars). On the first reviewed tracks almost every such snare was a false one: a hi-hat, percussion or a double hit. <em>Next break</em> (<kbd>P</kbd>) selects the next one still labelled: listen, then <kbd>X</kbd> deletes it or <kbd>P</kbd> moves on. Only on tracks with one clear snare pattern; a hint, never saved.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and once the track is reviewed.</div></div>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-seeds" checked> show seed section markers</label></div><div class="desc"><strong style="color:var(--text)">Seed section markers.</strong> Hollow, dashed flags in the <span class="sec">sections</span> lane, named with a <em>?</em>: where a section might start because the kick and snare pattern changes, the kicks stop (<em>breakdown?</em>) or come back (<em>drop?</em>), or the harmony changes. They're suggestions, never saved: a click on one makes it a section marker, a drag puts it where you drop it, <em>Use seeds</em> takes them all. A seed hides while a marker is within half a bar of it, and they all hide once the sections are marked reviewed.</div></div>
   <h3>Editing</h3>
     <div class="setting"><div class="ctl"><span class="dim">grid menu in the toolbar</span></div><div class="desc"><strong style="color:var(--text)">Snap to the grid.</strong> Every hit you add, drag or nudge lands on the nearest line of the grid chosen in the toolbar (1/16 by default; 1/4, 1/8, 1/32 and 1/8 or 1/16 triplets too, or off). Selections (for copy and paste, the loop and notes) snap to quarter notes, and a paste lands on the cursor's beat. For the odd hit off the grid: <kbd>Shift</kbd>+double-click adds it exactly where you click, <kbd>Shift</kbd>+drag moves it freely, and <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> nudges it 1 ms. Tracks without a grid place hits where you click.</div></div>
     <div class="setting"><div class="ctl"><button id="btn-snap-all">Snap this track to the grid</button></div><div class="desc"><strong style="color:var(--text)">Re-snap the whole track.</strong> Moves every kick and snare already on the track to its nearest line of the toolbar's grid, then its attack, as above. Two hits of one drum that land on the same spot become one. One undoable edit, for everyone.</div></div>
@@ -212,7 +214,7 @@
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one 16th of the grid; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
       </ul></li>
     <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
-    <li><strong>Mark the sections</strong> (on the same page, any time): where the intro, build-ups, drops, breakdowns and outro start, and the phrase changes (every 8, 16 or 32 bars) in between. Press <kbd>M</kbd> at the mouse (or the playhead while playing), double-click in the <span class="sec">sections</span> lane under the time ruler, or use <em>Add section</em> (at the cursor). A marker lands on the nearest bar line of the track's grid; hold <kbd>Shift</kbd> to place it exactly. Click a marker to choose what starts there (intro, build, drop, breakdown, outro, other, or <em>phrase</em>: a phrase change inside the current section, which every new marker starts as); drag it to move it (bar lines, <kbd>Shift</kbd>: free); select it and press <kbd>X</kbd> (or ✕ on it) to delete it. When a track's sections are right, press <em>Mark sections reviewed</em>: that's separate from the drums, so do it before or after them. <kbd>Ctrl+Z</kbd> undoes marker edits too, and everyone sees them within seconds.</li>
+    <li><strong>Mark the sections</strong> (on the same page, any time): where the intro, build-ups, drops, breakdowns and outro start, and the phrase changes (every 8, 16 or 32 bars) in between. Press <kbd>M</kbd> at the mouse (or the playhead while playing), double-click in the <span class="sec">sections</span> lane under the time ruler, or use <em>Add section</em> (at the cursor). A marker lands on the nearest bar line of the track's grid; hold <kbd>Shift</kbd> to place it exactly. Click a marker to choose what starts there (intro, build, drop, breakdown, outro, other, or <em>phrase</em>: a phrase change inside the current section, which every new marker starts as); drag it to move it (bar lines, <kbd>Shift</kbd>: free); select it and press <kbd>X</kbd> (or ✕ on it) to delete it. Many tracks start with <em>seed</em> markers: hollow, dashed flags named with a <em>?</em>, suggested where the kick and snare pattern changes, the kicks stop (<em>breakdown?</em>) or come back (<em>drop?</em>), or the harmony changes. They're only suggestions and are never saved: click one to make it a marker (then type, move or delete it like any other), drag one to put it where it belongs, or press <em>Use seeds</em> to take them all and correct from there. Seeds you leave alone vanish once the sections are marked reviewed. When a track's sections are right, press <em>Mark sections reviewed</em>: that's separate from the drums, so do it before or after them. <kbd>Ctrl+Z</kbd> undoes marker edits too, and everyone sees them within seconds.</li>
     <li><strong>Write down patterns you notice</strong> in <em>Notes</em> (under the lanes), for example "snares under the filter sweep all dropped". To select a section longer than the screen, drag past the edge (the view scrolls with you), scroll the wheel while dragging, or click its start, scroll, and <kbd>Shift</kbd>+click its end. <em>Add note</em> attaches it to the selected region, or to the whole track; the box that opens when you mark the track reviewed adds a whole-track note. Notes show as violet marks on the time ruler and the overview; click one in the list to jump there. Everyone sees them and anyone can edit or delete them; they're published with the labels and help tune the automatic labels.</li>
     <li><strong>That's it: there's no Save.</strong> Every change saves by itself, and everyone works on the same labels: other people's changes show up within a few seconds. The labels are published to the corpus every few minutes; the scorer uses a track once it's marked reviewed.</li>
   </ol>
@@ -220,7 +222,7 @@
   <table class="lanes">
     <tr><td>overview</td><td>The whole track. Green is reviewed, red and amber are suspect bars, violet is notes; the box is the current view. Click to jump.</td></tr>
     <tr><td>time ruler</td><td>Seconds. Violet bars under it are notes: hover one to read it.</td></tr>
-    <tr><td class="sec">sections</td><td>The section markers: a pink flag where each section or phrase starts, named by its type (faint: <em>phrase</em>), with a faint line down through the lanes. Click one to set its type, drag to move it. The overview shows them as pink ticks.</td></tr>
+    <tr><td class="sec">sections</td><td>The section markers: a pink flag where each section or phrase starts, named by its type (faint: <em>phrase</em>), with a faint line down through the lanes. Click one to set its type, drag to move it. The overview shows them as pink ticks. Hollow, dashed flags named with a <em>?</em> are seeds: suggestions, never saved; click one to use it.</td></tr>
     <tr><td>spectrogram</td><td>Frequency over time, 30 Hz–12 kHz. Drums show as vertical streaks.</td></tr>
     <tr><td>waveform</td><td>The full mix. Every label is drawn through it as a line.</td></tr>
     <tr><td>beat grid</td><td>Behind the waveform and the kick and snare lanes: bar lines (numbered, every other bar shaded), beats, and 16ths when zoomed in. Fitted to the track, so the drum pattern lines up bar after bar and a hit that breaks it stands out. <kbd>G</kbd> or Settings turns it off.</td></tr>
@@ -402,7 +404,7 @@ const S = {
   tracks: [], stem: null, meta: null,
   buf: null, sr: 44100, duration: 0, ana: null, analyzing: "",
   onsets: [], reviewed: [], sel: new Set(), notes: [],
-  sections: [], secReviewed: false, secSel: null, hoverSec: null,
+  sections: [], secReviewed: false, secSel: null, hoverSec: null, hoverSeed: null,
   undo: [], redo: [], clip: null,
   view: { start: 0, dur: DEFAULT_VIEW }, prevZoom: null,
   cursor: 0, region: null, regionLane: null, hover: null, hoverHit: null, hoverExp: null, drag: null, flash: null,
@@ -621,10 +623,13 @@ function sectionsOk() { return !!(S.meta && Array.isArray(S.meta.sections)); }
 function secName(ty) { return ty || "phrase"; }
 function sortSections() { S.sections.sort((a, b) => a.time - b.time); }
 function trackGrid() { return (S.meta && S.meta.suspect && S.meta.suspect.grid) || null; }
+// Section markers sit on the bars of the human labels' grid (the seed file's, fitted to the reviewed kicks
+// and snares, as the studies count bars) when the track has one, else on the suspect map's.
+function secGrid() { const sd = seedData(); return (sd && sd.grid) || trackGrid(); }
 function barLen(gr) { return gr.beat_s / 4 * gr.slots_per_bar; }
-// The nearest bar line of the track's grid (whatever the toolbar's hit grid says: that one is for hits).
-function barLine(t) { const gr = trackGrid(); if (!gr) return clamp(t, 0, S.duration); const b = barLen(gr); return clamp(gr.origin_s + Math.round((t - gr.origin_s) / b) * b, 0, S.duration); }
-function barNo(t) { const gr = trackGrid(); return gr ? Math.round((t - gr.origin_s) / barLen(gr)) + 1 : null; }
+// The nearest bar line of the sections' grid (whatever the toolbar's hit grid says: that one is for hits).
+function barLine(t) { const gr = secGrid(); if (!gr) return clamp(t, 0, S.duration); const b = barLen(gr); return clamp(gr.origin_s + Math.round((t - gr.origin_s) / b) * b, 0, S.duration); }
+function barNo(t) { const gr = secGrid(); return gr ? Math.round((t - gr.origin_s) / barLen(gr)) + 1 : null; }
 function secPlace(t, free) { return +(free ? clamp(t, 0, S.duration) : barLine(t)).toFixed(4); }
 function sectionAt(t, exceptId) { return S.sections.find(m => m.id !== exceptId && Math.abs(m.time - t) < SEC_SAME) || null; }
 function selectedSection() { return S.secSel ? S.sections.find(m => m.id === S.secSel) || null : null; }
@@ -650,7 +655,8 @@ function setSectionType(id, type) {
 function deleteSection(id) {
   const m = S.sections.find(x => x.id === id); if (!m) return;
   edit(() => { S.sections = S.sections.filter(x => x.id !== id); });
-  S.secSel = null; drawAll(); updateInfo(); toast(`deleted the ${secName(m.type)} marker at ${fmtTime(m.time)}`);
+  S.secSel = null; drawAll(); updateInfo();
+  toast(`deleted the ${secName(m.type)} marker at ${fmtTime(m.time)}${seedsShown().some(sd => Math.abs(sd.time - m.time) < seedNear()) ? " (the hollow seed there is only a suggestion)" : ""}`);
 }
 function toggleSectionsReviewed() {
   if (!S.duration) return;
@@ -662,6 +668,7 @@ function toggleSectionsReviewed() {
 function updateSectionButtons() {
   const ok = sectionsOk() && !!S.duration, b = $("btn-sections-reviewed");
   $("btn-section").disabled = !ok; b.disabled = !ok;
+  updateSeedButton();
   b.textContent = S.secReviewed ? "✓ Sections reviewed" : "Mark sections reviewed";
   b.classList.toggle("sec-done", !!S.secReviewed);
   b.title = !sectionsOk() && S.meta ? "Section markers need the updated reviewer server: reload in a few minutes"
@@ -689,6 +696,71 @@ function buildSecPop() {
   const del = document.createElement("button"); del.textContent = "✕"; del.className = "del"; del.title = "Delete this marker (X)";
   del.onclick = (e) => { e.currentTarget.blur(); cvOv.focus(); if (S.secSel) deleteSection(S.secSel); };
   pop.appendChild(del);
+}
+// ---------------------------------------------------------------- seed markers (suggestions, never saved)
+// blinky-corpus edm/section_seeds/ (scripts/section_seeds.py), as /api/track's section_seeds: where the kick
+// and snare pattern changes, the kicks stop (breakdown) or come back (drop), or the harmony changes. They're
+// drawn hollow in the sections lane and are never state: a click makes one a real marker through the normal
+// edit (a section_add, its seed's type), a drag places it elsewhere, Use seeds takes all of them. A seed hides
+// while a marker is within half a bar of it, and they all hide once the sections are marked reviewed.
+const SEED_WHY = { pattern: "the drum pattern changes", harmony: "the harmony changes" };
+function seedData() { return (S.meta && S.meta.section_seeds) || null; }
+function seedNear() { const gr = secGrid(); return gr ? 0.5 * barLen(gr) : 1.0; }
+function seedsShown() {
+  const sd = seedData();
+  if (!sd || !sectionsOk() || S.secReviewed || !$("show-seeds").checked) return [];
+  const near = seedNear();
+  return sd.seeds.filter(x => !S.sections.some(m => Math.abs(m.time - x.time) < near));
+}
+function seedName(x) { return `${secName(x.type)}?`; }
+function seedWhy(x) {
+  const w = x.why.map(r => r === "kicks" ? (x.type === "drop" ? "the kicks come back" : "the kicks stop") : SEED_WHY[r] || r);
+  return w.join(" and ");
+}
+function seedFlag(x) { MEAS.font = SEC_FONT; return { x: Math.round(t2x(x.time)) + 0.5, w: Math.ceil(MEAS.measureText(seedName(x)).width) + 8 }; }
+function hitSeed(x, lane) {  // in the sections lane: inside a seed's flag, else the nearest seed pole within HIT_PX
+  if (lane !== "sec" || !S.duration) return null;
+  let inFlag = null, best = null, bd = HIT_PX + 1;
+  for (const sd of seedsShown()) {
+    const f = seedFlag(sd), d = Math.abs(f.x - x);
+    if (x >= f.x && x <= f.x + f.w) inFlag = sd;
+    if (d < bd) { bd = d; best = sd; }
+  }
+  return inFlag || best;
+}
+function acceptSeeds(list) {  // seeds → real markers (the owner's), one undoable edit; returns the new ids
+  if (!sectionsOk() || viewOnly()) return [];
+  const add = list.filter(x => !sectionAt(+x.time.toFixed(4)));
+  if (!add.length) return [];
+  const ids = add.map(() => newId());
+  edit(() => { add.forEach((x, i) => S.sections.push({ id: ids[i], time: +x.time.toFixed(4), type: x.type || null })); });
+  return ids;
+}
+function useAllSeeds() {
+  if (!S.duration) return;
+  const list = seedsShown();
+  if (!list.length) return toast(seedData() ? "no seed markers left to use" : "this track has no seed markers");
+  const ids = acceptSeeds(list);
+  if (ids.length) toast(`${plural(ids.length, "seed")} added as section markers: move, retype or delete each, then mark the sections reviewed`, 4000);
+}
+function updateSeedButton() {
+  const b = $("btn-seeds"), n = seedsShown().length;
+  b.disabled = !n; b.textContent = n ? `Use ${plural(n, "seed")}` : "Use seeds";
+}
+function drawSeedFlags(g) {  // hollow, dashed: suggestions, not markers
+  const L = LANE.sec;
+  g.font = SEC_FONT; g.lineWidth = 1;
+  for (const x of seedsShown()) {
+    if (x.time < S.view.start - 1 || x.time > S.view.start + S.view.dur) continue;
+    const f = seedFlag(x);
+    g.strokeStyle = COL.section; g.fillStyle = COL.section; g.globalAlpha = 0.75;
+    g.setLineDash([3, 2]);
+    g.beginPath(); g.moveTo(f.x, L.y + 1); g.lineTo(f.x, L.y + L.h - 1); g.stroke();
+    g.strokeRect(f.x + 0.5, L.y + 2.5, f.w, L.h - 7);
+    g.setLineDash([]);
+    g.fillText(seedName(x), f.x + 4, L.y + 12);
+  }
+  g.globalAlpha = 1;
 }
 function positionSecPop() {  // the type picker sits under the selected marker while it's on screen
   const pop = $("sec-pop"), m = selectedSection();
@@ -776,7 +848,8 @@ function drawMain() {
     g.fillStyle = COL.snare; g.fillText(`SNARE  ${b.mid[0]}–${b.mid[1] / 1000} kHz${$("show-hats").checked ? "   · hihat ticks (read-only) on top" : ""}`, 4, LANE.snare.y + 10);
   }
   g.fillStyle = "#8a90a0"; g.fillText("reviewed", W - 50, LANE.rev.y + 10);
-  drawSectionFlags(g);  // on top of the captions
+  drawSeedFlags(g);
+  drawSectionFlags(g);  // on top of the captions and the seeds
   if (susBars().length) g.fillText("suspect", W - 50, LANE.sus.y + 10);
 }
 
@@ -990,15 +1063,21 @@ function drawOverlay() {
   // The grabbable marker under the mouse, recomputed on every redraw (not only on mousemove), so a
   // delete, class swap, undo/redo or zoom never leaves a stale highlight or grab cursor behind.
   S.hoverSec = S.duration && S.hover && !S.drag ? hitSection(S.hover.x, S.hover.lane) : null;
+  S.hoverSeed = S.duration && S.hover && !S.drag && !S.hoverSec ? hitSeed(S.hover.x, S.hover.lane) : null;
   S.hoverHit = S.duration && S.hover && !S.drag ? hitMarker(S.hover.x, S.hover.lane) : null;
   S.hoverExp = S.duration && S.hover && !S.drag && !S.hoverHit ? hitExpected(S.hover.x, S.hover.lane) : null;
-  if (!S.drag) cvOv.style.cursor = S.hoverHit || S.hoverSec ? "grab" : S.hoverExp ? "pointer" : "crosshair";
+  if (!S.drag) cvOv.style.cursor = S.hoverHit || S.hoverSec || S.hoverSeed ? "grab" : S.hoverExp ? "pointer" : "crosshair";
   positionSecPop();
   if (!S.duration) return;
   if (S.hoverSec) {
     const f = secFlag(S.hoverSec), L = LANE.sec;
     g.strokeStyle = "#ffffff"; g.lineWidth = 1.5; g.strokeRect(f.x - 1, L.y + 1.5, f.w + 1, L.h - 5); g.lineWidth = 1;
     if (S.hoverSec.id !== S.secSel) { g.font = "10px system-ui, sans-serif"; g.fillStyle = "#ffffff"; g.fillText("click: its type · drag: move by bars (Shift: free) · X deletes", f.x + f.w + 6, L.y + 12); }
+  } else if (S.hoverSeed) {
+    const x = S.hoverSeed, f = seedFlag(x), L = LANE.sec, bn = x.bar ?? barNo(x.time);
+    g.strokeStyle = "#ffffff"; g.lineWidth = 1.5; g.strokeRect(f.x - 1, L.y + 1.5, f.w + 1, L.h - 5); g.lineWidth = 1;
+    g.font = "10px system-ui, sans-serif"; g.fillStyle = "#ffffff";
+    g.fillText(`seed${bn === null ? "" : ` (bar ${bn})`}: ${seedWhy(x)} · click: use it · drag: put it elsewhere`, f.x + f.w + 6, L.y + 12);
   } else if (S.hover && S.hover.lane === "sec" && !S.drag && sectionsOk()) {  // where M or a double-click would put one
     const t = secPlace(S.hover.t, S.hover.shift), x = Math.round(t2x(t)) + 0.5, L = LANE.sec;
     g.strokeStyle = COL.section; g.globalAlpha = 0.7; g.setLineDash([2, 2]); g.beginPath(); g.moveTo(x, L.y + 1); g.lineTo(x, L.y + L.h - 1); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
@@ -1061,6 +1140,8 @@ function drawOverview() {
   g.globalAlpha = 1;
   g.fillStyle = COL.section;
   for (const m of S.sections) { g.globalAlpha = m.type ? 0.95 : 0.45; g.fillRect(Math.round(ox(m.time)), 3, 2, 22); }
+  g.globalAlpha = 0.5;
+  for (const x of seedsShown()) g.fillRect(Math.round(ox(x.time)), 3, 1, 8);  // seeds: short and thin
   g.globalAlpha = 1;
   g.fillStyle = COL.note;
   for (const n of S.notes) if (n.range) { g.fillRect(ox(n.range[0]), 0, Math.max(2, ox(n.range[1]) - ox(n.range[0])), 3); }
@@ -1723,7 +1804,7 @@ function updateInfo() {
   const sf = S.meta.started_from || {};
   if (S.sel.size && S.secSel) { S.secSel = null; drawAll(); }  // a marker or hits are selected, never both
   updateReviewButton(); updateSectionButtons();
-  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}${S.meta.suspect && S.meta.suspect.grid ? `<br>beat grid: ${S.meta.suspect.grid.bpm.toFixed(1)} BPM (G)` : ""}${sectionsOk() ? `<br><span class="sec">sections:</span> ${plural(S.sections.length, "marker")} · ${S.secReviewed ? '<b class="ok">reviewed</b>' : "not reviewed yet"}` : ""}`;
+  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}${S.meta.suspect && S.meta.suspect.grid ? `<br>beat grid: ${S.meta.suspect.grid.bpm.toFixed(1)} BPM (G)` : ""}${sectionsOk() ? `<br><span class="sec">sections:</span> ${plural(S.sections.length, "marker")} · ${S.secReviewed ? '<b class="ok">reviewed</b>' : "not reviewed yet"}${seedData() ? ` · ${plural(seedsShown().length, "seed")} shown${seedData().labels_complete ? "" : ' <span class="dim">(from drum labels not reviewed yet)</span>'}` : ""}` : ""}`;
   const sel = selected();
   let si = sel.length ? `${sel.length} selected` : "none · Tab selects the next hit";
   if (sel.length === 1) { const o = sel[0], s = snapTime(o.time, o.type); si = `<span class="${o.type[0]}">${o.type}</span> @ ${o.time.toFixed(4)} s<br>onset peak: ${s === null ? "none within ±25 ms" : fmtMs(s - o.time) + " (N snaps)"}`; }
@@ -1799,6 +1880,16 @@ cvOv.addEventListener("mousedown", (e) => {
   if (sec) {
     S.secSel = sec.id; S.sel.clear();
     S.drag = { kind: "section", x0: sp.x, m: sec, t0: sec.time, moved: false };
+    drawAll(); updateInfo(); e.preventDefault(); return;
+  }
+  const seed = e.altKey ? null : hitSeed(sp.x, laneAt(sp.y));
+  if (seed) {  // it becomes the owner's marker now; a drag then moves it like any other
+    const [id] = acceptSeeds([seed]), m = id && S.sections.find(x => x.id === id);
+    if (m) {
+      S.secSel = id; S.sel.clear();
+      S.drag = { kind: "section", x0: sp.x, m, t0: m.time, moved: false, seed: true };
+      toast(`seed used: ${secName(m.type)} at ${fmtTime(m.time)}. Pick its type on it, drag to move, X deletes`, 3500);
+    }
     drawAll(); updateInfo(); e.preventDefault(); return;
   }
   S.secSel = null;
@@ -2002,6 +2093,8 @@ $("btn-copy").onclick = (e) => { e.currentTarget.blur(); if (S.duration) copyPat
 $("btn-paste").onclick = (e) => { e.currentTarget.blur(); if (S.duration) pastePattern(); };
 $("btn-section").onclick = (e) => { e.currentTarget.blur(); if (S.duration) addSection(P.playing ? playPos() : S.cursor, false); };
 $("btn-sections-reviewed").onclick = (e) => { e.currentTarget.blur(); toggleSectionsReviewed(); };
+$("btn-seeds").onclick = (e) => { e.currentTarget.blur(); cvOv.focus(); useAllSeeds(); };
+$("show-seeds").addEventListener("change", (e) => { e.target.blur(); drawAll(); updateInfo(); });
 buildSecPop();
 $("show-breaks").addEventListener("change", (e) => { e.target.blur(); drawMain(); });
 for (const id of ["rate", "loop", "band"]) $(id).addEventListener("change", (e) => { e.target.blur(); restartIfPlaying(); });
@@ -2012,7 +2105,7 @@ $("show-grid").addEventListener("change", (e) => { e.target.blur(); drawMain(); 
 $("show-expected").addEventListener("change", () => drawAll());
 // ---------------------------------------------------------------- settings, help, remembered prefs
 $("grid-div").addEventListener("change", (e) => { e.target.blur(); drawAll(); });  // keys go back to the lanes
-const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "grid-div", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks"];
+const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "grid-div", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks", "show-seeds"];
 const PREF_KEY = "drumReviewer.prefs.v1", HELP_KEY = "drumReviewer.helpSeen.v1";
 function loadPrefs() {
   let p = {};

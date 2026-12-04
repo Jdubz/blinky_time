@@ -10,8 +10,9 @@ grid and the expected-hit markers work (a clicked marker becomes a label on both
 reviewer notes sync between pages and are published with the labels, marking the track reviewed is
 all or nothing and opens a box for a whole-track note, section markers are added (M, Shift+M, a
 double-click, the button), typed, dragged by bars, deleted, undone and marked reviewed with the real
-mouse and keyboard and sync and publish, and the page still works against an API that doesn't send
-the suspect map, notes or section markers yet.
+mouse and keyboard and sync and publish, seed section markers show hollow and are used (a click, a drag,
+Use seeds), retyped and deleted with the real mouse and never reach the state unused, and the page still
+works against an API that doesn't send the suspect map, notes, section markers or seeds yet.
 Fails on any page error.
 """
 
@@ -69,11 +70,13 @@ def main() -> None:
                     body.pop("notes", None)
                     body.pop("sections", None)
                     body.pop("sections_reviewed", None)
+                    body.pop("section_seeds", None)
                     for t in body.get("tracks", []):
                         t.pop("suspect_s", None)
                         t.pop("suspect_left", None)
                         t.pop("sections", None)
                         t.pop("sections_reviewed", None)
+                        t.pop("section_seeds", None)
                     route.fulfill(response=r, json=body)
                 ctx.route(lambda url: "/api/track?" in url or url.endswith("/api/tracks"), strip)
             page = ctx.new_page()
@@ -318,8 +321,9 @@ def main() -> None:
         # --- section markers, with the real mouse and keyboard; B watches every change.
         # A marker lands on the nearest bar line of the track's grid; Shift places it exactly. Each step resets
         # the view first (an add or a paste can scroll it), and reads state only once the page shows it.
-        b_len = a.evaluate("barLen(S.meta.suspect.grid)")
-        t_a = a.evaluate("(() => { const g = S.meta.suspect.grid, b = barLen(g); return g.origin_s + Math.round((S.duration * 0.4 - g.origin_s) / b) * b; })()")
+        # The sections' bar grid is the seed file's (the human labels'), else the suspect map's.
+        b_len = a.evaluate("barLen(secGrid())")
+        t_a = a.evaluate("(() => { const g = secGrid(), b = barLen(g); return g.origin_s + Math.round((S.duration * 0.4 - g.origin_s) / b) * b; })()")
         sec_y = box["y"] + a.evaluate("LANE.sec.y + LANE.sec.h / 2")
         box_b = b.locator("#overlay").bounding_box()
         sec_y_b = box_b["y"] + b.evaluate("LANE.sec.y + LANE.sec.h / 2")
@@ -331,6 +335,119 @@ def main() -> None:
 
         def at(page, t: float):
             return page.evaluate(f"(() => {{ const m = S.sections.find(m => Math.abs(m.time - {t}) < 1e-3); return m ? {{ id: m.id, time: m.time, type: m.type }} : null; }})()")
+
+        # --- seed section markers (the corpus's edm/section_seeds/): hollow suggestions, never state, until
+        # the owner uses one. A click makes one a marker typed as its seed, a drag puts it elsewhere, X deletes
+        # it (its seed shows again), Use seeds takes them all, and marking the sections reviewed hides the rest.
+        sd = a.evaluate("seedData()")
+        check(sd is not None and len(sd["seeds"]) > 0 and sd["grid"] is not None,
+              f"the track has seed section markers on the human labels' grid ({sd and len(sd['seeds'])} seeds)")
+        seeds = sd["seeds"]
+        n_seeds = len(seeds)
+        check(a.evaluate("S.sections.length") == 0 and a.evaluate("seedsShown().length") == n_seeds,
+              "no section markers yet: every seed is shown")
+        check(a.locator("#btn-seeds").is_enabled() and a.inner_text("#btn-seeds") == f"Use {n_seeds} seed{'' if n_seeds == 1 else 's'}",
+              f"Use seeds offers them all: {a.inner_text('#btn-seeds')!r}")
+        a.wait_for_timeout(1500)
+        check(not a.evaluate("syncPending()") and b.evaluate("S.sections.length") == 0, "seeds are never sent: B has no markers")
+        on_seed = "(t, ty) => S.sections.some(m => Math.abs(m.time - t) < 1e-3 && m.type === ty)"
+        sid = "(t) => (S.sections.find(m => Math.abs(m.time - t) < 1e-3) || {}).id || null"
+
+        # One click on a seed: a marker of its type at its time, selected (its type picker shows); B sees it.
+        s1 = seeds[0]
+        a.keyboard.press("Escape")
+        a.evaluate(f"setView({s1['time']} - 2, 8)")
+        a.mouse.move(sx(a, s1["time"]) + 5, sec_y, steps=2)
+        check(a.evaluate("S.hoverSeed !== null") and a.evaluate("cvOv.style.cursor") == "grab", "hovering a seed highlights it")
+        a.mouse.click(sx(a, s1["time"]) + 5, sec_y)
+        a.wait_for_function("S.sections.length === 1")
+        check(a.evaluate(f"({on_seed})({s1['time']}, {json.dumps(s1['type'])})") and a.locator("#sec-pop").is_visible(),
+              f"a click on a seed makes it a marker of its type ({s1['type']}), selected with its picker: {a.evaluate(secs)}")
+        check(a.evaluate("seedsShown().length") == n_seeds - 1, "and that seed hides")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"({on_seed})({s1['time']}, {json.dumps(s1['type'])})", timeout=15000)
+        check(True, "B sees the used seed as a marker")
+        # Retype it with its picker.
+        new_ty = "build" if s1["type"] != "build" else "outro"
+        a.locator("#sec-pop").get_by_role("button", name=new_ty, exact=True).click()
+        a.wait_for_function(f"({on_seed})({s1['time']}, {json.dumps(new_ty)})")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"({on_seed})({s1['time']}, {json.dumps(new_ty)})", timeout=15000)
+        check(True, f"its picker retypes it {new_ty}, for B too")
+
+        # A drag on a seed puts its marker where it's dropped, on the nearest bar line; the seed shows again.
+        s2 = a.evaluate(f"""(() => {{ const b = barLen(secGrid()), ss = seedData().seeds;
+            return ss.find(x => Math.abs(x.time - {s1['time']}) > 4 * b && x.time + 3 * b < S.duration
+                                && !ss.some(y => y !== x && Math.abs(y.time - (x.time + 2 * b)) < 2 * b)) || null; }})()""")
+        if s2 is not None:
+            a.evaluate(f"setView({s2['time']} - 2 * {b_len}, 6 * {b_len})")
+            x0 = sx(a, s2["time"]) + 5
+            a.mouse.move(x0, sec_y, steps=2)
+            a.mouse.down()
+            a.mouse.move(x0 + (sx(a, s2["time"] + 2.3 * b_len) - sx(a, s2["time"])), sec_y, steps=8)
+            a.mouse.up()
+            a.wait_for_function("S.sections.length === 2 && S.drag === null")
+            moved_t = s2["time"] + 2 * b_len
+            check(a.evaluate(f"({on_seed})({moved_t}, {json.dumps(s2['type'])})")
+                  and not a.evaluate(f"({on_seed})({s2['time']}, {json.dumps(s2['type'])})"),
+                  f"dragging a seed puts its marker two bars on, on the bar line: {a.evaluate(secs)} vs {moved_t}")
+            check(a.evaluate(f"seedsShown().some(x => x.time === {s2['time']})"), "and the seed it came from shows again")
+            a.wait_for_function("!syncPending()", timeout=15000)
+            b.wait_for_function(f"({on_seed})({moved_t}, {json.dumps(s2['type'])})", timeout=15000)
+            check(True, "B sees the dragged seed's marker")
+        else:
+            check(len(seeds) < 3, "a seed with room to drag it two bars (only missing on a track with under 3 seeds)")
+
+        # X deletes a used seed's marker: the seed shows again, still only a suggestion.
+        a.evaluate(f"setView({s1['time']} - 2, 8)")
+        a.mouse.click(sx(a, s1["time"]) + 5, sec_y)
+        check(a.evaluate(f"S.secSel === ({sid})({s1['time']})"), "a click on the used seed's marker selects it")
+        n_before = a.evaluate("S.sections.length")
+        a.keyboard.press("x")
+        a.wait_for_function(f"S.sections.length === {n_before - 1}")
+        check(a.evaluate(f"seedsShown().some(x => x.time === {s1['time']})") and "only a suggestion" in a.inner_text("#toast"),
+              "X deletes it and its seed shows again, as a suggestion")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"S.sections.length === {n_before - 1}", timeout=15000)
+        check(True, "B sees the delete")
+
+        # Use seeds: every seed still shown becomes a marker of its type, as one undoable edit.
+        shown = a.evaluate("seedsShown().length")
+        a.click("#btn-seeds")
+        a.wait_for_function(f"S.sections.length === {n_before - 1 + shown}")
+        check(all(a.evaluate(f"({on_seed})({x['time']}, {json.dumps(x['type'])})") for x in seeds),
+              f"Use seeds puts a marker of its type on every seed ({n_seeds})")
+        check(a.evaluate("seedsShown().length") == 0 and a.locator("#btn-seeds").is_disabled(), "no seeds left to show; the button is off")
+        a.keyboard.press("Control+z")
+        a.wait_for_function(f"S.sections.length === {n_before - 1}")
+        check(a.evaluate("seedsShown().length") == shown, "Ctrl+Z takes them all back in one step")
+        a.keyboard.press("Control+Shift+z")
+        a.wait_for_function(f"S.sections.length === {n_before - 1 + shown}")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"S.sections.length === {n_before - 1 + shown}", timeout=15000)
+        check(True, "B sees every used seed")
+
+        # Marking the sections reviewed hides the seeds (one deleted first, so one would show).
+        a.evaluate(f"setView({seeds[-1]['time']} - 2, 8)")
+        a.mouse.click(sx(a, seeds[-1]["time"]) + 5, sec_y)
+        a.keyboard.press("x")
+        a.wait_for_function("seedsShown().length === 1")
+        a.click("#btn-sections-reviewed")
+        a.wait_for_function("S.secReviewed === true")
+        check(a.evaluate("seedsShown().length === 0") and a.locator("#btn-seeds").is_disabled(),
+              "once the sections are marked reviewed, no seeds show")
+        # The seeds were never state: the shared state holds exactly the markers the page shows.
+        a.wait_for_function("!syncPending()", timeout=15000)
+        st_secs = json.loads(urllib.request.urlopen(f"{args.api}/api/track?stem={stem}", timeout=10).read())["sections"]
+        check(len(st_secs) == a.evaluate("S.sections.length") and all("why" not in m and "bar" not in m for m in st_secs),
+              "the server holds the markers, none of the seeds' own fields")
+        # Back to a clean track for the marker checks below, with the seeds hidden there.
+        a.evaluate("edit(() => { S.sections = []; S.secReviewed = false; })")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function("S.sections.length === 0 && S.secReviewed === false", timeout=15000)
+        for pg in (a, b):
+            pg.evaluate("document.getElementById('show-seeds').checked = false; drawAll()")
+        check(a.evaluate("seedsShown().length === 0"), "show seed section markers off hides them")
 
         check(a.evaluate("S.sections.length") == 0 and a.locator("#btn-section").is_enabled(), "the track starts with no section markers; Add section is on")
         a.keyboard.press("Escape")
@@ -484,6 +601,8 @@ def main() -> None:
         check("no suspect map" in c.inner_text("#toast"), "old API: Next suspect says there's no suspect map")
         check(c.locator("#btn-section").is_disabled() and c.locator("#btn-sections-reviewed").is_disabled()
               and c.evaluate("S.sections.length === 0"), "old API: no section markers and the section buttons are off")
+        check(c.evaluate("seedData() === null && seedsShown().length === 0") and c.locator("#btn-seeds").is_disabled(),
+              "old API: no seed markers and Use seeds is off")
         c.focus("#overlay")
         c.keyboard.press("m")
         check(c.evaluate("S.sections.length === 0") and "updated reviewer server" in c.inner_text("#toast"), "old API: M says why it does nothing")

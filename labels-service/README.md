@@ -52,7 +52,13 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
   - The server checks each operation (a known type or null, a time inside the track) and refuses a track with more than 200 markers; the per-client edit rate limit covers them.
   - They're published in the track's label file as `"sections_reviewed"` and `"sections": [{"time", "type"}]` (the format: blinky-corpus `tools/labels/README.md`), sorted, one per time. A track with no marker and no flag writes neither key, so its file is unchanged.
   - A page on an API without markers (no `sections` in `/api/track`) turns the buttons off and says why. An older page ignores section operations.
-  - Seed markers (later): suggestions from the labels and harmonic changes would be served like the suspect map's expected hits, drawn hollow, and accepted with a click through the ordinary `section_add`; they'd never be state themselves.
+  - Markers land on the bar lines of the human labels' grid: the seed file's `grid` (blinky-corpus `adtof_refine.track_grid` on the track's human kicks and snares, as the studies count bars), else the suspect map's. On 15 of the 18 tracks the two agree within a few ms; on afrobeat-feelgood-groove and techno-machine-drum the suspect grid's bar 1 is a beat away, and on techno-minimal-emotion its tempo is 192 BPM against the labels' 128.
+- **Seed section markers (suggestions, never state).** A track's seeds, `edm/section_seeds/<stem>.json` in the corpus (blinky-corpus `scripts/section_seeds.py`), are read from the same checkout as the suspect map: where the kick and snare bar pattern changes and holds for 2 bars, where the kicks stop for 4+ bars (`breakdown`) or come back (`drop`), and where the harmony changes (chroma novelty).
+  - The page draws them as hollow, dashed flags in the sections lane, named with a `?` (*drop?*, *phrase?*), with short thin ticks in the overview; hovering one says why it's there.
+  - A click on one makes it a marker of its type through the ordinary `section_add` (one undoable edit), selected so its type picker shows; a drag puts that marker on the bar line where it's dropped. *Use seeds* takes every seed still shown at once. From then on it's the owner's marker like any other (retype, move, `X` deletes).
+  - A seed hides while a marker is within half a bar of it (a deleted marker's seed shows again), and all of them hide once the sections are marked reviewed. *Settings → show seed section markers* hides them.
+  - They're never state: nothing about them is sent, saved or published, and they never set `sections_reviewed`. Studies take section starts only from the owner's reviewed markers (blinky-corpus `blinky_scoring/sections.py`).
+  - A page and an API on different versions both work: without `section_seeds` the page shows none, and an older page ignores the field.
 - **Version.** `/api/config` reports `LABELS_SERVICE_VERSION`, the git tree hash of `labels-service/` (the image's build arg). The site stamps the same hash into the page, and the page asks for a reload when the two differ.
 
 ## Run it locally
@@ -72,8 +78,8 @@ Locally, every change is written straight to `edm/drums_human/<stem>.drums.json`
 | | |
 |---|---|
 | `GET /api/config` | hosted?, seed sources, version, publishing (`pulled`, `local` or `off`) |
-| `GET /api/tracks` | every track: source, counts, reviewed share, published / unpublished, `suspect_s` and `suspect_left` (null without a suspect map), `sections` (the marker count) and `sections_reviewed` |
-| `GET /api/track?stem=` | a track: audio, references, its shared labels (`rev`, `onsets` with ids, `reviewed_ranges`, `notes` with ids, `sections` with ids, `sections_reviewed`), `suspect` (`{schema, bars: [high and medium bars with their evidence], expected: [{time, type, p, at}], grid: {beat_s, origin_s, slots_per_bar, bpm, fit} | null, breaks: [{time, type, share}]}`, or null) |
+| `GET /api/tracks` | every track: source, counts, reviewed share, published / unpublished, `suspect_s` and `suspect_left` (null without a suspect map), `sections` (the marker count), `sections_reviewed` and `section_seeds` (the seed count, null without a seed file) |
+| `GET /api/track?stem=` | a track: audio, references, its shared labels (`rev`, `onsets` with ids, `reviewed_ranges`, `notes` with ids, `sections` with ids, `sections_reviewed`), `suspect` (`{schema, bars: [high and medium bars with their evidence], expected: [{time, type, p, at}], grid: {beat_s, origin_s, slots_per_bar, bpm, fit} | null, breaks: [{time, type, share}]}`, or null), `section_seeds` (`{schema, seeds: [{time, type, bar, why}], grid, labels_complete}`, or null) |
 | `GET /api/ops?stem=&since=REV` | the operations after REV, or `{"reset": true}` (reload the track) |
 | `POST /api/ops?stem=` | `{"tab", "audio_sha256", "duration", "ops": [...]}` → `{"rev", "published", "unpublished"}` |
 | `GET /api/export` | for the corpus's labels-sync workflow: `{"ready", "tracks": {path: file text}, "held": {path: problems}}` |
