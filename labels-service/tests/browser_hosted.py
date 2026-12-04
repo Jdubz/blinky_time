@@ -67,6 +67,7 @@ def main() -> None:
                     r = route.fetch()
                     body = r.json()
                     body.pop("suspect", None)
+                    body.pop("grid", None)  # the drawn grid came after the suspect map's
                     body.pop("notes", None)
                     body.pop("sections", None)
                     body.pop("sections_reviewed", None)
