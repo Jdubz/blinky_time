@@ -193,7 +193,7 @@ def main() -> None:
             return abs(x - y) < 1e-6
 
         s0 = a.evaluate(snap)
-        a.evaluate(f"S.region = [{a0 + 0.3 * beat}, {a0 + bar - 0.2 * beat}]; S.sel.clear(); drawAll()")
+        a.evaluate(f"S.region = [{a0 + 0.3 * beat}, {a0 + bar - 0.2 * beat}]; S.regionLane = null; S.sel.clear(); drawAll()")  # a ruler selection: both drums
         a.focus("#overlay")
         a.keyboard.press("Control+c")
         st = a.evaluate("({ region: S.region, cursor: S.cursor, len: S.clip && S.clip.len })")
@@ -221,29 +221,19 @@ def main() -> None:
         a.keyboard.press("Control+v")
         rg = a.evaluate("S.region")
         check(near(rg[0], tgt) and near(rg[1], tgt + bar), f"a click on a hit places the cursor and Ctrl+V pastes at its beat: {rg} vs {tgt}")
-        # The drum selector applies at paste time: after copying both, "kicks" replaces only the kicks.
-        t8 = a0 + 9 * bar
-        sn_before = a.evaluate(f"S.onsets.filter(o => o.type === 'snare' && o.time >= {t8 - half} && o.time < {t8 + bar - half}).map(o => o.time).sort((x, y) => x - y)")
-        a.evaluate(f"document.getElementById('copy-what').value = 'kick'; S.region = null; S.cursor = {t8}; drawAll()")
-        a.keyboard.press("Control+v")
-        kp = a.evaluate(f"({placed})({t8}, 'kick')")
-        sn_after = a.evaluate(f"S.onsets.filter(o => o.type === 'snare' && o.time >= {t8 - half} && o.time < {t8 + bar - half}).map(o => o.time).sort((x, y) => x - y)")
-        a.evaluate("document.getElementById('copy-what').value = 'both'")
-        check(kp["n"] == kp["want"] and kp["worst"] <= 0.0151 and sn_after == sn_before,
-              f"with the selector on kicks, a paste replaces only the kicks ({kp}) and leaves the {len(sn_after)} snares alone")
         a.wait_for_function("!syncPending()", timeout=15000)
         s_end = a.evaluate(snap)
         b.wait_for_function(f"{snap} === {json.dumps(s_end)}", timeout=15000)
         check(True, "B sees exactly the pasted labels within seconds")
-        for _ in range(4):
+        for _ in range(3):
             a.keyboard.press("Control+z")
-        check(a.evaluate(snap) == s0, "four Ctrl+Z restore the labels exactly as they were before the pastes")
+        check(a.evaluate(snap) == s0, "three Ctrl+Z restore the labels exactly as they were before the pastes")
         a.wait_for_function("!syncPending()", timeout=15000)
         b.wait_for_function(f"{snap} === {json.dumps(s0)}", timeout=15000)
         check(True, "and B sees the undo")
         a.evaluate("S.region = null; S.sel.clear(); drawAll()")
-        # A section dragged in one drum's lane copies and pastes that drum only, whatever the selector says
-        # (the selector stays on both): the other drum's labels at the paste are left exactly as they were.
+        # What's selected is what's copied: a section dragged in one drum's lane copies and pastes that drum
+        # only, and the other drum's labels at the paste are left exactly as they were.
         a.evaluate(f"setView({a0 - 0.5 * beat}, {bar + beat})")
         for lane, other in (("snare", "kick"), ("kick", "snare")):
             ly = box["y"] + a.evaluate(f"LANE.{lane}.y + LANE.{lane}.h / 2")
