@@ -260,6 +260,38 @@ def main() -> None:
         check(a.evaluate(snap) == s0, "and Ctrl+Z takes both one-drum pastes back")
         a.evaluate("S.region = null; S.regionLane = null; S.sel.clear(); drawAll()")
 
+        # The grid menu: a finer grid or triplets move where a hit snaps, and Shift+double-click places a hit
+        # exactly where it's clicked (the odd kick off the grid). Attack snap off, so the grid alone decides.
+        a.evaluate("document.getElementById('snap-add').checked = false")
+        for div in ("32", "12", "24", "16"):
+            a.select_option("#grid-div", div)
+            got = a.evaluate(f"""(() => {{ const g = S.meta.suspect.grid, st = g.beat_s * 4 / {div}, t = {a0} + 1.37 * st;
+                return {{ step: gridStep(g), want: st, line: gridLine(t, g), near: {a0} + st }}; }})()""")
+            check(near(got["step"], got["want"]) and near(got["line"], got["near"]), f"grid 1/{div}: a hit snaps to the nearest 1/{div} line: {got}")
+        a.select_option("#grid-div", "32")
+        tq = a0 + 4 * bar + 3 * beat / 8  # an odd 32nd
+        a.evaluate(f"setView({tq} - 1, 2)")
+        ky = box["y"] + a.evaluate("LANE.kick.y + LANE.kick.h / 2")
+        n0 = a.evaluate("S.onsets.length")
+        a.mouse.move(box["x"] + a.evaluate(f"t2x({tq + 0.004})"), ky)
+        a.keyboard.press("k")
+        k32 = a.evaluate("S.onsets.find(o => S.sel.has(o.id)).time")
+        check(abs(k32 - tq) < 1e-4, f"K on the 1/32 grid lands on the 32nd: {k32} vs {tq}")
+        a.select_option("#grid-div", "16")
+        tf = a0 + 5 * bar + 0.0137 * bar  # off every grid
+        a.evaluate(f"setView({tf} - 1, 2)")
+        a.keyboard.down("Shift")
+        a.mouse.dblclick(box["x"] + a.evaluate(f"t2x({tf})"), ky)
+        a.keyboard.up("Shift")
+        kf = a.evaluate("S.onsets.find(o => S.sel.has(o.id))")
+        px_s = a.evaluate("S.view.dur / W")
+        check(kf["type"] == "kick" and abs(kf["time"] - tf) <= 1.5 * px_s and a.evaluate("S.onsets.length") == n0 + 2,
+              f"Shift+double-click adds a kick exactly where it's clicked, off the 1/16 grid: {kf} vs {tf}")
+        a.keyboard.press("Control+z")
+        a.keyboard.press("Control+z")
+        a.evaluate("document.getElementById('snap-add').checked = true")
+        check(a.evaluate(snap) == s0, "and Ctrl+Z takes both back")
+
         # Alt+drag starts a selection on a hit without moving the hit.
         h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + bar}); "
                        "return { id: o.id, time: o.time, type: o.type }; })()")
