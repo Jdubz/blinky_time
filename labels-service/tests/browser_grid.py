@@ -129,7 +129,9 @@ def main() -> None:
 
         # Loading changes nothing: the page shows the file's hits as they are, and sends nothing.
         a.wait_for_timeout(4000)
-        shown = [json.dumps({"time": t, "type": ty}) for t, ty in a.evaluate("S.onsets.map(o => [o.time, o.type])")]
+        # (JS numbers come back as ints when whole, and the page orders a kick and a snare at one time either way)
+        shown = [json.dumps({"time": t, "type": ty})
+                 for t, ty in sorted((float(t), ty) for t, ty in a.evaluate("S.onsets.map(o => [o.time, o.type])"))]
         check(shown == orig_rows, f"the page shows the file's {len(orig_rows)} hits, byte for byte")
         check(not a.evaluate("syncPending()") and get(args.api, f"/api/track?stem={STEM}")["rev"] == rev0,
               "and opening the track sent nothing")
@@ -171,7 +173,7 @@ def main() -> None:
               f"a double-clicked kick lands on the labels' 16th: {k1['time']} vs {line_t}")
         a.focus("#overlay")
         a.keyboard.press("ArrowRight")
-        k2 = a.evaluate(f"S.onsets.find(o => o.id === {json.dumps(k1['id'])}).time")
+        k2 = float(a.evaluate(f"S.onsets.find(o => o.id === {json.dumps(k1['id'])}).time"))
         check(abs(k2 - (line_t + st)) < 1e-9, f"→ nudges it one 16th of the labels' grid: {k2} vs {line_t + st}")
 
         # A section marker double-clicked 0.3 bar past a bar line lands on it.
