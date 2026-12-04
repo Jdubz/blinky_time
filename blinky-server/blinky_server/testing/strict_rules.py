@@ -121,18 +121,6 @@ RULES: tuple[Rule, ...] = (
     Rule("beat_pace", "beats counted vs the tempo over 60 s of music", 0.03, "", "max", (), BLOCK),
     Rule("music_level", "mean mic level with music playing", 0.05, "", "min", (), BLOCK),
     Rule("music_onsets", "pulse onsets with music playing", 1.0, "/s", "min", (), BLOCK),
-    # The chip's detection latency against the rig's calibration (testing/detection_latency.py):
-    # per track the music's check minus the measured lag, the median over the run's tracks that
-    # caught kickR50 >= 0.5. Graded (owner, 2026-11-30: "a bit of variation is ok and we need
-    # room for compromise if a more accurate algorithm is slower, but we do need to catch
-    # outliers and bugs"):
-    # - good within +-10 ms: 3.4 sd of one track at calibration (sd 2.9 ms), so the calibrated
-    #   firmware's runs stay inside;
-    # - warn to +-30 ms: a firmware that detects later on purpose (a longer window, one more
-    #   16 ms hop) is reported in every run, never failed;
-    # - block beyond +-30 ms: a whole tight scoring window (kickR30) off, about 10 sd. Later
-    #   than that is a bug (a lost hop, a buffering or delivery regression); earlier than
-    #   that is physically impossible for the chip, so a measuring or scoring bug.
     # The coupled-rhythm signals' time per spectral frame (blinky-firmware RhythmSignals, reported
     # only; its plan's L6 and budget R6: "well under 0.2 ms per frame on average"): the mean of each
     # 5 s window (json info rsUs, since blinky-firmware#258), the worst window. Firmware before that:
@@ -145,6 +133,18 @@ RULES: tuple[Rule, ...] = (
         "max",
         (),
     ),
+    # The chip's detection latency against the rig's calibration (testing/detection_latency.py):
+    # per track the music's check minus the measured lag, the median over the run's tracks that
+    # caught kickR50 >= 0.5. Graded (owner, 2026-11-30: "a bit of variation is ok and we need
+    # room for compromise if a more accurate algorithm is slower, but we do need to catch
+    # outliers and bugs"):
+    # - good within +-10 ms: 3.4 sd of one track at calibration (sd 2.9 ms), so the calibrated
+    #   firmware's runs stay inside;
+    # - warn to +-30 ms: a firmware that detects later on purpose (a longer window, one more
+    #   16 ms hop) is reported in every run, never failed;
+    # - block beyond +-30 ms: a whole tight scoring window (kickR30) off, about 10 sd. Later
+    #   than that is a bug (a lost hop, a buffering or delivery regression); earlier than
+    #   that is physically impossible for the chip, so a measuring or scoring bug.
     Rule(
         "detection_latency",
         "detection latency vs the rig's calibration: median lagCheckMs - lagMs over tracks "

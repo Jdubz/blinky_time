@@ -1105,7 +1105,7 @@ RS_MEASURED = 0.5  # share of the groove's late lines with a value, per key
 def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields;
     every value is in its range; in the groove's last seconds each is measured (not null) on most
-    lines, and the lock period is a family multiple (x1, x2, x4) of the groove's tempo."""
+    lines, and the lock period is within PERIOD_TOL of x1/2, 1, 2 or 4 beats of the groove's tempo."""
     rows = ctx["rows"]
     if not rows:
         return False, "no stream lines", {}
