@@ -137,6 +137,37 @@ def test_rhythm_signals_allow_null_until_measured_and_a_lock_at_two_beats() -> N
     assert _verdicts(hw_synth.response(rs={"lp": 62.5}))["rhythm signals"] == hc.YES
 
 
+PS_OK = {"rps": 0.7, "rpc": 1, "psk": 2}
+
+
+@pytest.mark.parametrize(
+    ("rs", "why"),
+    [
+        ({**PS_OK, "rpc": 3}, "a choice other than 1 or 2"),
+        ({**PS_OK, "psk": 5}, "more stored patterns than the table's 4"),
+        ({**PS_OK, "rps": 1.5}, "the table's repPred above 1"),
+        ({**PS_OK, "rps": None}, "the table's repPred never measured in the groove"),
+        ({"rpc": 1, "psk": 2}, "one of the table's fields missing while the others stream"),
+    ],
+)
+def test_pattern_sequence_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], why: str) -> None:
+    """The pattern-sequence table's fields (blinky-firmware plan 4.18): checked when streamed."""
+    got = _verdicts(hw_synth.response(rs=rs))
+    assert got["rhythm signals"] == hc.NO, why
+
+
+def test_pattern_sequence_fields_pass_when_streamed_and_in_range_or_absent() -> None:
+    """Valid table fields pass (rps null until measured is allowed as for rp; rpc 2 is the table);
+    firmware without them (every line lacks all three) is judged on the eight alone."""
+    assert _verdicts(hw_synth.response(rs=PS_OK))["rhythm signals"] == hc.YES
+    assert (
+        _verdicts(hw_synth.response(rs={**PS_OK, "rpc": 2, "psk": 4}))["rhythm signals"] == hc.YES
+    )
+    assert _verdicts(hw_synth.response())["rhythm signals"] == hc.YES
+    row = hc._row({"m": {"ts": 1000, "rps": None, "rpc": 1}}, 0.0)
+    assert "rps" in row and row["rps"] is None and row["rpc"] == 1
+
+
 def test_a_null_field_is_kept_on_its_row_and_an_absent_one_is_not() -> None:
     data = {"m": {"ts": 1000, "lp": None, "rp": 0.5}, "a": {"l": 0.1}}
     row = hc._row(data, 0.0)
