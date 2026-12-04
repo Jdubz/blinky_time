@@ -278,6 +278,7 @@ The stream is captured (debug + fast, and the detection events) on the host cloc
 | plp pulse | `m.pp` | +0.05 at the groove's late kicks | 0.26 vs 0.002 |
 | density | `m.od` | within 0.5-2× the groove's detection rate | 4.2/s for 4.1/s |
 | render | `v.act` | the rendered frame changes ×1.1 more at kick and snare hits (the LEDs follow) | 0.067 vs 0.047 |
+| rhythm signals | `m.lp`, `lsup`, `agr`, `agl`, `rp`, `rn`, `fpk`, `tq` | blinky-firmware's coupled-rhythm signals (reported only; its plan's L6): every line carries the eight keys (null until measured; ≥ 95% of lines), every value in its range (shares and probabilities in [0, 1], `rp` ≤ 1, `rn` in [0, 200], `fpk` in [0, 1], `lp` a positive period), each measured on ≥ 50% of the groove's last 12 s, and the lock `lp` within 8% of a beat multiple (×½, 1, 2, 4) | (new 2026-12-04) |
 
 The capture is kept (`hardware-checks/<job>/response.json` in the server's data dir) for a look at a failure.
 

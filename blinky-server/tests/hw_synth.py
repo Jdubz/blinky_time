@@ -47,15 +47,27 @@ AT_HIT = {
 }  # fmt: skip
 
 
+def _rs_fields(s: float, bpm: float, deaf: bool) -> dict[str, Any]:
+    """RhythmSignals as the box's chips stream them: null until measured, then from the groove on a
+    lock at the beat (in frames), full support and agreement, high predictability."""
+    groove = next(x for x in stimulus.RESPONSE_SECTIONS if x.kind == "groove")
+    if deaf or s < groove.start + 5.0:
+        return {k: None for k in ("lp", "lsup", "agr", "agl", "rp", "rn", "fpk", "tq")}
+    return {"lp": round(60 * 62.5 / bpm, 2), "lsup": 1.0, "agr": 1.0, "agl": 1.0, "rp": 0.9,
+            "rn": 20.0, "fpk": 0.9, "tq": 0.8}  # fmt: skip
+
+
 def response(
     start_ms: float = 1_000_000.0,
     lag_ms: float = LAG_MS,
     deaf: bool = False,
     flat: tuple[str, ...] = (),
     bpm: float = 120.0,
+    rs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A capture of the response stimulus. ``deaf``: nothing responds (silence throughout);
-    ``flat``: those fields never move."""
+    ``flat``: those fields never move. ``rs``: overrides of the RhythmSignals fields (a key mapped
+    to ... is left out of every line; to a value, that value on every line)."""
     rows: list[dict[str, Any]] = []
     onsets: list[float] = []
     n = int((stimulus.RESPONSE_S + 2.0) * 1000 / STEP_MS)
@@ -81,6 +93,12 @@ def response(
             q=1 if prev_ph > 0.7 and ph < 0.3 else 0,
         )
         prev_ph = ph
+        row.update(_rs_fields(s, bpm, deaf))
+        for k, v in (rs or {}).items():
+            if v is ...:
+                row.pop(k, None)
+            else:
+                row[k] = v
         rows.append(row)
     if not deaf:
         for sec in stimulus.RESPONSE_SECTIONS:

@@ -634,6 +634,12 @@ FIELDS: dict[str, tuple[str, str]] = {
         )
     },
 }
+# The coupled-rhythm signals (blinky-firmware RhythmSignals, reported only; its plan's L6): S1's lock
+# period and support, S2's agreement (the period in force / the lock), S3's predictability and
+# evidence, fold peakiness and the trust Q, in "m", each null until measured. A row keeps them
+# even when null, so a line without the key (firmware that stopped streaming it) is told apart.
+RS_KEYS = ("lp", "lsup", "agr", "agl", "rp", "rn", "fpk", "tq")
+FIELDS.update({k: ("m", k) for k in RS_KEYS})
 
 
 def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
@@ -644,8 +650,9 @@ def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
         return None
     row: dict[str, Any] = {"t": float(m["ts"]) + offset}
     for name, (sub, key) in FIELDS.items():
-        v = (data.get(sub) or {}).get(key)
-        if v is not None:
+        obj = data.get(sub) or {}
+        v = obj.get(key)
+        if v is not None or (name in RS_KEYS and key in obj):
             row[name] = v
     return row
 
@@ -1076,6 +1083,78 @@ def _plp_pulse(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     )
 
 
+# RhythmSignals' fields (RS_KEYS): each one's range by construction whenever it is measured.
+# lp is a period in spectral frames (the ACF's 20-160 and its multiples up to 4 beats); lsup, agr,
+# agl and tq are shares or probabilities; rp = 1 - IC/IC0 is at most 1 and unbounded below (a
+# surprise), so only finite; rn is a mean count per bin, capped at 200 (S3's count ceiling); fpk =
+# (max - mean)/max of the fold, in [0, 1).
+RS_RANGES: dict[str, tuple[float, float]] = {
+    "lp": (1.0, 700.0),
+    "lsup": (0.0, 1.0),
+    "agr": (0.0, 1.0),
+    "agl": (0.0, 1.0),
+    "rp": (-math.inf, 1.0),
+    "rn": (0.0, 200.0),
+    "fpk": (0.0, 1.0),
+    "tq": (0.0, 1.0),
+}
+RS_PRESENT = 0.95  # share of the capture's lines carrying every key (null or a value)
+RS_MEASURED = 0.5  # share of the groove's late lines with a value, per key
+
+
+def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+    """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields;
+    every value is in its range; in the groove's last seconds each is measured (not null) on most
+    lines, and the lock period is a family multiple (x1, x2, x4) of the groove's tempo."""
+    rows = ctx["rows"]
+    if not rows:
+        return False, "no stream lines", {}
+    full = sum(1 for r in rows if all(k in r for k in RS_KEYS))
+    present = full / len(rows)
+    bad = []
+    for r in rows:
+        for k in RS_KEYS:
+            v = r.get(k)
+            if v is None:
+                continue
+            lo, hi = RS_RANGES[k]
+            if not (isinstance(v, int | float) and math.isfinite(v) and lo <= v <= hi):
+                bad.append((k, v))
+    late = {k: _groove_late_all(ctx, k) for k in RS_KEYS}
+    measured = {
+        k: round(sum(1 for v in vs if v is not None) / len(vs), 2) if vs else 0.0
+        for k, vs in late.items()
+    }
+    unmeasured = [k for k, m in measured.items() if m < RS_MEASURED]
+    lp = _median([float(v) for v in late["lp"] if v is not None])
+    beat_f = 60 * FRAME_HZ / stimulus.BPM
+    lp_ok = lp is not None and any(
+        abs(lp / (beat_f * m) - 1.0) <= PERIOD_TOL for m in (0.5, 1.0, 2.0, 4.0)
+    )
+    ok = present >= RS_PRESENT and not bad and not unmeasured and lp_ok
+    ev = (
+        f"all 8 fields on {present:.0%} of lines; {len(bad)} out of range"
+        + (f" (first {bad[0][0]}={bad[0][1]})" if bad else "")
+        + f"; measured in the groove: {', '.join(f'{k} {measured[k]:.0%}' for k in RS_KEYS)}"
+        + f"; lock {_rnd(lp, 2)} frames (beat {beat_f:.2f})"
+    )
+    return (
+        ok,
+        ev,
+        {"present": round(present, 3), "out_of_range": bad[:8], "measured": measured, "lp": lp},
+    )
+
+
+def _groove_late_all(ctx: dict[str, Any], key: str) -> list[Any]:
+    """``key`` on every line of the groove's last LATE_S seconds, None where null or absent."""
+    g = _sec("groove")
+    a = ctx["t0"] + (g.end - LATE_S) * 1000 + ctx["lag"]
+    rows = ctx["rows"]
+    lo = bisect.bisect_left(rows, a, key=lambda r: r["t"])
+    hi = bisect.bisect_left(rows, a + LATE_S * 1000, lo=lo, key=lambda r: r["t"])
+    return [r.get(key) for r in rows[lo:hi]]
+
+
 def _render(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """The rendered frame changes more at a hit than between hits (kick and snare pooled):
     the generator draws the audio."""
@@ -1195,6 +1274,13 @@ FEATURES: tuple[Feature, ...] = (
         "v.act",
         f"frame activity x{RENDER_RATIO} at kick and snare hits (the LEDs follow)",
         _render,
+    ),
+    Feature(
+        "rhythm signals",
+        "m.lp, lsup, agr, agl, rp, rn, fpk, tq",
+        f"every line carries them (>= {RS_PRESENT:.0%}), each value in range, each measured on "
+        f">= {RS_MEASURED:.0%} of the groove's late lines, the lock a multiple of its beat",
+        _rhythm_signals,
     ),
 )
 
