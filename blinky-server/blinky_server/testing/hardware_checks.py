@@ -640,6 +640,12 @@ FIELDS: dict[str, tuple[str, str]] = {
 # even when null, so a line without the key (firmware that stopped streaming it) is told apart.
 RS_KEYS = ("lp", "lsup", "agr", "agl", "rp", "rn", "fpk", "tq")
 FIELDS.update({k: ("m", k) for k in RS_KEYS})
+# The pattern-sequence table (blinky-firmware's plan 4.18, form (b), reported only): its repPred of the
+# last cycle (null until measured), the hypothesis chosen for the next cycle (1 = S3's counts, 2 = the
+# table) and the patterns stored. Checked like RS_KEYS on firmware that streams them; firmware from
+# before them streams none of the three, and the rest of the check is unchanged for it.
+PS_KEYS = ("rps", "rpc", "psk")
+FIELDS.update({k: ("m", k) for k in PS_KEYS})
 
 
 def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
@@ -652,7 +658,7 @@ def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
     for name, (sub, key) in FIELDS.items():
         obj = data.get(sub) or {}
         v = obj.get(key)
-        if v is not None or (name in RS_KEYS and key in obj):
+        if v is not None or ((name in RS_KEYS or name in PS_KEYS) and key in obj):
             row[name] = v
     return row
 
@@ -1097,30 +1103,37 @@ RS_RANGES: dict[str, tuple[float, float]] = {
     "rn": (0.0, 200.0),
     "fpk": (0.0, 1.0),
     "tq": (0.0, 1.0),
+    # PS_KEYS: rps is a repPred (at most 1, unbounded below); rpc is 1 or 2; psk counts stored patterns (K = 4)
+    "rps": (-math.inf, 1.0),
+    "rpc": (1.0, 2.0),
+    "psk": (0.0, 4.0),
 }
 RS_PRESENT = 0.95  # share of the capture's lines carrying every key (null or a value)
 RS_MEASURED = 0.5  # share of the groove's late lines with a value, per key
 
 
 def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
-    """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields;
+    """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields (eleven
+    with the pattern-sequence table's, PS_KEYS, on firmware that streams them);
     every value is in its range; in the groove's last seconds each is measured (not null) on most
     lines, and the lock period is within PERIOD_TOL of x1/2, 1, 2 or 4 beats of the groove's tempo."""
     rows = ctx["rows"]
     if not rows:
         return False, "no stream lines", {}
-    full = sum(1 for r in rows if all(k in r for k in RS_KEYS))
+    # the table's fields join the check when the firmware streams any of them (PS_KEYS)
+    keys = RS_KEYS + PS_KEYS if any(k in r for r in rows for k in PS_KEYS) else RS_KEYS
+    full = sum(1 for r in rows if all(k in r for k in keys))
     present = full / len(rows)
     bad = []
     for r in rows:
-        for k in RS_KEYS:
+        for k in keys:
             v = r.get(k)
             if v is None:
                 continue
             lo, hi = RS_RANGES[k]
             if not (isinstance(v, int | float) and math.isfinite(v) and lo <= v <= hi):
                 bad.append((k, v))
-    late = {k: _groove_late_all(ctx, k) for k in RS_KEYS}
+    late = {k: _groove_late_all(ctx, k) for k in keys}
     measured = {
         k: round(sum(1 for v in vs if v is not None) / len(vs), 2) if vs else 0.0
         for k, vs in late.items()
@@ -1133,9 +1146,9 @@ def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     )
     ok = present >= RS_PRESENT and not bad and not unmeasured and lp_ok
     ev = (
-        f"all 8 fields on {present:.0%} of lines; {len(bad)} out of range"
+        f"all {len(keys)} fields on {present:.0%} of lines; {len(bad)} out of range"
         + (f" (first {bad[0][0]}={bad[0][1]})" if bad else "")
-        + f"; measured in the groove: {', '.join(f'{k} {measured[k]:.0%}' for k in RS_KEYS)}"
+        + f"; measured in the groove: {', '.join(f'{k} {measured[k]:.0%}' for k in keys)}"
         + f"; lock {_rnd(lp, 2)} frames (beat {beat_f:.2f})"
     )
     return (
@@ -1277,7 +1290,7 @@ FEATURES: tuple[Feature, ...] = (
     ),
     Feature(
         "rhythm signals",
-        "m.lp, lsup, agr, agl, rp, rn, fpk, tq",
+        "m.lp, lsup, agr, agl, rp, rn, fpk, tq (and rps, rpc, psk when streamed)",
         f"every line carries them (>= {RS_PRESENT:.0%}), each value in range, each measured on "
         f">= {RS_MEASURED:.0%} of the groove's late lines, the lock a multiple of its beat",
         _rhythm_signals,
