@@ -1133,7 +1133,7 @@ def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         return False, "no stream lines", {}
     # an optional group (the table's PS_KEYS, the choice's CC_KEYS) joins the check when the firmware
     # streams any of its fields
-    keys = RS_KEYS
+    keys: tuple[str, ...] = RS_KEYS
     for group in OPTIONAL_RS_GROUPS:
         if any(k in r for r in rows for k in group):
             keys = keys + group
