@@ -13,11 +13,22 @@ change different hits and never overwrite each other; on the same hit, the later
     {"op": "note_add",  "id": "...", "text": "...", "range": [a, b] | null}   (a reviewer note)
     {"op": "note_edit", "id": "...", "text": "...", "range": ...}             (either or both)
     {"op": "note_del",  "id": "..."}
+    {"op": "section_add",  "id": "...", "time": 30.4615, "type": "drop" | null}  (an existing id: move + retype)
+    {"op": "section_move", "id": "...", "time": 30.5}
+    {"op": "section_type", "id": "...", "type": "breakdown" | null}
+    {"op": "section_del",  "id": "..."}
+    {"op": "sections_reviewed", "on": true}                       (the track's sections are the final word)
     {"op": "reset"}                                                   (server only: reload the track)
 
 Reviewer notes are untrusted public text: the server cleans each one (labelcheck.clean_note_text:
 no control or format characters, trimmed), caps it at labelcheck.MAX_NOTE_CHARS and a track at
 labelcheck.MAX_NOTES, and refuses an empty one. They're published in the label file's "notes".
+
+Section markers say where the track's sections and phrases start: a time and a type (one of
+labelcheck.SECTION_TYPES, or null for a phrase boundary inside the current section), at most
+labelcheck.MAX_SECTIONS per track, with a per-track "sections reviewed" flag. They're published in the
+label file's "sections" and "sections_reviewed", and neither key is written while a track has no marker
+and isn't marked reviewed.
 
 State lives in <root>/<stem>.json, written atomically after every change. A track's state starts
 from its human file (or its best seed) the first time anyone opens it. Python standard library only.
@@ -42,6 +53,7 @@ MAX_OPS_PER_REQUEST = 500
 MAX_HITS = 50_000
 MAX_NOTE_INPUT = 4 * labelcheck.MAX_NOTE_CHARS  # raw text longer than this is refused before cleaning
 NOTE_OPS = ("note_add", "note_edit", "note_del")
+SECTION_OPS = ("section_add", "section_move", "section_type", "section_del", "sections_reviewed")
 KEEP_OPS = 2000  # recent operations kept for pulling; a page further behind reloads the track
 
 
@@ -75,6 +87,8 @@ class TrackStore:
             p = self._path(stem)
             st = json.loads(p.read_text()) if p.is_file() else self._fresh(stem, self.initial(stem))
             st.setdefault("notes", {})  # a state saved before notes existed
+            st.setdefault("sections", {})  # ... or before section markers
+            st.setdefault("sections_reviewed", False)
             self._cache[stem] = st
         return st
 
@@ -94,7 +108,12 @@ class TrackStore:
         notes = {f"{prefix[:-1]}n{i + 1}": {"text": n["text"], "range": n.get("range")}
                  for i, n in enumerate(init.get("notes") or [])
                  if isinstance(n, dict) and isinstance(n.get("text"), str) and n["text"]}
+        sections = {f"{prefix[:-1]}s{i + 1}": [round(float(m["time"]), 4), m.get("type")]
+                    for i, m in enumerate(init.get("sections") or [])
+                    if isinstance(m, dict) and _finite(m.get("time"))
+                    and (m.get("type") is None or m.get("type") in labelcheck.SECTION_TYPES)}
         return {"stem": stem, "rev": rev, "base_rev": rev, "hits": hits, "notes": notes,
+                "sections": sections, "sections_reviewed": init.get("sections_reviewed") is True,
                 "reviewed": labelcheck.merge_ranges(init.get("reviewed_ranges") or []),
                 "started_from": init.get("started_from"), "seed": init.get("seed"),
                 "audio_sha256": init["audio_sha256"], "duration": init.get("duration"),
@@ -117,6 +136,9 @@ class TrackStore:
                     "onsets": sorted(({"id": i, "time": t, "type": ty} for i, (t, ty) in st["hits"].items()),
                                      key=lambda o: o["time"]),
                     "notes": [{"id": i, **n} for i, n in st["notes"].items()],
+                    "sections": sorted(({"id": i, "time": t, "type": ty} for i, (t, ty) in st["sections"].items()),
+                                       key=lambda m: m["time"]),
+                    "sections_reviewed": st["sections_reviewed"],
                     "updated": st["updated"], "seed": st["seed"], "started_from": st["started_from"],
                     "edited": st["rev"] > st["base_rev"]}
 
@@ -169,6 +191,14 @@ class TrackStore:
             new_notes = {o["id"] for o in clean if o["op"] == "note_add"} - set(st["notes"])
             if len(st["notes"]) + len(new_notes) > labelcheck.MAX_NOTES:
                 raise OpError(f"a track has at most {labelcheck.MAX_NOTES} notes")
+            secs = set(st["sections"])  # the markers after the batch (a page sends its deletes with its adds)
+            for o in clean:
+                if o["op"] == "section_add":
+                    secs.add(o["id"])
+                elif o["op"] == "section_del":
+                    secs.discard(o["id"])
+            if len(secs) > labelcheck.MAX_SECTIONS:
+                raise OpError(f"a track has at most {labelcheck.MAX_SECTIONS} section markers")
             rev0 = st["rev"]
             for op in clean:
                 if self._apply_one(st, op):
@@ -187,11 +217,13 @@ class TrackStore:
 
     @staticmethod
     def _check(o: Any, limit: float) -> dict[str, Any]:
-        if not isinstance(o, dict) or o.get("op") not in ("add", "move", "type", "del", "review") + NOTE_OPS:
+        if not isinstance(o, dict) or o.get("op") not in ("add", "move", "type", "del", "review") + NOTE_OPS + SECTION_OPS:
             raise OpError(f"bad operation {str(o)[:200]}")
         kind = o["op"]
         if kind in NOTE_OPS:
             return TrackStore._check_note(o, limit)
+        if kind in SECTION_OPS:
+            return TrackStore._check_section(o, limit)
         if kind == "review":
             a, b = o.get("a"), o.get("b")
             if not (_finite(a) and _finite(b) and 0 <= a < b <= limit) or not isinstance(o.get("on"), bool):
@@ -245,6 +277,53 @@ class TrackStore:
         return out
 
     @staticmethod
+    def _check_section(o: dict[str, Any], limit: float) -> dict[str, Any]:
+        """A section-marker operation, checked: a time inside the track, a known type or null."""
+        kind = o["op"]
+        if kind == "sections_reviewed":
+            if not isinstance(o.get("on"), bool):
+                raise OpError("sections_reviewed needs on: true or false")
+            return {"op": kind, "on": o["on"]}
+        if not isinstance(o.get("id"), str) or not ID_RE.match(o["id"]):
+            raise OpError(f"bad section id in {kind}")
+        out: dict[str, Any] = {"op": kind, "id": o["id"]}
+        if kind in ("section_add", "section_move"):
+            t = o.get("time")
+            if not _finite(t) or not 0 <= t <= limit:
+                raise OpError(f"section time out of range in {str(o)[:200]}")
+            out["time"] = round(float(t), 4)
+        if kind in ("section_add", "section_type"):
+            if "type" not in o or not (o["type"] is None or (isinstance(o["type"], str) and o["type"] in labelcheck.SECTION_TYPES)):
+                raise OpError(f"a section's type must be one of {', '.join(labelcheck.SECTION_TYPES)} or null")
+            out["type"] = o["type"]
+        return out
+
+    @staticmethod
+    def _apply_section(st: dict[str, Any], op: dict[str, Any]) -> bool:
+        kind = op["op"]
+        if kind == "sections_reviewed":
+            if st["sections_reviewed"] == op["on"]:
+                return False
+            st["sections_reviewed"] = op["on"]
+            return True
+        secs, cur = st["sections"], st["sections"].get(op["id"])
+        if kind == "section_add":
+            new = [op["time"], op["type"]]
+        elif cur is None:
+            return False
+        elif kind == "section_del":
+            del secs[op["id"]]
+            return True
+        elif kind == "section_move":
+            new = [op["time"], cur[1]]
+        else:
+            new = [cur[0], op["type"]]
+        if new == cur:
+            return False
+        secs[op["id"]] = new
+        return True
+
+    @staticmethod
     def _apply_note(st: dict[str, Any], op: dict[str, Any]) -> bool:
         notes, kind, cur = st["notes"], op["op"], st["notes"].get(op["id"])
         if kind == "note_add":
@@ -267,6 +346,8 @@ class TrackStore:
         hits, kind = st["hits"], op["op"]
         if kind in NOTE_OPS:
             return TrackStore._apply_note(st, op)
+        if kind in SECTION_OPS:
+            return TrackStore._apply_section(st, op)
         if kind == "review":
             before = st["reviewed"]
             if op["on"]:
@@ -344,7 +425,23 @@ class TrackStore:
                       else None} for n in st["notes"].values()]
             if notes:  # no "notes" key without notes: such a file stays byte-identical to before
                 out[labelcheck.NOTES_KEY] = notes
+            if st["sections"] or st["sections_reviewed"]:  # likewise: no section keys without either
+                out[labelcheck.SECTIONS_REVIEWED_KEY] = st["sections_reviewed"]
+                out[labelcheck.SECTIONS_KEY] = self._doc_sections(st["sections"].values(), dur)
             return out
+
+    @staticmethod
+    def _doc_sections(markers: Any, dur: float) -> list[dict[str, Any]]:
+        """The markers as the file has them: sorted by time, one per time. Two markers at one time (two
+        pages placing one on the same bar at once) are one: a typed one wins over null, then the first
+        type in SECTION_TYPES. A marker past the track's end (placed before its length was known) is
+        left out."""
+        order = {t: i for i, t in enumerate(labelcheck.SECTION_TYPES)}
+        out: dict[float, Any] = {}
+        for t, ty in sorted(markers, key=lambda m: (m[0], m[1] is None, order.get(m[1], 0))):
+            if t <= dur + labelcheck.END_TOL_S and t not in out:
+                out[t] = ty
+        return [{"time": t, "type": ty} for t, ty in out.items()]
 
     def text(self, stem: str) -> str | None:
         d = self.doc(stem)

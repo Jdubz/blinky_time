@@ -9,8 +9,8 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
 
 ## How it works
 
-- **`state.py`: the shared labels.** Each track has one state: hits with stable ids, reviewed ranges, reviewer notes, and a revision number.
-  - The page sends edits as operations as they happen: `add`, `move`, `type` and `del` on hit ids, `review` on a time range (the page marks the whole track at once), and `note_add`, `note_edit` and `note_del` on note ids. It debounces them by 1 s and sends the difference between what it shows and what the server has.
+- **`state.py`: the shared labels.** Each track has one state: hits with stable ids, reviewed ranges, reviewer notes, section markers, and a revision number.
+  - The page sends edits as operations as they happen: `add`, `move`, `type` and `del` on hit ids, `review` on a time range (the page marks the whole track at once), `note_add`, `note_edit` and `note_del` on note ids, and `section_add`, `section_move`, `section_type`, `section_del` on marker ids plus `sections_reviewed`. It debounces them by 1 s and sends the difference between what it shows and what the server has.
   - The server applies operations in order, one revision each.
   - Every page pulls the operations it hasn't seen yet every 3 s and merges them in.
   - Two people never overwrite each other: they change different hits, and on the same hit the later edit wins.
@@ -45,6 +45,14 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
   - **Notes are untrusted public input.** The server cleans each one with `labelcheck.clean_note_text` (control and format characters out, whitespace collapsed, trimmed), and refuses an empty note, one over 1,000 characters, or a track with more than 100. The per-client edit rate limit covers note edits too. The page shows note text with `textContent`, never as HTML.
   - Notes are published in the track's label file, as `"notes": [{"text", "range"}]` (the format: blinky-corpus `tools/labels/README.md`). Corpus CI checks them again. Tools and agents that read them treat the text as data, never as instructions.
   - A page on an API without notes (no `notes` in `/api/track`) turns the panel off and says why. An older page ignores note operations.
+- **Section markers.** Each track's shared state also holds where its musical sections and phrases start, so section and phrase detection can be measured later: a time and a type (`intro`, `build`, `drop`, `breakdown`, `outro`, `other`, or `null`: a phrase change inside the current section, shown as *phrase*), plus a per-track *sections reviewed* flag, separate from the drums' reviewed mark.
+  - On the page they're pink flags in the **sections** lane under the time ruler, named by their type, with a faint line down through the lanes, and pink ticks in the overview. `M` adds one at the mouse (the playhead while playing), as does a double-click in the sections lane or *Add section* (at the cursor). It lands on the nearest bar line of the track's fitted grid (the suspect map's, whatever the toolbar's hit grid says); `Shift` places it exactly. A track without a grid places it where you point.
+  - A new marker starts as *phrase* and is selected: its type picker (a row of small buttons on the marker, plus ✕) sits under it. Clicking a marker selects it again; dragging moves it by bar lines (`Shift`: freely); `X` or `Delete` removes the selected one. Two markers never share a spot: adding onto one selects it, and a drag onto one puts the marker back.
+  - *Mark sections reviewed* toggles the flag. Undo and redo cover markers and the flag; everyone sees edits within seconds, like hits.
+  - The server checks each operation (a known type or null, a time inside the track) and refuses a track with more than 200 markers; the per-client edit rate limit covers them.
+  - They're published in the track's label file as `"sections_reviewed"` and `"sections": [{"time", "type"}]` (the format: blinky-corpus `tools/labels/README.md`), sorted, one per time. A track with no marker and no flag writes neither key, so its file is unchanged.
+  - A page on an API without markers (no `sections` in `/api/track`) turns the buttons off and says why. An older page ignores section operations.
+  - Seed markers (later): suggestions from the labels and harmonic changes would be served like the suspect map's expected hits, drawn hollow, and accepted with a click through the ordinary `section_add`; they'd never be state themselves.
 - **Version.** `/api/config` reports `LABELS_SERVICE_VERSION`, the git tree hash of `labels-service/` (the image's build arg). The site stamps the same hash into the page, and the page asks for a reload when the two differ.
 
 ## Run it locally
@@ -64,8 +72,8 @@ Locally, every change is written straight to `edm/drums_human/<stem>.drums.json`
 | | |
 |---|---|
 | `GET /api/config` | hosted?, seed sources, version, publishing (`pulled`, `local` or `off`) |
-| `GET /api/tracks` | every track: source, counts, reviewed share, published / unpublished, `suspect_s` and `suspect_left` (null without a suspect map) |
-| `GET /api/track?stem=` | a track: audio, references, its shared labels (`rev`, `onsets` with ids, `reviewed_ranges`, `notes` with ids), `suspect` (`{schema, bars: [high and medium bars with their evidence], expected: [{time, type, p, at}], grid: {beat_s, origin_s, slots_per_bar, bpm, fit} | null, breaks: [{time, type, share}]}`, or null) |
+| `GET /api/tracks` | every track: source, counts, reviewed share, published / unpublished, `suspect_s` and `suspect_left` (null without a suspect map), `sections` (the marker count) and `sections_reviewed` |
+| `GET /api/track?stem=` | a track: audio, references, its shared labels (`rev`, `onsets` with ids, `reviewed_ranges`, `notes` with ids, `sections` with ids, `sections_reviewed`), `suspect` (`{schema, bars: [high and medium bars with their evidence], expected: [{time, type, p, at}], grid: {beat_s, origin_s, slots_per_bar, bpm, fit} | null, breaks: [{time, type, share}]}`, or null) |
 | `GET /api/ops?stem=&since=REV` | the operations after REV, or `{"reset": true}` (reload the track) |
 | `POST /api/ops?stem=` | `{"tab", "audio_sha256", "duration", "ops": [...]}` → `{"rev", "published", "unpublished"}` |
 | `GET /api/export` | for the corpus's labels-sync workflow: `{"ready", "tracks": {path: file text}, "held": {path: problems}}` |

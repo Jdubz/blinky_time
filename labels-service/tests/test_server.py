@@ -211,6 +211,53 @@ def test_bad_notes_are_refused(web, op):
     assert web.req("GET", "/api/track?stem=a")[2]["notes"] == []
 
 
+def test_sections_two_pages_and_the_file(web, edm):
+    t = web.req("GET", "/api/track?stem=a")[2]
+    assert t["sections"] == [] and t["sections_reviewed"] is False
+    st, _, b = web.ops("a", [{"op": "section_add", "id": "tab-aaaa-s1", "time": 2.00004, "type": None},
+                             {"op": "section_add", "id": "tab-aaaa-s2", "time": 6.0, "type": "drop"}])
+    assert st == 200
+    assert web.ops("a", [{"op": "section_type", "id": "tab-aaaa-s1", "type": "build"},
+                         {"op": "sections_reviewed", "on": True}], tab="tab-bbbb")[0] == 200
+    pulled = web.req("GET", f"/api/ops?stem=a&since={t['rev']}")[2]
+    assert [(by, op["op"]) for _, by, op in pulled["ops"]] == [
+        ("tab-aaaa", "section_add"), ("tab-aaaa", "section_add"), ("tab-bbbb", "section_type"), ("tab-bbbb", "sections_reviewed")]
+    assert pulled["ops"][0][2]["time"] == 2.0  # rounded to 4 decimals on the server
+    t2 = web.req("GET", "/api/track?stem=a")[2]
+    assert t2["sections"] == [{"id": "tab-aaaa-s1", "time": 2.0, "type": "build"}, {"id": "tab-aaaa-s2", "time": 6.0, "type": "drop"}]
+    assert t2["sections_reviewed"] is True and len(t2["onsets"]) == len(t["onsets"])
+    doc = json.loads((edm / "drums_human" / "a.drums.json").read_text())  # local mode: written at once
+    assert doc["sections"] == [{"time": 2.0, "type": "build"}, {"time": 6.0, "type": "drop"}] and doc["sections_reviewed"] is True
+    assert labelcheck.check_schema(doc, "a", sha(edm / "a.mp3"), DUR) == []
+    tracks = {x["stem"]: x for x in web.req("GET", "/api/tracks")[2]["tracks"]}
+    assert tracks["a"]["sections"] == 2 and tracks["a"]["sections_reviewed"] is True
+    assert tracks["b"]["sections"] == 0 and tracks["b"]["sections_reviewed"] is False
+
+
+def test_sections_start_from_the_human_file(web, edm):
+    write_json(edm / "drums_human" / "c.drums.json", {
+        "schema": 1, "track": "c", "audio_sha256": sha(edm / "c.mp3"), "duration": DUR,
+        "started_from": {"source": "drums_adtof"}, "reviewed_ranges": [], "complete": False,
+        "onsets": [{"time": 4.0, "type": "kick"}], "updated": "2026-12-04T00:00:00+00:00",
+        "sections_reviewed": True, "sections": [{"time": 0.0, "type": "intro"}, {"time": 5.0, "type": None}]})
+    t = web.req("GET", "/api/track?stem=c")[2]
+    assert [(m["time"], m["type"]) for m in t["sections"]] == [(0.0, "intro"), (5.0, None)] and t["sections_reviewed"] is True
+    assert {x["stem"]: x for x in web.req("GET", "/api/tracks")[2]["tracks"]}["c"]["sections"] == 2
+    assert not t["edited"]  # opening it changes nothing
+
+
+@pytest.mark.parametrize("op", [
+    {"op": "section_add", "id": "s1x", "time": 1.0, "type": "chorus"},
+    {"op": "section_add", "id": "s1x", "time": 99.0, "type": None},
+    {"op": "section_add", "id": "s1x", "time": 1.0},
+    {"op": "sections_reviewed", "on": "true"},
+])
+def test_bad_sections_are_refused(web, op):
+    assert web.ops("a", [op])[0] == 400
+    t = web.req("GET", "/api/track?stem=a")[2]
+    assert t["sections"] == [] and t["sections_reviewed"] is False
+
+
 def test_opening_a_track_doesnt_make_it_human(web):
     web.req("GET", "/api/track?stem=a")
     a = {t["stem"]: t for t in web.req("GET", "/api/tracks")[2]["tracks"]}["a"]
@@ -314,6 +361,12 @@ def test_hosted_writes_nothing_into_the_clone(hosted_web, edm):
 def test_note_edits_share_the_edit_rate_limit(hosted_web):
     codes = [hosted_web.ops("a", [{"op": "note_add", "id": f"n-{i}", "text": f"note {i}", "range": None}])[0] for i in range(4)]
     assert codes == [200, 200, 200, 429]
+
+
+def test_section_edits_share_the_edit_rate_limit(hosted_web):
+    ops = [[{"op": "section_add", "id": "s-1", "time": 1.0, "type": None}], [{"op": "section_type", "id": "s-1", "type": "drop"}],
+           [{"op": "sections_reviewed", "on": True}], [{"op": "section_del", "id": "s-1"}]]
+    assert [hosted_web.ops("a", o)[0] for o in ops] == [200, 200, 200, 429]
 
 
 def test_edit_rate_limit(hosted_web):

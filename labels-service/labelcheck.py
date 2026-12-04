@@ -13,7 +13,8 @@ A change to human label files passes if every changed file:
 
 1. is added or modified (never deleted or renamed);
 2. matches the schema (keys, types, sorted 4-decimal onsets, merged ranges, the audio's sha256, the
-   manifest duration, and the optional reviewer notes: plain text, capped, no control characters).
+   manifest duration, the optional reviewer notes: plain text, capped, no control characters, and the
+   optional section markers: sorted 4-decimal times, a known type or null, capped).
 
 The human review is trusted: nothing compares a file's hits with the seed or the file it replaces
 (the seeds can be far off, so a correct review may delete most of their hits or empty a class).
@@ -62,6 +63,15 @@ HUMAN_KEYS = ("schema", "track", "audio_sha256", "duration", "started_from", "re
 NOTES_KEY = "notes"
 MAX_NOTES = 100
 MAX_NOTE_CHARS = 1000
+# Section markers (optional keys "sections" and "sections_reviewed"): where the track's musical sections
+# and phrases start, so section and phrase detection can be measured. [{"time": s (4 decimals), "type":
+# one of SECTION_TYPES | null}], sorted by time, one marker per time. A typed marker starts a section of
+# that type; null is a phrase boundary inside the current section. "sections_reviewed": true once the
+# markers are the owner's final word (separate from the drums' "complete"). Shape only, like the rest.
+SECTIONS_KEY = "sections"
+SECTIONS_REVIEWED_KEY = "sections_reviewed"
+SECTION_TYPES = ("intro", "build", "drop", "breakdown", "outro", "other")
+MAX_SECTIONS = 200
 
 DEFAULT_SEEDS_FILE = Path(__file__).resolve().parent / "seeds.json"
 
@@ -152,15 +162,38 @@ def check_notes(notes: Any, dur: float) -> list[str]:
     return []
 
 
+def check_sections(sections: Any, dur: float) -> list[str]:
+    """Problems with a human file's section markers; [] when they're what the labels service writes."""
+    if not isinstance(sections, list) or len(sections) > MAX_SECTIONS:
+        return [f"sections must be a list of at most {MAX_SECTIONS}"]
+    prev: float | None = None
+    for s in sections:
+        if not isinstance(s, dict) or set(s) != {"time", "type"}:
+            return [f"malformed section marker {repr(s)[:80]} (exactly time and type)"]
+        t, ty = s["time"], s["type"]
+        if ty is not None and (not isinstance(ty, str) or ty not in SECTION_TYPES):
+            return [f"a section's type must be one of {', '.join(SECTION_TYPES)} or null, got {repr(ty)[:40]}"]
+        if not finite(t) or not 0 <= t <= dur + END_TOL_S:
+            return [f"section time out of range: {repr(t)[:40]}"]
+        if round(float(t), 4) != t:
+            return [f"section time {t!r} has more than 4 decimals"]
+        if prev is not None and t <= prev:
+            return [f"sections must be sorted by time, one marker per time (at {t})"]
+        prev = float(t)
+    return []
+
+
 def dumps_doc(doc: dict[str, Any]) -> str:
-    """JSON with one onset (and one note) per line, so a git diff of a correction stays readable."""
-    head = {k: v for k, v in doc.items() if k not in ("onsets", NOTES_KEY)}
+    """JSON with one onset (and one note, one section marker) per line, so a git diff of a correction
+    stays readable."""
+    head = {k: v for k, v in doc.items() if k not in ("onsets", NOTES_KEY, SECTIONS_KEY)}
     lines = ["{"]
     for k, v in head.items():
         lines.append(f"  {json.dumps(k)}: {json.dumps(v)},")
-    if NOTES_KEY in doc:
-        rows = [f"    {json.dumps(n)}" for n in doc[NOTES_KEY]]
-        lines.append(f'  "{NOTES_KEY}": [' + ("\n" + ",\n".join(rows) + "\n  ]," if rows else "],"))
+    for key in (NOTES_KEY, SECTIONS_KEY):
+        if key in doc:
+            rows = [f"    {json.dumps(n)}" for n in doc[key]]
+            lines.append(f'  "{key}": [' + ("\n" + ",\n".join(rows) + "\n  ]," if rows else "],"))
     rows = [f"    {json.dumps(o)}" for o in doc["onsets"]]
     lines.append('  "onsets": [' + ("\n" + ",\n".join(rows) + "\n  ]" if rows else "]"))
     lines.append("}")
@@ -290,7 +323,7 @@ def check_schema(doc: Any, stem: str, audio_sha256: str, mdur: float | None) -> 
         return ["the file is not a JSON object"]
     p: list[str] = []
     missing = [k for k in HUMAN_KEYS if k not in doc]
-    extra = sorted(set(doc) - set(HUMAN_KEYS) - {NOTES_KEY})
+    extra = sorted(set(doc) - set(HUMAN_KEYS) - {NOTES_KEY, SECTIONS_KEY, SECTIONS_REVIEWED_KEY})
     if missing:
         p.append(f"missing keys: {', '.join(missing)}")
     if extra:  # the keys are untrusted text: repr, so a newline can't start a workflow command
@@ -343,6 +376,10 @@ def check_schema(doc: Any, stem: str, audio_sha256: str, mdur: float | None) -> 
 
     if NOTES_KEY in doc:
         p += check_notes(doc[NOTES_KEY], float(dur))
+    if SECTIONS_REVIEWED_KEY in doc and not isinstance(doc[SECTIONS_REVIEWED_KEY], bool):
+        p.append("sections_reviewed must be true or false")
+    if SECTIONS_KEY in doc:
+        p += check_sections(doc[SECTIONS_KEY], float(dur))
     onsets = doc["onsets"]
     if not isinstance(onsets, list) or len(onsets) > MAX_ONSETS:
         return p + ["onsets must be a list"]

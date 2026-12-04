@@ -97,6 +97,14 @@ def main() -> None:
     check(pulled["ops"][1][2]["text"] == "snares under the sweep dropped", "the note's text is cleaned")
     check(call("POST", f"/api/ops?stem={stem}", {**base, "tab": "page-bbbb", "ops": [
         {"op": "note_add", "id": "page-bbbb-n2", "text": "x" * 1001, "range": None}]})[0] == 400, "an over-long note is refused")
+    st, _, c = call("POST", f"/api/ops?stem={stem}", {**base, "tab": "page-aaaa", "ops": [
+        {"op": "section_add", "id": "page-aaaa-s1", "time": 2.5, "type": None},
+        {"op": "section_type", "id": "page-aaaa-s1", "type": "drop"}, {"op": "sections_reviewed", "on": True}]})
+    pulled = call("GET", f"/api/ops?stem={stem}&since={c['rev'] - 3}")[2]
+    check(st == 200 and [(by, op["op"]) for _, by, op in pulled["ops"]] == [
+        ("page-aaaa", "section_add"), ("page-aaaa", "section_type"), ("page-aaaa", "sections_reviewed")], "page B pulls page A's section marker")
+    check(call("POST", f"/api/ops?stem={stem}", {**base, "tab": "page-bbbb", "ops": [
+        {"op": "section_add", "id": "page-bbbb-s2", "time": 3.0, "type": "chorus"}]})[0] == 400, "an unknown section type is refused")
     view = call("GET", f"/api/track?stem={stem}")[2]
     ids = {o["id"] for o in view["onsets"]}
     check("page-aaaa-1" in ids and h2 not in ids and view["unpublished"], "both edits are in the shared labels; publishing soon")
@@ -108,6 +116,7 @@ def main() -> None:
     doc = json.loads(exp["tracks"][path])
     check(len(doc["onsets"]) == len(t["onsets"]) and doc["complete"] is False, "with both pages' edits (partial progress)")
     check(doc.get("notes") == [{"text": "snares under the sweep dropped", "range": [1.0, 3.0]}], "and the note")
+    check(doc.get("sections") == [{"time": 2.5, "type": "drop"}] and doc.get("sections_reviewed") is True, "and the section marker")
     # What labels-sync.yml does: the file, committed on main (here straight onto the stand-in's main).
     with tempfile.TemporaryDirectory() as d:
         subprocess.run(["git", "clone", "-q", args.remote, d], check=True)
