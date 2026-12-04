@@ -280,7 +280,9 @@ def main() -> None:
         a.select_option("#grid-div", "16")
         tf = a0 + 5 * bar + 0.0137 * bar  # off every grid
         a.evaluate(f"setView({tf} - 1, 2)")
-        a.mouse.dblclick(box["x"] + a.evaluate(f"t2x({tf})"), ky, modifiers=["Shift"])
+        a.keyboard.down("Shift")
+        a.mouse.dblclick(box["x"] + a.evaluate(f"t2x({tf})"), ky)
+        a.keyboard.up("Shift")
         kf = a.evaluate("S.onsets.find(o => S.sel.has(o.id))")
         px_s = a.evaluate("S.view.dur / W")
         check(kf["type"] == "kick" and abs(kf["time"] - tf) <= 1.5 * px_s and a.evaluate("S.onsets.length") == n0 + 2,
