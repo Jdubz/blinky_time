@@ -105,6 +105,15 @@ def test_rhythm_signals_cost_is_the_worst_window_and_warns_past_200_us() -> None
     )
     r = ok["rhythm_signals_cost"]
     assert r["status"] == strict_rules.PASS and r["worst"] == 60.0 and r["bytes"] == 1384
+    assert r["max_us"] is None  # no rsMaxUs in these windows
+    peak = rows([{**win(T0), "rs_us": 40, "rs_max_us": 650, "where": "audio"}])[
+        "rhythm_signals_cost"
+    ]
+    assert (
+        peak["max_us"] == 650.0
+        and peak["max_where"] == "audio"
+        and peak["status"] == strict_rules.PASS
+    )
     slow = rows([{**win(T0), "rs_us": 40}, {**win(T0 + 5), "rs_us": 250}])["rhythm_signals_cost"]
     assert slow["status"] == strict_rules.WARNED and slow["worst"] == 250.0
     assert rows([win(T0)])["rhythm_signals_cost"]["status"] == strict_rules.NO_DATA
