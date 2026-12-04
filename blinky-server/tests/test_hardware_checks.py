@@ -168,6 +168,33 @@ def test_pattern_sequence_fields_pass_when_streamed_and_in_range_or_absent() -> 
     assert "rps" in row and row["rps"] is None and row["rpc"] == 1
 
 
+CC_OK = {"ccm": 1.0, "ccf": 0.8, "cc1": 0.8}
+
+
+@pytest.mark.parametrize(
+    ("rs", "why"),
+    [
+        ({**CC_OK, "ccm": 0.5}, "a chosen cycle shorter than S3's"),
+        ({**CC_OK, "ccm": 17.0}, "a chosen cycle past 16 of S3's"),
+        ({**CC_OK, "ccf": 1.2}, "an F above 1"),
+        ({**CC_OK, "cc1": None}, "the 1x's F never measured in the groove"),
+        ({"ccm": 1.0, "ccf": 0.8}, "one of the choice's fields missing while the others stream"),
+    ],
+)
+def test_cycle_choice_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], why: str) -> None:
+    """The cycle choice's fields (blinky-firmware plan 4.24): checked when streamed."""
+    got = _verdicts(hw_synth.response(rs=rs))
+    assert got["rhythm signals"] == hc.NO, why
+
+
+def test_cycle_choice_fields_pass_when_streamed_and_in_range_or_absent() -> None:
+    assert _verdicts(hw_synth.response(rs=CC_OK))["rhythm signals"] == hc.YES
+    assert (
+        _verdicts(hw_synth.response(rs={**CC_OK, **PS_OK, "ccm": 4.0}))["rhythm signals"] == hc.YES
+    )
+    assert _verdicts(hw_synth.response(rs=PS_OK))["rhythm signals"] == hc.YES
+
+
 def test_a_null_field_is_kept_on_its_row_and_an_absent_one_is_not() -> None:
     data = {"m": {"ts": 1000, "lp": None, "rp": 0.5}, "a": {"l": 0.1}}
     row = hc._row(data, 0.0)
