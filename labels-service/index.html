@@ -125,7 +125,7 @@
     <button id="btn-zin" title="Zoom in (+)">+</button>
     <button id="btn-suspect" title="Jump to the next suspect bar: red and amber in the suspect strip (J)">Next suspect</button>
     <button id="btn-break" title="Select the next snare that breaks the track's pattern (red ring): X deletes it, P skips (P)">Next break</button>
-    <select id="copy-what" title="Which drum a paste replaces (read at paste time): the other one's labels are left alone (often the kicks repeat and only the snares move)"><option value="both">kicks + snares</option><option value="kick">kicks</option><option value="snare">snares</option></select>
+    <select id="copy-what" title="Which drum a paste replaces (read at paste time) when the section was selected on the ruler or the waveform: the other one's labels are left alone. A section selected by dragging in the kick or snare lane copies and pastes that drum only, whatever this says."><option value="both">kicks + snares</option><option value="kick">kicks</option><option value="snare">snares</option></select>
     <button id="btn-copy" title="Copy the selection's labels (snapped to quarter notes with the grid snap on); the cursor moves to its end, so Paste goes right behind it (Ctrl+C)">Copy</button>
     <button id="btn-paste" title="Paste one copy of the copied section at the cursor, replacing the chosen drum's labels there; the cursor moves to its end, so pressing again carries on (Ctrl+V)">Paste</button>
     <button id="btn-track-review" class="primary" title="Mark the whole track reviewed, all at once, then add notes on it (R)">Mark track reviewed</button>
@@ -197,7 +197,7 @@
         <li><em>add an expected hit:</em> hollow markers show where the track's pattern expects a kick or snare that has no label. Listen; if it's really there, click the marker and it becomes a label (or select a region and press <kbd>A</kbd> to add every expected hit in it). Markers you leave alone are never saved;</li>
         <li><em>move:</em> hover a marker until the pointer turns into a hand and the marker lights up, then drag. In the kick lane you grab kicks, in the snare lane snares, in the waveform either. Dragging empty space selects a region instead;</li>
         <li><em>delete:</em> select it and press <kbd>X</kbd>;</li>
-        <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (a bar, say) and select it by dragging on the ruler (<kbd>Alt</kbd>+drag over the lanes works too, though some Linux desktops take Alt+drag for moving windows; a plain drag that starts on a hit moves the hit). With the grid snap on, selections snap to quarter notes. Press <kbd>Ctrl+C</kbd> (<em>Copy</em>): the cursor moves to the end of the section, and <kbd>Ctrl+V</kbd> (<em>Paste</em>) puts one copy there, right behind it, replacing the labels in that span, then moves the cursor to its end, so pressing <kbd>Ctrl+V</kbd> again carries on bar after bar to cover the track. To paste somewhere else, click there first (on a hit works too) or select a span: the copy starts at the cursor's beat. The selector beside <em>Copy</em> chooses which drum a paste replaces (kicks + snares, kicks only, snares only), so a steady kick pattern can be laid down without touching the snares. Pasted hits snap to the attack beside them when "then snap to the attack" is on. <kbd>Ctrl+Z</kbd> takes back one paste and puts the cursor back too;</li>
+        <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (a bar, say) and select it by dragging on the ruler (<kbd>Alt</kbd>+drag over the lanes works too, though some Linux desktops take Alt+drag for moving windows; a plain drag that starts on a hit moves the hit). With the grid snap on, selections snap to quarter notes. Press <kbd>Ctrl+C</kbd> (<em>Copy</em>): the cursor moves to the end of the section, and <kbd>Ctrl+V</kbd> (<em>Paste</em>) puts one copy there, right behind it, replacing the labels in that span, then moves the cursor to its end, so pressing <kbd>Ctrl+V</kbd> again carries on bar after bar to cover the track. To paste somewhere else, click there first (on a hit works too) or select a span: the copy starts at the cursor's beat. To copy one drum only, select the section by dragging in its lane (the kick or the snare lane; the lane lights up): the copy holds only that drum and a paste replaces only that drum's labels. For a section selected on the ruler, the selector beside <em>Copy</em> chooses which drum a paste replaces (kicks + snares, kicks only, snares only), so a steady kick pattern can be laid down without touching the snares. Pasted hits snap to the attack beside them when "then snap to the attack" is on. <kbd>Ctrl+Z</kbd> takes back one paste and puts the cursor back too;</li>
         <li><em>swap kick ↔ snare:</em> select it and press <kbd>C</kbd>;</li>
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one 16th of the grid; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
       </ul></li>
@@ -230,7 +230,7 @@
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
     <tr><td><kbd>J</kbd> next suspect bar, <kbd>P</kbd> next pattern break, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td></td></tr>
     <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear; <kbd>Ctrl+C</kbd> copy the selection, <kbd>Ctrl+V</kbd> paste at the cursor (right after a copy: behind it; again: continue)</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
-    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space, the ruler, or <kbd>Alt</kbd>+drag anywhere = region, snapped to quarter notes (selects its hits; in a lane, that lane's class; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
+    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space, the ruler, or <kbd>Alt</kbd>+drag anywhere = region, snapped to quarter notes (selects its hits; in a lane, that lane's drum only, and Copy/Paste then work on that drum only; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
   </table>
 </div></div>
 <div id="tracks">
@@ -392,7 +392,7 @@ const S = {
   onsets: [], reviewed: [], sel: new Set(), notes: [],
   undo: [], redo: [], clip: null,
   view: { start: 0, dur: DEFAULT_VIEW }, prevZoom: null,
-  cursor: 0, region: null, hover: null, hoverHit: null, hoverExp: null, drag: null, flash: null,
+  cursor: 0, region: null, regionLane: null, hover: null, hoverHit: null, hoverExp: null, drag: null, flash: null,
   lastSnap: null, issueIdx: -1,
 };
 // Where the API lives (see the meta tag), and what kind of server it is (/api/config).
@@ -568,7 +568,7 @@ function deleteNote(id) {
 function jumpNote(n) {
   if (!n.range || !S.duration) return;
   const [a, b] = n.range, pad = 0.05 * (b - a) + 0.1;
-  S.region = [a, b]; S.regionAnchor = a; S.cursor = a; setView(a - pad, Math.max(MIN_VIEW, b - a + 2 * pad)); restartIfPlaying(a); updateInfo();
+  S.region = [a, b]; S.regionLane = null; S.regionAnchor = a; S.cursor = a; setView(a - pad, Math.max(MIN_VIEW, b - a + 2 * pad)); restartIfPlaying(a); updateInfo();
 }
 function sortedNotes() { return [...S.notes].sort((x, y) => (x.range ? x.range[0] : -1) - (y.range ? y.range[0] : -1)); }
 function renderNotes() {
@@ -652,7 +652,13 @@ function drawMain() {
   drawWave(g);
   drawSuspect(g);
   drawReviewed(g);
-  if (S.region) { const x0 = t2x(S.region[0]), x1 = t2x(S.region[1]); g.fillStyle = "rgba(120,160,255,0.16)"; g.fillRect(x0, LANE.spec.y, x1 - x0, STACK_H - LANE.spec.y); g.fillStyle = "rgba(120,160,255,0.8)"; g.fillRect(x0, 0, 1, STACK_H); g.fillRect(x1, 0, 1, STACK_H); }
+  if (S.region) {
+    const x0 = t2x(S.region[0]), x1 = t2x(S.region[1]), d = S.drag;
+    const rl = d && d.kind === "region" ? (d.lane === "kick" || d.lane === "snare" ? d.lane : null) : S.regionLane;
+    g.fillStyle = rl ? "rgba(120,160,255,0.06)" : "rgba(120,160,255,0.16)"; g.fillRect(x0, LANE.spec.y, x1 - x0, STACK_H - LANE.spec.y);
+    if (rl) { g.fillStyle = "rgba(120,160,255,0.22)"; g.fillRect(x0, LANE[rl].y, x1 - x0, LANE[rl].h); }  // one drum only
+    g.fillStyle = "rgba(120,160,255,0.8)"; g.fillRect(x0, 0, 1, STACK_H); g.fillRect(x1, 0, 1, STACK_H);
+  }
   drawRefs(g);
   drawExpected(g);
   drawMarkers(g);
@@ -1001,9 +1007,13 @@ function snapRegion(a, b) {  // [a, b] to quarter notes; a drag shorter than hal
   return [x, y];
 }
 function beatsText(len) { const bg = beatGrid(); if (!bg) return `${len.toFixed(2)} s`; const n = Math.round(len / bg.beat); return n % 4 === 0 ? plural(n / 4, "bar") : plural(n, "beat"); }
-function copyClasses() { const v = $("copy-what").value; return v === "kick" || v === "snare" ? [v] : ["kick", "snare"]; }
+function copyClasses(c) {
+  // A section selected in the kick or snare lane copies and pastes that drum only; otherwise the selector.
+  if (c && c.only) return [c.only];
+  const v = $("copy-what").value; return v === "kick" || v === "snare" ? [v] : ["kick", "snare"];
+}
 function clipText(c) {
-  const cl = copyClasses(), k = c.hits.filter(h => h.type === "kick").length, sn = c.hits.length - k;
+  const cl = copyClasses(c), k = c.hits.filter(h => h.type === "kick").length, sn = c.hits.length - k;
   const what = cl.length === 2 ? `${plural(k, "kick")}, ${plural(sn, "snare")}` : cl[0] === "kick" ? plural(k, "kick") : plural(sn, "snare");
   return `${beatsText(c.len)} (${what})`;
 }
@@ -1012,9 +1022,12 @@ function copyPattern() {
   const [a, e] = snapRegion(S.region[0], S.region[1]);
   if (e - a < MIN_SPAN) return toast("that selection is empty after snapping to the beat: select a longer span");
   const bg = beatGrid(), h = bg ? bg.half : 0;
-  // Both drums, always: the selector beside Copy chooses at paste time which one a paste replaces.
-  const hits = S.onsets.filter(o => o.time >= a - h && o.time < e - h).map(o => ({ dt: o.time - a, type: o.type }));
-  S.clip = { len: e - a, hits, h };
+  // Selected in the kick or snare lane: that drum only, and a paste replaces only it. Otherwise both
+  // drums, and the selector beside Copy chooses at paste time which one a paste replaces.
+  const only = S.regionLane;
+  const hits = S.onsets.filter(o => o.time >= a - h && o.time < e - h && (!only || o.type === only))
+    .map(o => ({ dt: o.time - a, type: o.type }));
+  S.clip = { len: e - a, hits, h, only };
   S.region = [a, e]; S.regionAnchor = a; S.cursor = e;
   drawAll(); updateInfo();
   toast(`copied ${clipText(S.clip)}: Ctrl+V pastes it right behind; click elsewhere to paste there`, 3500);
@@ -1026,7 +1039,7 @@ function pasteStart() {
 function pastePattern() {
   const c = S.clip; if (!c) return toast("copy a section first: select it, then Ctrl+C");
   if (viewOnly()) return;
-  const classes = copyClasses(), h = c.h, A = pasteStart(), E = A + c.len, B = Math.min(E, S.duration);
+  const classes = copyClasses(c), h = c.h, A = pasteStart(), E = A + c.len, B = Math.min(E, S.duration);
   if (B - A < MIN_SPAN) return toast("the end of the track: nothing left to paste over");
   // The windows use the section's own end E (a hit up to half a 16th before it belongs to the next
   // section); only the selection is clipped to the track, so its last half-16th is pasted too.
@@ -1296,7 +1309,7 @@ async function openTrack(stem) {
   stopPlayback(true);
   let meta;
   try { meta = await api(`/api/track?stem=${encodeURIComponent(stem)}`); } catch (e) { return toast(`open failed: ${e.message}`, 5000); }
-  Object.assign(S, { stem, meta, buf: null, ana: null, duration: 0, onsets: [], reviewed: [], sel: new Set(), undo: [], redo: [], clip: null, region: null, regionAnchor: null, cursor: 0, lastSnap: null, issueIdx: -1 });
+  Object.assign(S, { stem, meta, buf: null, ana: null, duration: 0, onsets: [], reviewed: [], sel: new Set(), undo: [], redo: [], clip: null, region: null, regionLane: null, regionAnchor: null, cursor: 0, lastSnap: null, issueIdx: -1 });
   S.view = { start: 0, dur: DEFAULT_VIEW };
   history.replaceState(null, "", `#${encodeURIComponent(stem)}`);
   S.onsets = (meta.onsets || []).map(o => ({ id: o.id, time: +o.time, type: o.type }));
@@ -1621,6 +1634,7 @@ window.addEventListener("mouseup", (e) => {
   } else if (d.moved) {
     const [ra, rb] = d.raw || S.region;
     selectInRange(ra, rb, d.lane, d.shift);
+    S.regionLane = d.lane === "kick" || d.lane === "snare" ? d.lane : null;  // copy and paste follow it
     S.cursor = S.region[0];  // the paste point follows a new selection to its start
   }
   else if (d.shift && (S.region || S.cursor !== null)) {  // Shift+click: extend the selection to here
@@ -1633,7 +1647,7 @@ window.addEventListener("mouseup", (e) => {
     toast(`region ${fmtTime(S.region[0])} – ${fmtTime(S.region[1])} (${(S.region[1] - S.region[0]).toFixed(1)} s): Add note to annotate it`);
   } else {
     if (!d.shift) S.sel.clear();
-    S.region = null; S.cursor = clamp(d.t0, 0, S.duration); restartIfPlaying(S.cursor);
+    S.region = null; S.regionLane = null; S.cursor = clamp(d.t0, 0, S.duration); restartIfPlaying(S.cursor);
   }
   $("time").textContent = fmtTime(S.cursor);
   drawAll(); updateInfo();
@@ -1717,7 +1731,7 @@ document.addEventListener("keydown", (e) => {
       break;
     }
     case "Tab": stepSelect(e.shiftKey ? -1 : 1); break;
-    case "Escape": S.sel.clear(); S.region = null; S.regionAnchor = null; drawAll(); updateInfo(); break;
+    case "Escape": S.sel.clear(); S.region = null; S.regionLane = null; S.regionAnchor = null; drawAll(); updateInfo(); break;
     case "r": markTrack(!e.shiftKey); break;
     case "j": nextSuspect(); break;
     case "g": toggleChk("show-grid", "beat grid"); drawAll(); break;

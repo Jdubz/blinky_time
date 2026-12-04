@@ -242,6 +242,33 @@ def main() -> None:
         b.wait_for_function(f"{snap} === {json.dumps(s0)}", timeout=15000)
         check(True, "and B sees the undo")
         a.evaluate("S.region = null; S.sel.clear(); drawAll()")
+        # A section dragged in one drum's lane copies and pastes that drum only, whatever the selector says
+        # (the selector stays on both): the other drum's labels at the paste are left exactly as they were.
+        a.evaluate(f"setView({a0 - 0.5 * beat}, {bar + beat})")
+        for lane, other in (("snare", "kick"), ("kick", "snare")):
+            ly = box["y"] + a.evaluate(f"LANE.{lane}.y + LANE.{lane}.h / 2")
+            a.keyboard.down("Alt")
+            a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + 0.2 * beat})"), ly)
+            a.mouse.down()
+            a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + bar - 0.2 * beat})"), ly, steps=8)
+            a.mouse.up()
+            a.keyboard.up("Alt")
+            sel = a.evaluate("({ lane: S.regionLane, types: [...new Set(selected().map(o => o.type))] })")
+            check(sel["lane"] == lane and sel["types"] in ([lane], []), f"an Alt+drag in the {lane} lane selects {lane}s only: {sel}")
+            a.keyboard.press("Control+c")
+            clip = a.evaluate("({ only: S.clip.only, types: [...new Set(S.clip.hits.map(h => h.type))] })")
+            check(clip["only"] == lane and clip["types"] in ([lane], []), f"Ctrl+C copies the {lane}s only: {clip}")
+            t9 = a0 + 11 * bar
+            oth = f"S.onsets.filter(o => o.type === '{other}' && o.time >= {t9 - half} && o.time < {t9 + bar - half}).map(o => o.time).sort((x, y) => x - y)"
+            o_before = a.evaluate(oth)
+            a.evaluate(f"S.region = null; S.regionLane = null; S.cursor = {t9}; drawAll()")
+            a.keyboard.press("Control+v")
+            lp = a.evaluate(f"({placed})({t9}, '{lane}')")
+            check(lp["n"] == lp["want"] and lp["worst"] <= 0.0151 and a.evaluate(oth) == o_before,
+                  f"so Ctrl+V replaces only the {lane}s ({lp}) and leaves the {len(o_before)} {other}s alone")
+            a.keyboard.press("Control+z")
+        check(a.evaluate(snap) == s0, "and Ctrl+Z takes both one-drum pastes back")
+        a.evaluate("S.region = null; S.regionLane = null; S.sel.clear(); drawAll()")
 
         # Alt+drag starts a selection on a hit without moving the hit.
         h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + bar}); "
