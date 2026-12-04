@@ -121,6 +121,18 @@ RULES: tuple[Rule, ...] = (
     Rule("beat_pace", "beats counted vs the tempo over 60 s of music", 0.03, "", "max", (), BLOCK),
     Rule("music_level", "mean mic level with music playing", 0.05, "", "min", (), BLOCK),
     Rule("music_onsets", "pulse onsets with music playing", 1.0, "/s", "min", (), BLOCK),
+    # The coupled-rhythm signals' time per spectral frame (blinky-firmware RhythmSignals, reported
+    # only; its plan's L6 and budget R6: "well under 0.2 ms per frame on average"): the mean of each
+    # 5 s window (json info rsUs, since blinky-firmware#258), the worst window. Firmware before that:
+    # no data. Warn only, as every new rule starts (docs/DEV_LOOP.md).
+    Rule(
+        "rhythm_signals_cost",
+        "RhythmSignals' mean time per spectral frame in every 5 s window (rsUs)",
+        200.0,
+        "us",
+        "max",
+        (),
+    ),
     # The chip's detection latency against the rig's calibration (testing/detection_latency.py):
     # per track the music's check minus the measured lag, the median over the run's tracks that
     # caught kickR50 >= 0.5. Graded (owner, 2026-11-30: "a bit of variation is ok and we need
@@ -188,6 +200,10 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         # rate and the slots it presented no new frame for; free-running firmware: None.
         "frame_clock_hz": info.get("frameClockHz"),
         "frames_late": info.get("framesLate"),
+        # RhythmSignals' time per frame (window mean) and state size: firmware before
+        # blinky-firmware#258, None.
+        "rs_us": info.get("rsUs"),
+        "rs_bytes": info.get("rsBytes"),
         "where": where,
     }
     span = window_span(info, t)
@@ -316,6 +332,24 @@ def _growth(rule: Rule, key: str, windows: list[dict[str, Any]]) -> dict[str, An
     )
 
 
+def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
+    rule = BY_NAME["rhythm_signals_cost"]
+    got = [w for w in windows if w.get("rs_us") is not None]
+    if not got:
+        return _row(rule, None, None, samples=0)
+    w = max(got, key=lambda x: float(x["rs_us"]))
+    v = float(w["rs_us"])
+    return _row(
+        rule,
+        v,
+        _within(rule, v),
+        at=clock(w["t"]),
+        where=w.get("where"),
+        samples=len(got),
+        bytes=w.get("rs_bytes"),
+    )
+
+
 def _overruns(windows: list[dict[str, Any]]) -> dict[str, Any]:
     return _growth(BY_NAME["overrun_growth"], "overruns", windows)
 
@@ -388,6 +422,7 @@ def evaluate(
         _overruns(windows),
         _stream_dropped(windows),
         _frames_late(windows),
+        _rs_cost(windows),
         *_music(music, pace),
         _detection(latency),
     ]
@@ -448,6 +483,7 @@ WINDOW_FIELDS = {
     "overrun_growth": "audioOverruns",
     "stream_dropped": "streamDropped",
     "frames_late": "framesLate",  # both chips' frame clocks (blinky-firmware#187, #200)
+    "rhythm_signals_cost": "rsUs",  # blinky-firmware#258
 }
 # The rules only the quality suite and ``dev.py test pace`` measure (music playing). The
 # hardware checks never read them, so no data there is expected, never a failure; a blocking

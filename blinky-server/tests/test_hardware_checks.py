@@ -109,6 +109,41 @@ def test_each_feature_is_judged_on_its_own(flat: tuple[str, ...], feature: str) 
     assert [n for n, r in got.items() if r == hc.NO] == [feature]
 
 
+@pytest.mark.parametrize(
+    ("rs", "why"),
+    [
+        ({"tq": ...}, "a field missing from every line"),
+        ({"agr": 1.5}, "a share above 1"),
+        ({"rn": 250.0}, "a count above S3's ceiling"),
+        ({"fpk": -0.1}, "peakiness below 0"),
+        ({"rp": float("inf")}, "repPred not finite"),
+        ({"rp": None}, "repPred never measured in the groove"),
+        ({"lp": 41.0}, "the lock at 1.3 beats, not a family multiple"),
+    ],
+)
+def test_rhythm_signals_fail_when_missing_out_of_range_or_unmeasured(
+    rs: dict[str, Any], why: str
+) -> None:
+    """RhythmSignals' L6 (blinky-firmware's coupled-rhythm plan): present, in range, measured."""
+    got = _verdicts(hw_synth.response(rs=rs))
+    assert got["rhythm signals"] == hc.NO, why
+    assert [n for n, r in got.items() if r == hc.NO] == ["rhythm signals"], why
+
+
+def test_rhythm_signals_allow_null_until_measured_and_a_lock_at_two_beats() -> None:
+    """Null before the lock (the synthetic chip measures from 5 s into the groove) is fine; so is
+    a lock at a family multiple of the beat (two beats here)."""
+    assert _verdicts(hw_synth.response())["rhythm signals"] == hc.YES
+    assert _verdicts(hw_synth.response(rs={"lp": 62.5}))["rhythm signals"] == hc.YES
+
+
+def test_a_null_field_is_kept_on_its_row_and_an_absent_one_is_not() -> None:
+    data = {"m": {"ts": 1000, "lp": None, "rp": 0.5}, "a": {"l": 0.1}}
+    row = hc._row(data, 0.0)
+    assert "lp" in row and row["lp"] is None and row["rp"] == 0.5 and "tq" not in row
+    assert "conf" not in row  # other fields still drop their nulls
+
+
 def test_tempo_allows_half_and_double_but_not_another_tempo() -> None:
     assert _verdicts(hw_synth.response(bpm=60.0))["tempo"] == hc.YES
     got = _verdicts(hw_synth.response(bpm=100.0))

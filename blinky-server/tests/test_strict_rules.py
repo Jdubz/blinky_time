@@ -83,6 +83,8 @@ def test_the_table_is_the_release_gates_limits() -> None:
         "music_onsets",
         "detection_latency",
     }
+    # New 2026-12-04, warn only: RhythmSignals' time per frame (blinky-firmware's plan R6 budget).
+    assert got["rhythm_signals_cost"] == (200.0, "warn")
     # Graded since 2026-11-30 (owner): warns past +-10 ms, blocks only past +-30 ms.
     assert got["detection_latency"] == (10.0, "block")
     assert {r.name: r.block_at for r in REAL_RULES if r.block_at is not None} == {
@@ -93,6 +95,19 @@ def test_the_table_is_the_release_gates_limits() -> None:
 
 
 # -- frame time: every window counts --------------------------------------------------------
+
+
+def test_rhythm_signals_cost_is_the_worst_window_and_warns_past_200_us() -> None:
+    """RhythmSignals' mean time per frame (json info rsUs): the worst window is the value, with the
+    state size beside it; firmware without the field has no data."""
+    ok = rows(
+        [{**win(T0), "rs_us": 40, "rs_bytes": 1384}, {**win(T0 + 5), "rs_us": 60, "rs_bytes": 1384}]
+    )
+    r = ok["rhythm_signals_cost"]
+    assert r["status"] == strict_rules.PASS and r["worst"] == 60.0 and r["bytes"] == 1384
+    slow = rows([{**win(T0), "rs_us": 40}, {**win(T0 + 5), "rs_us": 250}])["rhythm_signals_cost"]
+    assert slow["status"] == strict_rules.WARNED and slow["worst"] == 250.0
+    assert rows([win(T0)])["rhythm_signals_cost"]["status"] == strict_rules.NO_DATA
 
 
 def test_every_window_counts_a_save_is_not_excused() -> None:
