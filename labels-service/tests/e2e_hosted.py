@@ -7,7 +7,7 @@
 --remote is the bare repository the service clones from (the stand-in for blinky-corpus). Two pages
 edit one track and see each other's edits; the export offers the result; doing what blinky-corpus's
 labels-sync workflow does (merging the export into main) makes the service report it published.
-Standard library only.
+A reviewed track's grid is fitted to its labels in the container. Standard library only.
 """
 
 from __future__ import annotations
@@ -73,6 +73,11 @@ def main() -> None:
     check(st == 204 and h.get("Access-Control-Allow-Origin") == args.origin, "CORS preflight for the site")
     check(call("OPTIONS", "/api/ops?stem=x", origin="https://evil.example",
                extra={"Access-Control-Request-Method": "POST"})[0] == 403, "CORS refused for another origin")
+
+    # The image's numpy and the clone's grid code: a reviewed track draws its labels' grid (128 BPM here, where
+    # the suspect map's automatic grid is ADTOF's 192), in the read-only sandbox.
+    g = call("GET", "/api/track?stem=techno-minimal-emotion")[2]["grid"]
+    check(g and g["source"] == "labels" and abs(g["bpm"] - 128.0) < 0.01, f"a reviewed track's grid is its labels': {g}")
 
     tracks = call("GET", "/api/tracks")[2]["tracks"]
     # A track with no human file, else an untouched draft: since the reviewer's autosave every corpus

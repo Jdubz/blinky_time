@@ -67,6 +67,7 @@ def main() -> None:
                     r = route.fetch()
                     body = r.json()
                     body.pop("suspect", None)
+                    body.pop("grid", None)  # the drawn grid came after the suspect map's
                     body.pop("notes", None)
                     body.pop("sections", None)
                     body.pop("sections_reviewed", None)
@@ -387,10 +388,14 @@ def main() -> None:
             a.mouse.move(x0 + (sx(a, s2["time"] + 2.3 * b_len) - sx(a, s2["time"])), sec_y, steps=8)
             a.mouse.up()
             a.wait_for_function("S.sections.length === 2 && S.drag === null")
-            moved_t = s2["time"] + 2 * b_len
+            # The nearest bar line of the drawn grid to the drop: on an unreviewed track that's the automatic grid,
+            # which needn't be the grid the seed file sits on (the labels' fit).
+            g = a.evaluate("secGrid()")
+            drop = s2["time"] + 2.3 * b_len
+            moved_t = round(g["origin_s"] + round((drop - g["origin_s"]) / b_len) * b_len, 4)
             check(a.evaluate(f"({on_seed})({moved_t}, {json.dumps(s2['type'])})")
                   and not a.evaluate(f"({on_seed})({s2['time']}, {json.dumps(s2['type'])})"),
-                  f"dragging a seed puts its marker two bars on, on the bar line: {a.evaluate(secs)} vs {moved_t}")
+                  f"dragging a seed puts its marker on the drawn grid's bar line nearest the drop: {a.evaluate(secs)} vs {moved_t}")
             check(a.evaluate(f"seedsShown().some(x => x.time === {s2['time']})"), "and the seed it came from shows again")
             a.wait_for_function("!syncPending()", timeout=15000)
             b.wait_for_function(f"({on_seed})({moved_t}, {json.dumps(s2['type'])})", timeout=15000)

@@ -2,7 +2,8 @@
 #
 #   docker build --build-arg LABELS_SERVICE_VERSION=$(git rev-parse HEAD:labels-service) -t labels-service labels-service
 #
-# Standard library Python plus git (the service's own corpus clone). It holds no credential: the
+# Standard library Python plus numpy (requirements.txt, hash-pinned: the corpus's grid fit, server.py
+# drawn_grid) and git (the service's own corpus clone). It holds no credential: the
 # corpus's workflow pulls the labels (GET /api/export). Runs as uid 10001 and works with a read-only
 # root filesystem: everything it writes goes to /corpus (the clone), /state (the shared labels, what
 # was published) and /tmp.
@@ -14,6 +15,10 @@ RUN apt-get update \
  && useradd --uid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin reviewer \
  && mkdir -p /corpus /state \
  && chown 10001:10001 /corpus /state
+
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+ && rm /tmp/requirements.txt
 
 COPY server.py state.py hosted.py labelcheck.py seeds.json index.html /app/
 
