@@ -1196,21 +1196,51 @@ def _groove_late_all(ctx: dict[str, Any], key: str) -> list[Any]:
     return [r.get(key) for r in rows[lo:hi]]
 
 
+# The render check's reference ("between hits"): the frames just before the next hit, the
+# RENDER_QUIET_MS before it (ms, from the next hit's time plus the rig's lag). It was half a period
+# after each hit, which at the stimulus's 120 BPM (250 ms) falls inside Fire's own burst: each hit
+# bursts twice, at the onset and at the locked beat tick (Fire.cpp, b208: median 37 ms after the
+# detection on the box's nRF52840 since blinky-firmware#225, p99 104 ms), and the sparks of the
+# second burst rise and fade over ~300 ms (burst life 0.6 x 0.8 s, vigor-scaled; grid cooling
+# 0.88 a frame). The frame activity the box streamed (every stored run, 2026-12-02..05) rises
+# from 100 ms after the hit to a plateau through 260 ms and falls to its floor only by ~400 ms.
+# So the half-beat window measured the burst's own tail, and when 4g moved the beat tick ~14 ms
+# later the nRF52840's ratio fell from 1.35 to 1.15 against the 1.1 bar (failing ~1 run in 4).
+# The window here starts at period - 100 ms (400 ms at 120 BPM, after the tail) and ends where the
+# next hit's own window starts (ON_WINDOW_MS[0]), so it holds no onset burst; a beat tick fell
+# in it in 1% of hit gaps (an early tick while the tracker locks).
+RENDER_QUIET_MS = (-100.0, -20.0)
+
+
+def render_quiet_window(period_ms: float) -> tuple[float, float]:
+    """The render reference window, in ms after a hit (plus lag), for hits ``period_ms`` apart:
+    after this hit's own window and its burst, ending where the next hit's window starts."""
+    a, b = period_ms + RENDER_QUIET_MS[0], period_ms + RENDER_QUIET_MS[1]
+    if a < ON_WINDOW_MS[1] or b > period_ms + ON_WINDOW_MS[0]:
+        raise ValueError(f"hits {period_ms:g} ms apart leave no quiet window before the next")
+    return a, b
+
+
 def _render(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
-    """The rendered frame changes more at a hit than between hits (kick and snare pooled):
-    the generator draws the audio."""
+    """The rendered frame changes more at a hit than just before the next one (kick and snare
+    pooled): the generator draws the audio."""
     ons, offs = [], []
+    rows = ctx["rows"]
     for kind in ("kick", "snare"):
-        on, off = _ctx_onoff(ctx, "act", kind)
-        if on is not None and off is not None:
-            ons.append(on)
-            offs.append(off)
+        sec = _sec(kind)
+        a, b = render_quiet_window((sec.period or stimulus.BEAT_S) * 1000)
+        hits = [h + ctx["lag"] for h in _hits_ms(ctx["t0"], sec)]
+        at = [x for c in hits for x in _vals(rows, "act", c + ON_WINDOW_MS[0], c + ON_WINDOW_MS[1])]
+        quiet = [x for c in hits for x in _vals(rows, "act", c + a, c + b)]
+        if at and quiet:
+            ons.append(statistics.fmean(at))
+            offs.append(statistics.fmean(quiet))
     if not ons:
         return False, "no frame metrics in the stream", {}
     on, off = statistics.fmean(ons), statistics.fmean(offs)
     return (
         on >= RENDER_RATIO * off and on > off,
-        f"frame activity {on:.3f} at hits vs {off:.3f} between",
+        f"frame activity {on:.3f} at hits vs {off:.3f} just before the next",
         {"on": round(on, 4), "off": round(off, 4)},
     )
 
@@ -1313,7 +1343,8 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         "render",
         "v.act",
-        f"frame activity x{RENDER_RATIO} at kick and snare hits (the LEDs follow)",
+        f"frame activity x{RENDER_RATIO} at kick and snare hits vs just before the next "
+        "(the LEDs follow)",
         _render,
     ),
     Feature(
