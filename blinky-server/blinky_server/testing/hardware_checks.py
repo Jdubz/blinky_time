@@ -478,6 +478,7 @@ async def _lights(
     nothing: it returns {"rig_error": ...}."""
     t0 = time.monotonic()
     out: list[dict[str, Any]] = []
+    loop: dict[str, list[dict[str, Any]]] = {}
     for d in await _chips(device_ids):
         board = BOARDS.get(board_of.get(d.id) or "")
         path = regions or (board.regions if board else None)
@@ -493,7 +494,7 @@ async def _lights(
             )
             continue
         try:
-            out += await _lights_one(d, path, brightness)
+            out += await _lights_one(d, path, brightness, loop.setdefault(d.id, []))
         except RigError as e:
             return {"checks": out, "rig_error": str(e), "seconds": round(time.monotonic() - t0, 1)}
         finally:
@@ -502,7 +503,12 @@ async def _lights(
             if brightness != leds.TEST_BRIGHTNESS:
                 with contextlib.suppress(Exception):  # the run's level for what follows
                     await leds.send(d, str(leds.TEST_BRIGHTNESS))
-    return {"checks": out, "rig_error": None, "seconds": round(time.monotonic() - t0, 1)}
+    return {
+        "checks": out,
+        "rig_error": None,
+        "seconds": round(time.monotonic() - t0, 1),
+        "loop": loop,
+    }
 
 
 async def _leds_applies(d: Any, brightness: int) -> dict[str, Any]:
@@ -518,12 +524,18 @@ async def _leds_applies(d: Any, brightness: int) -> dict[str, Any]:
     return check("lights", "leds", d.id, YES, rule_leds, f"{status}")
 
 
-async def _lights_one(d: Any, regions: str, brightness: int) -> list[dict[str, Any]]:
+async def _lights_one(
+    d: Any, regions: str, brightness: int, loop: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """The walk; its ``json info`` reads before and after it go to ``loop`` (the strict rules'
+    windows), so a late frame slot is placed before, in or after the walk."""
+    ws = loop if loop is not None else []
     applied = await _leds_applies(d, brightness)
     if applied["result"] == NO:
         return [applied]
     out = [applied]
     info = await _info(d)
+    ws.append(strict_rules.window(info, time.time(), "lights"))
     dev = info.get("device") or {}
     width, height = int(dev.get("width") or 0), int(dev.get("height") or 0)
     rule = "every pixel lights its own region when walked, none lights otherwise"
@@ -552,6 +564,7 @@ async def _lights_one(d: Any, regions: str, brightness: int) -> list[dict[str, A
             for x in range(width):
                 await _reply(d, f"testpattern pixel {x} {y} {lvl} {lvl} {lvl}")
                 await cam.ask({"op": "lit", "skip": 4, "n": 3, "key": f"{x},{y}"})
+        ws.append(strict_rules.window(await _info(d), time.time(), "lights, after the walk"))
         rep = await cam.ask({"op": "report", "width": width, "height": height})
     finally:
         await cam.close()

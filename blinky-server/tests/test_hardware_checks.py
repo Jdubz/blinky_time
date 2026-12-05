@@ -442,6 +442,32 @@ def test_camera_bleed_alone_doesnt_fail_the_walk(lights: Any) -> None:
     assert "camera bleed, not counted: 1 ambiguous, 1 shared regions" in walk["evidence"]
 
 
+def test_the_walk_reads_json_info_before_and_after_it_for_the_strict_rules(
+    lights: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lights phase's reads are loop windows, so a late frame slot is placed before, in or
+    after the walk (the nRF52840's rare late slot, 2026-12-03/04, came between the upload's
+    last read and the audio's first)."""
+    late = iter([0, 1])
+
+    async def info(d: Any) -> dict[str, Any]:
+        return {"device": {"width": 8, "height": 8}, "millis": 90_000, "framesLate": next(late)}
+
+    monkeypatch.setattr(hc, "_info", info)
+    chip, ws = Chip(), []
+    import asyncio
+
+    async def open_(regions: str) -> tuple[Cam, dict[str, Any]]:
+        return Cam(chip), {"ready": True, "regions": 64}
+
+    monkeypatch.setattr(hc.Camera, "open", open_)
+    asyncio.run(hc._lights_one(chip, "map.npz", 40, ws))
+    assert [(w["where"], w["frames_late"]) for w in ws] == [
+        ("lights", 0),
+        ("lights, after the walk", 1),
+    ]
+
+
 def test_a_brightness_override_that_doesnt_apply_fails_the_leds_check(lights: Any) -> None:
     got = lights(Chip(brightness_reply=0))
     assert [(c["name"], c["result"]) for c in got] == [("leds", hc.NO)]
