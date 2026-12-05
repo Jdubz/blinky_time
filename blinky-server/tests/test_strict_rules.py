@@ -464,3 +464,15 @@ def test_a_late_slot_says_whether_the_render_started_late_or_ran_long() -> None:
     # Firmware without the clock fields: no "clock" entry.
     old = rows([clocked(T0, 60.0, 0), clocked(T0 + 5, 60.0, 1)])["frames_late"]["rises"][0]
     assert "clock" not in old
+
+
+def test_every_run_keeps_its_longest_render_and_worst_audio_update() -> None:
+    """Late or not, the frames_late row keeps renderMaxEverUs (the highest read) and the worst
+    updateMaxUs over the reads, so clean runs compare with late ones."""
+    a = {"millis": 70_000, "framesLate": 0, "renderMaxEverUs": 5444, "updateMaxUs": 3900}
+    b = {**a, "millis": 90_000, "renderMaxEverUs": 6836, "updateMaxUs": 2900}
+    row = rows([strict_rules.window(a, T0, "upload"), strict_rules.window(b, T0 + 5, "audio")])[
+        "frames_late"
+    ]
+    assert (row["render_max_ever_us"], row["update_max_us"]) == (6836, 3900)
+    assert "rises" not in row

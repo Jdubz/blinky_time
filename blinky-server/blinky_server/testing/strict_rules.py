@@ -472,6 +472,14 @@ def _frames_late(windows: list[dict[str, Any]]) -> dict[str, Any]:
     rises = late_rises(windows)
     if rises:
         row["rises"] = rises
+    # Every run, late or not: the longest render since boot at the last read, and the audio
+    # frame's worst update stage over the reads, so clean runs compare with late ones.
+    ever = [w["render_max_ever_us"] for w in windows if w.get("render_max_ever_us") is not None]
+    upd = [w["update_max_us"] for w in windows if w.get("update_max_us") is not None]
+    if ever:
+        row["render_max_ever_us"] = max(ever)
+    if upd:
+        row["update_max_us"] = max(upd)
     return row
 
 

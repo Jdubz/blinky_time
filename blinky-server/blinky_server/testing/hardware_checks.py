@@ -89,6 +89,7 @@ CAMERA_REPLY_S = 20.0
 # regions not lighting, is light the map doesn't cover (the camera or the grid moved): a rig
 # error. Measured 2026-11-25: +0.54 with all 64 lit at the test brightness, 0.0 with leds 0.
 MAP_MISFIT_FRAME_RISE = 0.25
+PATTERN_OFF_SETTLE_S = 0.3  # the generator's first frames after `testpattern off` (60 fps)
 LIGHTS_LEVEL = 80  # testpattern colour (white), camera_calibrate.py's default
 CAMERA_PYTHON = os.environ.get("BLINKY_CAMERA_PYTHON", "/usr/bin/python3")
 SETTINGS_PROBE = "hueshift"  # an effect setting: harmless, restored, never saved
@@ -503,6 +504,13 @@ async def _lights(
             if brightness != leds.TEST_BRIGHTNESS:
                 with contextlib.suppress(Exception):  # the run's level for what follows
                     await leds.send(d, str(leds.TEST_BRIGHTNESS))
+        # The generator's first frames after the pattern (it wasn't drawn during the walk, so
+        # its first frame catches up the pause): a read here places a late slot on that resume
+        # or after it (blinky-firmware#294's late slots, 2026-12-04/05).
+        await asyncio.sleep(PATTERN_OFF_SETTLE_S)
+        loop.setdefault(d.id, []).append(
+            strict_rules.window(await _info(d), time.time(), "lights, after testpattern off")
+        )
     return {
         "checks": out,
         "rig_error": None,

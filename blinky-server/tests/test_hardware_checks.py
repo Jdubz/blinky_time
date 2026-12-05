@@ -529,6 +529,39 @@ def test_the_walk_reads_json_info_before_and_after_it_for_the_strict_rules(
     ]
 
 
+def test_the_lights_phase_reads_again_after_the_pattern_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The generator's resume after the walk (its first frame catches up the pause) gets its own
+    read: before, walk, after the walk, after `testpattern off`, in that order."""
+    late = iter([0, 0, 1])
+
+    async def info(d: Any) -> dict[str, Any]:
+        return {"device": {"width": 8, "height": 8}, "millis": 90_000, "framesLate": next(late)}
+
+    chip = Chip()
+
+    async def open_(regions: str) -> tuple[Cam, dict[str, Any]]:
+        return Cam(chip), {"ready": True, "regions": 64}
+
+    async def chips(ids: list[str]) -> list[Any]:
+        return [chip]
+
+    monkeypatch.setattr(hc, "_info", info)
+    monkeypatch.setattr(hc.Camera, "open", open_)
+    monkeypatch.setattr(hc, "_chips", chips)
+    monkeypatch.setattr(hc, "PATTERN_OFF_SETTLE_S", 0.0)
+    import asyncio
+
+    got = asyncio.run(hc._lights(["grid"], {"grid": None}, "map.npz", 40))
+    assert [(w["where"], w["frames_late"]) for w in got["loop"]["grid"]] == [
+        ("lights", 0),
+        ("lights, after the walk", 0),
+        ("lights, after testpattern off", 1),
+    ]
+    assert chip.sent[-1] == "testpattern off"
+
+
 def test_a_brightness_override_that_doesnt_apply_fails_the_leds_check(lights: Any) -> None:
     got = lights(Chip(brightness_reply=0))
     assert [(c["name"], c["result"]) for c in got] == [("leds", hc.NO)]
