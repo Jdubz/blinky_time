@@ -677,7 +677,9 @@ def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
     for name, (sub, key) in FIELDS.items():
         obj = data.get(sub) or {}
         v = obj.get(key)
-        if v is not None or ((name in RS_KEYS or name in PS_KEYS) and key in obj):
+        if v is not None or (
+            (name in RS_KEYS or any(name in g for g in OPTIONAL_RS_GROUPS)) and key in obj
+        ):
             row[name] = v
     return row
 

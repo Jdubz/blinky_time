@@ -239,6 +239,15 @@ def test_cycle_choice_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], wh
     assert got["rhythm signals"] == hc.NO, why
 
 
+def test_cycle_choice_nulls_are_kept_on_their_rows() -> None:
+    """ccf and cc1 are null until measured (and again after a new section): a null keeps its key on the row, as
+    for RS_KEYS and PS_KEYS, so those lines count as carrying every field. Until 2026-12-05 they were dropped and
+    the firmware's legitimate nulls read as missing fields (blinky-firmware#294's hardware runs: 87-95%)."""
+    row = hc._row({"m": {"ts": 1000, "ccm": 1.0, "ccf": None, "cc1": None}}, 0.0)
+    assert row is not None and row["ccm"] == 1.0
+    assert "ccf" in row and row["ccf"] is None and "cc1" in row and row["cc1"] is None
+
+
 def test_cycle_choice_fields_pass_when_streamed_and_in_range_or_absent() -> None:
     assert _verdicts(hw_synth.response(rs=CC_OK))["rhythm signals"] == hc.YES
     assert (
