@@ -109,6 +109,58 @@ def test_each_feature_is_judged_on_its_own(flat: tuple[str, ...], feature: str) 
     assert [n for n, r in got.items() if r == hc.NO] == [feature]
 
 
+def test_the_render_reference_sits_after_the_burst_and_before_the_next_hit() -> None:
+    """At the stimulus's 120 BPM: 400-480 ms after a hit, past this hit's window (120 ms) and
+    Fire's burst tail (~400 ms), ending where the next hit's window starts (-20 ms)."""
+    assert hc.render_quiet_window(500.0) == (400.0, 480.0)
+    for kind in ("kick", "snare"):
+        period = hc._sec(kind).period * 1000
+        a, b = hc.render_quiet_window(period)
+        assert a > hc.ON_WINDOW_MS[1] and b == period + hc.ON_WINDOW_MS[0]
+    with pytest.raises(ValueError, match="no quiet window"):
+        hc.render_quiet_window(200.0)  # hits too close: it would overlap this hit's window
+
+
+def _with_burst_tail(cap: dict[str, Any], act: float, start_s: float, end_s: float) -> None:
+    """Fire's burst as the box streams it: frame activity held at ``act`` from ``start_s`` to
+    ``end_s`` after every kick and snare hit of their own sections."""
+    rows = cap["devices"]["grid"]["rows"]
+    for kind in ("kick", "snare"):
+        sec = hc._sec(kind)
+        for h in stimulus.hit_times(sec):
+            a = cap["start_ms"] + hw_synth.LAG_MS + (h + start_s) * 1000
+            b = cap["start_ms"] + hw_synth.LAG_MS + (h + end_s) * 1000
+            for r in rows:
+                if a <= r["t"] < b:
+                    r["act"] = act
+
+
+def test_a_burst_that_outlasts_half_a_beat_still_passes_the_render_check() -> None:
+    """The flaw this window fixes: a hit's burst still moving half a beat later (Fire's beat-locked
+    second burst, later since blinky-firmware#225) isn't "no response"."""
+    cap = hw_synth.response()
+    _with_burst_tail(cap, 0.065, 0.12, 0.38)
+    ok, ev, data = hc._render({"rows": cap["devices"]["grid"]["rows"], "t0": cap["start_ms"],
+                               "lag": hw_synth.LAG_MS, "onsets": []})  # fmt: skip
+    assert ok, ev
+    assert data["off"] == pytest.approx(hw_synth.BASE["act"])
+
+
+def test_a_render_that_doesnt_respond_to_hits_still_fails() -> None:
+    """Must fail: activity flat through every hit, or busy everywhere (no hit stands out), or a
+    response that comes only in the reference window."""
+    flat = hw_synth.response(flat=("act",))
+    busy = hw_synth.response()
+    for r in busy["devices"]["grid"]["rows"]:
+        r["act"] = 0.07
+    late = hw_synth.response(flat=("act",))
+    _with_burst_tail(late, 0.07, 0.40, 0.48)
+    for cap in (flat, busy, late):
+        ok, ev, _ = hc._render({"rows": cap["devices"]["grid"]["rows"], "t0": cap["start_ms"],
+                                "lag": hw_synth.LAG_MS, "onsets": []})  # fmt: skip
+        assert not ok, ev
+
+
 @pytest.mark.parametrize(
     ("rs", "why"),
     [
