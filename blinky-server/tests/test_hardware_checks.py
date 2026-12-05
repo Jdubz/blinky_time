@@ -811,6 +811,7 @@ async def test_a_chip_that_disconnected_is_never_dropped_silently(
     got = await hc._guard("response", ["grid", "other"], body())
     assert got["rig_error"] is None
     assert {c["device"]: c["result"] for c in got["checks"]} == {"grid": hc.NA, "other": hc.NO}
+    assert "not connected: other" in got["checks"][1]["evidence"]
 
 
 # -- "chip answers" names the chip that stopped, not every chip of the run ---------------------
@@ -866,7 +867,6 @@ async def test_a_one_chip_at_a_time_phase_names_the_chip_it_was_on() -> None:
     hc._blame(e, {"s3": "inner"})
     hc._blame(e, {"grid": "outer", "s3": "outer"})
     assert getattr(e, hc.CHIPS_ATTR) == {"s3": "inner"}
-    assert "not connected: other" in got["checks"][0]["evidence"]
 
 
 async def test_an_enrolled_chip_is_checked_as_its_registry_entry(

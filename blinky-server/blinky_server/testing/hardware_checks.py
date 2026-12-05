@@ -1728,7 +1728,7 @@ async def _chips(device_ids: list[str]) -> list[Any]:
     missing = sorted(set(device_ids) - {d.id for d in devices})
     if missing:
         gone = ChipGone(f"not connected: {', '.join(m[:12] for m in missing)}")
-        raise _blame(gone, {m: "ChipGone: not connected" for m in missing})
+        raise _blame(gone, dict.fromkeys(missing, _evidence(gone)))
     return devices
 
 
