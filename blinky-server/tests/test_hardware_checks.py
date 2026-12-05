@@ -256,6 +256,31 @@ def test_cycle_choice_fields_pass_when_streamed_and_in_range_or_absent() -> None
     assert _verdicts(hw_synth.response(rs=PS_OK))["rhythm signals"] == hc.YES
 
 
+KE_OK = {"kcf": 0.9, "kpd": 14.5}
+
+
+@pytest.mark.parametrize(
+    ("rs", "why"),
+    [
+        ({**KE_OK, "kcf": 1.2}, "a share above 1"),
+        ({**KE_OK, "kpd": 300.0}, "a percussiveness past +-254 dB"),
+        ({**KE_OK, "kcf": None}, "kcf never measured in the groove"),
+        ({"kcf": 0.9}, "one of the kick evidence's fields missing while the other streams"),
+    ],
+)
+def test_kick_evidence_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], why: str) -> None:
+    """The kick evidence's fields (blinky-firmware plan 4.25): checked when streamed."""
+    assert _verdicts(hw_synth.response(rs=rs))["rhythm signals"] == hc.NO, why
+
+
+def test_kick_evidence_fields_pass_when_streamed_and_in_range_or_absent() -> None:
+    assert _verdicts(hw_synth.response(rs=KE_OK))["rhythm signals"] == hc.YES
+    every = {**KE_OK, **CC_OK, **PS_OK, "kpd": -3.0}
+    assert _verdicts(hw_synth.response(rs=every))["rhythm signals"] == hc.YES
+    row = hc._row({"m": {"ts": 1000, "kcf": None, "kpd": None}}, 0.0)
+    assert row is not None and "kcf" in row and row["kcf"] is None and "kpd" in row
+
+
 def test_a_null_field_is_kept_on_its_row_and_an_absent_one_is_not() -> None:
     data = {"m": {"ts": 1000, "lp": None, "rp": 0.5}, "a": {"l": 0.1}}
     row = hc._row(data, 0.0)
