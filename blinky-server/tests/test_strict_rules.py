@@ -388,3 +388,54 @@ def test_frames_late_is_the_growth_of_the_clocks_late_slots() -> None:
     late = rows([clocked(T0, 60.0, 3), clocked(T0 + 5, 60.0, 5)])["frames_late"]
     assert late["status"] == strict_rules.WARNED and late["worst"] == 2
     assert rows([win(T0), win(T0 + 5)])["frames_late"]["status"] == strict_rules.NO_DATA
+
+
+def test_a_late_slot_is_placed_between_two_reads_with_why_and_the_serial_waits() -> None:
+    """blinky-firmware#271's fields at every read: the row says which two reads framesLate rose
+    between, by kind, the render timing at the last late slot, and SerialOut's blocked writes
+    over the same span (the reply-backpressure hypothesis)."""
+    info = {
+        "millis": 70_000, "framesLate": 0, "framesLateBy": [0, 0, 0, 0, 0, 0],
+        "lastLateWhy": -1, "lastLateRenderUs": 0, "lastLateRenderPeakUs": 0, "lastLateLeadUs": 0,
+        "serialWaits": 4, "serialWaitMaxMs": 3, "serialHighWater": 2100, "serialStalls": 0,
+    }  # fmt: skip
+    late = {
+        **info, "millis": 100_000, "framesLate": 1, "framesLateBy": [0, 0, 0, 1, 0, 0],
+        "lastLateWhy": 3, "lastLateRenderUs": 3120, "lastLateRenderPeakUs": 4100,
+        "lastLateLeadUs": 5200, "serialWaits": 6, "serialWaitMaxMs": 12, "serialHighWater": 8192,
+    }  # fmt: skip
+    ws = [
+        strict_rules.window(info, T0, "upload"),
+        strict_rules.window({**info, "millis": 75_000}, T0 + 5, "lights"),
+        strict_rules.window(late, T0 + 35, "lights, after the walk"),
+        strict_rules.window({**late, "millis": 110_000}, T0 + 45, "audio"),
+    ]
+    assert ws[2]["frames_late_by"] == [0, 0, 0, 1, 0, 0] and ws[2]["serial_stalls"] == 0
+    row = rows(ws)["frames_late"]
+    assert row["worst"] == 1
+    (rise,) = row["rises"]
+    assert rise["late"] == 1
+    assert (rise["after"], rise["before"]) == ("lights", "lights, after the walk")
+    assert rise["at"] == f"{strict_rules.clock(T0 + 5)}-{strict_rules.clock(T0 + 35)}"
+    assert rise["by"] == {"not staged": 1}
+    assert rise["last"] == {
+        "why": "not staged", "render_us": 3120, "render_peak_us": 4100, "lead_us": 5200,
+    }  # fmt: skip
+    assert rise["serial"] == {"waits": 2, "stalls": 0, "wait_max_ms": 12, "high_water": 8192}
+
+
+def test_late_slots_from_firmware_without_the_why_are_still_placed() -> None:
+    """Firmware before blinky-firmware#271: where, not why. A pair across a reboot isn't a rise
+    (the counter restarted), and no rise means no ``rises`` key."""
+    got = rows([
+        {**clocked(T0, 60.0, 0), "where": "upload"},
+        {**clocked(T0 + 5, 60.0, 2), "where": "lights"},
+        {**clocked(T0 + 10, 60.0, 0, ms=1_000), "where": "audio"},  # rebooted
+        {**clocked(T0 + 15, 60.0, 0, ms=6_000), "where": "response"},
+    ])["frames_late"]  # fmt: skip
+    assert got["rises"] == [
+        {"late": 2, "after": "upload", "before": "lights",
+         "at": f"{strict_rules.clock(T0)}-{strict_rules.clock(T0 + 5)}"},
+    ]  # fmt: skip
+    ok = rows([clocked(T0, 60.0, 3), clocked(T0 + 5, 60.0, 3)])["frames_late"]
+    assert "rises" not in ok

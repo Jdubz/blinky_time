@@ -205,6 +205,18 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "rs_us": info.get("rsUs"),
         "rs_max_us": info.get("rsMaxUs"),  # the window's worst frame (a cycle start, a decision)
         "rs_bytes": info.get("rsBytes"),
+        # Why each late slot was late, per kind since boot (LATE_KINDS order), and the render
+        # timing at the last one; SerialOut's blocked writes (command replies and logs, on the
+        # loop task). Firmware before blinky-firmware#271: None.
+        "frames_late_by": info.get("framesLateBy"),
+        "last_late_why": info.get("lastLateWhy"),
+        "last_late_render_us": info.get("lastLateRenderUs"),
+        "last_late_render_peak_us": info.get("lastLateRenderPeakUs"),
+        "last_late_lead_us": info.get("lastLateLeadUs"),
+        "serial_waits": info.get("serialWaits"),
+        "serial_wait_max_ms": info.get("serialWaitMaxMs"),
+        "serial_high_water": info.get("serialHighWater"),
+        "serial_stalls": info.get("serialStalls"),
         "where": where,
     }
     span = window_span(info, t)
@@ -368,8 +380,78 @@ def _stream_dropped(windows: list[dict[str, Any]]) -> dict[str, Any]:
     return _growth(BY_NAME["stream_dropped"], "stream_dropped", windows)
 
 
+# blinky-firmware PresentStats::Late, the order of json info's framesLateBy (#271).
+LATE_KINDS = (
+    "render held off",
+    "prepare late",
+    "skipped",
+    "not staged",
+    "wire busy",
+    "armed too late",
+)
+
+
+def _late_kind(k: Any) -> str | None:
+    if isinstance(k, int) and 0 <= k < len(LATE_KINDS):
+        return LATE_KINDS[k]
+    return None  # -1: none yet; firmware before #271: no field
+
+
+def _counter_rise(a: dict[str, Any], b: dict[str, Any], key: str) -> int | None:
+    if isinstance(a.get(key), int | float) and isinstance(b.get(key), int | float):
+        return max(0, int(b[key]) - int(a[key]))
+    return None
+
+
+def late_rises(windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each pair of consecutive reads that framesLate rose between (a pair across a reboot
+    skipped, as in the growth): where the slot went late, by kind, the render timing at the last
+    late slot, and SerialOut's blocked writes over the same span (blinky-firmware#271)."""
+    got = sorted(
+        (w for w in windows if w.get("frames_late") is not None and w.get("ms") is not None),
+        key=lambda x: float(x["t"]),
+    )
+    out = []
+    for a, b in itertools.pairwise(got):
+        if int(b["ms"]) < int(a["ms"]) or int(b["frames_late"]) <= int(a["frames_late"]):
+            continue
+        rise: dict[str, Any] = {
+            "late": int(b["frames_late"]) - int(a["frames_late"]),
+            "after": a.get("where"),
+            "before": b.get("where"),
+            "at": f"{clock(a['t'])}-{clock(b['t'])}",
+        }
+        ka, kb = a.get("frames_late_by"), b.get("frames_late_by")
+        if isinstance(ka, list) and isinstance(kb, list) and len(ka) == len(kb):
+            rise["by"] = {
+                (LATE_KINDS[i] if i < len(LATE_KINDS) else f"kind {i}"): int(y) - int(x)
+                for i, (x, y) in enumerate(zip(ka, kb, strict=True))
+                if int(y) > int(x)
+            }
+        if _late_kind(b.get("last_late_why")) is not None:
+            rise["last"] = {
+                "why": _late_kind(b.get("last_late_why")),
+                "render_us": b.get("last_late_render_us"),
+                "render_peak_us": b.get("last_late_render_peak_us"),
+                "lead_us": b.get("last_late_lead_us"),
+            }
+        if b.get("serial_waits") is not None:
+            rise["serial"] = {
+                "waits": _counter_rise(a, b, "serial_waits"),
+                "stalls": _counter_rise(a, b, "serial_stalls"),
+                "wait_max_ms": b.get("serial_wait_max_ms"),  # since boot
+                "high_water": b.get("serial_high_water"),  # since boot, bytes of 8192
+            }
+        out.append(rise)
+    return out
+
+
 def _frames_late(windows: list[dict[str, Any]]) -> dict[str, Any]:
-    return _growth(BY_NAME["frames_late"], "frames_late", windows)
+    row = _growth(BY_NAME["frames_late"], "frames_late", windows)
+    rises = late_rises(windows)
+    if rises:
+        row["rises"] = rises
+    return row
 
 
 def _music(music: dict[str, Any] | None, pace: dict[str, Any] | None) -> list[dict[str, Any]]:

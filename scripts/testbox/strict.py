@@ -104,6 +104,42 @@ def left_out_lines(strict: dict[str, Any] | None) -> list[str]:
     return out
 
 
+def late_lines(strict: dict[str, Any] | None) -> list[str]:
+    """Where each late frame slot happened, per chip: "frames_late +1 (87DE9B58) between lights
+    and lights, after the walk (15:24:01.2-15:24:28.9): not staged 1; at the last late slot:
+    not staged, render 3120 us (peak 4100 us), lead 5200 us; serial waits +2, stalls +0 (wait
+    max 12 ms, high water 8192 B since boot)" (blinky-server strict_rules.late_rises; firmware
+    since blinky-firmware#271 says why, older firmware only where)."""
+    out = []
+    devices = (strict or {}).get("devices") or {}
+    for dev, rs in sorted(devices.items()):
+        for r in rs:
+            for x in r.get("rises") or []:
+                line = (
+                    f"{r['rule']} +{x.get('late')} ({str(dev)[:8]}) between {x.get('after')} "
+                    f"and {x.get('before')} ({x.get('at')})"
+                )
+                by = x.get("by") or {}
+                if by:
+                    line += ": " + ", ".join(f"{k} {v}" for k, v in by.items())
+                last = x.get("last") or {}
+                if last:
+                    line += (
+                        f"; at the last late slot: {last.get('why')}, render "
+                        f"{last.get('render_us')} us (peak {last.get('render_peak_us')} us), "
+                        f"lead {last.get('lead_us')} us"
+                    )
+                ser = x.get("serial") or {}
+                if ser:
+                    line += (
+                        f"; serial waits +{ser.get('waits')}, stalls +{ser.get('stalls')} "
+                        f"(wait max {ser.get('wait_max_ms')} ms, high water "
+                        f"{ser.get('high_water')} B since boot)"
+                    )
+                out.append(line)
+    return out
+
+
 def md_lines(strict: dict[str, Any] | None) -> list[str]:
     """The section as markdown: a table (rule, result, worst, where, limit, waits on), then
     the tracks a rule left out, never silent."""
@@ -123,7 +159,7 @@ def md_lines(strict: dict[str, Any] | None) -> list[str]:
             f"{where(r).replace('|', '/')} | {limit(r)} | {issues or '—'} |"
         )
     lines.append("")
-    ex = left_out_lines(strict)
+    ex = left_out_lines(strict) + late_lines(strict)
     if ex:
         lines += [*(f"- {e}" for e in ex), ""]
     lines.append(
@@ -149,7 +185,7 @@ def text_lines(strict: dict[str, Any] | None) -> list[str]:
             + f", limit {limit(r)}"
             + (f", waits on {issues}" if issues else "")
         )
-    lines += [f"  {e}" for e in left_out_lines(strict)]
+    lines += [f"  {e}" for e in left_out_lines(strict) + late_lines(strict)]
     return lines
 
 

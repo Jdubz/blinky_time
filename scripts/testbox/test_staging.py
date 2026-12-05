@@ -1160,6 +1160,34 @@ def test_the_quality_report_shows_the_detection_latency_per_device_and_track() -
     assert "Detection latency" not in "\n".join(staging.quality_lines(GOOD_REPORT))
 
 
+def test_the_report_says_where_a_late_frame_slot_happened_and_why() -> None:
+    row = {
+        "rule": "frames_late", "mode": "block", "status": "fail", "worst": 1.0, "threshold": 0.0,
+        "unit": "", "worst_is": "max", "issues": [], "where": "upload to interfaces",
+        "samples": 10, "device": CHIP,
+        "rises": [{
+            "late": 1, "after": "lights", "before": "lights, after the walk",
+            "at": "15:24:01.200-15:24:28.900", "by": {"not staged": 1},
+            "last": {"why": "not staged", "render_us": 3120, "render_peak_us": 4100,
+                     "lead_us": 5200},
+            "serial": {"waits": 2, "stalls": 0, "wait_max_ms": 12, "high_water": 8192},
+        }],
+    }  # fmt: skip
+    strict = {"rules": [row], "devices": {CHIP: [row]}}
+    text = "\n".join(staging.strict.md_lines(strict))
+    assert (
+        f"- frames_late +1 ({CHIP[:8]}) between lights and lights, after the walk "
+        "(15:24:01.200-15:24:28.900): not staged 1; at the last late slot: not staged, render "
+        "3120 us (peak 4100 us), lead 5200 us; serial waits +2, stalls +0 (wait max 12 ms, "
+        "high water 8192 B since boot)"
+    ) in text
+    # No rise: no line.
+    quiet = {**row, "status": "pass", "worst": 0.0, "rises": []}
+    assert "between" not in "\n".join(
+        staging.strict.md_lines({"rules": [quiet], "devices": {CHIP: [quiet]}})
+    )
+
+
 def test_an_idle_pass_runs_the_stable_proposals_and_a_busy_one_doesnt(
     no_proposals: list[str],
 ) -> None:
