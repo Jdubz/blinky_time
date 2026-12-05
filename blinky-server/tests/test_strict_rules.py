@@ -439,3 +439,28 @@ def test_late_slots_from_firmware_without_the_why_are_still_placed() -> None:
     ]  # fmt: skip
     ok = rows([clocked(T0, 60.0, 3), clocked(T0 + 5, 60.0, 3)])["frames_late"]
     assert "rises" not in ok
+
+
+def test_a_late_slot_says_whether_the_render_started_late_or_ran_long() -> None:
+    """pastSlotWakes rising with the slot: the loop overran (the render started late);
+    renderMaxEverUs rising past the lead: the render ran long. Both from json info."""
+    a = {
+        "millis": 70_000,
+        "framesLate": 0,
+        "pastSlotWakes": 2,
+        "clockWaitTimeouts": 0,
+        "renderMaxEverUs": 5444,
+        "renderLeadUs": 9166,
+        "updateMaxUs": 3900,
+        "frameMaxUs": 2900,
+    }
+    b = {**a, "millis": 90_000, "framesLate": 1, "pastSlotWakes": 3, "updateMaxUs": 21_000}
+    (rise,) = rows([strict_rules.window(a, T0, "lights, after the walk"),
+                    strict_rules.window(b, T0 + 16, "audio")])["frames_late"]["rises"]  # fmt: skip
+    assert rise["clock"] == {
+        "past_slot_wakes": 1, "wait_timeouts": 0, "render_max_ever_us": 5444,
+        "render_max_ever_rose": 0, "lead_us": 9166, "update_max_us": 21_000, "frame_max_us": 2900,
+    }  # fmt: skip
+    # Firmware without the clock fields: no "clock" entry.
+    old = rows([clocked(T0, 60.0, 0), clocked(T0 + 5, 60.0, 1)])["frames_late"]["rises"][0]
+    assert "clock" not in old

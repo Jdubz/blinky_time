@@ -1171,6 +1171,9 @@ def test_the_report_says_where_a_late_frame_slot_happened_and_why() -> None:
             "last": {"why": "not staged", "render_us": 3120, "render_peak_us": 4100,
                      "lead_us": 5200},
             "serial": {"waits": 2, "stalls": 0, "wait_max_ms": 12, "high_water": 8192},
+            "clock": {"past_slot_wakes": 1, "wait_timeouts": 0, "render_max_ever_us": 5444,
+                      "render_max_ever_rose": 0, "lead_us": 9166, "update_max_us": 21000,
+                      "frame_max_us": 2900},
         }],
     }  # fmt: skip
     strict = {"rules": [row], "devices": {CHIP: [row]}}
@@ -1179,7 +1182,9 @@ def test_the_report_says_where_a_late_frame_slot_happened_and_why() -> None:
         f"- frames_late +1 ({CHIP[:8]}) between lights and lights, after the walk "
         "(15:24:01.200-15:24:28.900): not staged 1; at the last late slot: not staged, render "
         "3120 us (peak 4100 us), lead 5200 us; serial waits +2, stalls +0 (wait max 12 ms, "
-        "high water 8192 B since boot)"
+        "high water 8192 B since boot); clock: past-slot wakes +1, wait timeouts +0, longest "
+        "render 5444 us since boot (+0), lead 9166 us; audio update max 21000 us, frame max "
+        "2900 us"
     ) in text
     # No rise: no line.
     quiet = {**row, "status": "pass", "worst": 0.0, "rises": []}

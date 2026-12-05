@@ -217,6 +217,17 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "serial_wait_max_ms": info.get("serialWaitMaxMs"),
         "serial_high_water": info.get("serialHighWater"),
         "serial_stalls": info.get("serialStalls"),
+        # Did a late slot's render start late or run long? The frame clock's renders moved past
+        # a slot already gone (the loop overran: started late) and render waits that timed out;
+        # the longest render + show() since boot (ran long if it passed the lead); the audio
+        # frame's worst update and frame stages in the window (the listener, which the loop
+        # waits on in a settings call).
+        "past_slot_wakes": info.get("pastSlotWakes"),
+        "clock_wait_timeouts": info.get("clockWaitTimeouts"),
+        "render_max_ever_us": info.get("renderMaxEverUs"),
+        "render_lead_us": info.get("renderLeadUs"),
+        "update_max_us": info.get("updateMaxUs"),
+        "frame_max_us": info.get("frameMaxUs"),
         "where": where,
     }
     span = window_span(info, t)
@@ -441,6 +452,16 @@ def late_rises(windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "stalls": _counter_rise(a, b, "serial_stalls"),
                 "wait_max_ms": b.get("serial_wait_max_ms"),  # since boot
                 "high_water": b.get("serial_high_water"),  # since boot, bytes of 8192
+            }
+        if b.get("past_slot_wakes") is not None or b.get("render_max_ever_us") is not None:
+            rise["clock"] = {
+                "past_slot_wakes": _counter_rise(a, b, "past_slot_wakes"),
+                "wait_timeouts": _counter_rise(a, b, "clock_wait_timeouts"),
+                "render_max_ever_us": b.get("render_max_ever_us"),  # since boot
+                "render_max_ever_rose": _counter_rise(a, b, "render_max_ever_us"),
+                "lead_us": b.get("render_lead_us"),
+                "update_max_us": b.get("update_max_us"),  # the window before the read
+                "frame_max_us": b.get("frame_max_us"),
             }
         out.append(rise)
     return out

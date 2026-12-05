@@ -136,6 +136,16 @@ def late_lines(strict: dict[str, Any] | None) -> list[str]:
                         f"(wait max {ser.get('wait_max_ms')} ms, high water "
                         f"{ser.get('high_water')} B since boot)"
                     )
+                clk = x.get("clock") or {}
+                if clk:
+                    line += (
+                        f"; clock: past-slot wakes +{clk.get('past_slot_wakes')}, wait timeouts "
+                        f"+{clk.get('wait_timeouts')}, longest render "
+                        f"{clk.get('render_max_ever_us')} us since boot "
+                        f"(+{clk.get('render_max_ever_rose')}), lead {clk.get('lead_us')} us; "
+                        f"audio update max {clk.get('update_max_us')} us, frame max "
+                        f"{clk.get('frame_max_us')} us"
+                    )
                 out.append(line)
     return out
 
