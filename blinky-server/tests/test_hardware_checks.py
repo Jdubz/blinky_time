@@ -778,11 +778,13 @@ async def test_a_chip_that_stops_answering_mid_phase_is_a_no_not_a_rig_error() -
 
     got = await hc._guard("audio", ["grid", "other"], times_out())
     assert got["rig_error"] is None
+    # Raised outside any one chip's commands: no chip to name, so a no for every chip, saying so.
     assert [(c["name"], c["device"], c["result"]) for c in got["checks"]] == [
         ("chip answers", "grid", hc.NO),
         ("chip answers", "other", hc.NO),
     ]
     assert "TimeoutError: json info: no reply" in got["checks"][0]["evidence"]
+    assert "not attributed" in got["checks"][0]["evidence"]
 
     async def camera_gone() -> dict[str, Any]:
         raise hc.RigError("camera: the worker went away")
@@ -807,8 +809,64 @@ async def test_a_chip_that_disconnected_is_never_dropped_silently(
         return {"checks": []}
 
     got = await hc._guard("response", ["grid", "other"], body())
-    assert {c["result"] for c in got["checks"]} == {hc.NO} and got["rig_error"] is None
-    assert "not connected: other" in got["checks"][0]["evidence"]
+    assert got["rig_error"] is None
+    assert {c["device"]: c["result"] for c in got["checks"]} == {"grid": hc.NA, "other": hc.NO}
+    assert "not connected: other" in got["checks"][1]["evidence"]
+
+
+# -- "chip answers" names the chip that stopped, not every chip of the run ---------------------
+# (2026-12-04/05: the S3's lost replies were recorded against the nRF52840 too, with its words)
+
+
+async def test_each_names_the_chip_whose_command_raised() -> None:
+    async def fn(d: Any) -> str:
+        if d.id == "s3":
+            raise TimeoutError("Device command timed out after 2.00s: 'stream fast'")
+        return "ok"
+
+    async def body() -> dict[str, Any]:
+        await hc._each([SimpleNamespace(id="grid"), SimpleNamespace(id="s3")], fn)
+        return {"checks": []}
+
+    got = await hc._guard("audio", ["grid", "s3"], body())
+    checks = {c["device"]: c for c in got["checks"]}
+    assert checks["s3"]["result"] == hc.NO and "'stream fast'" in checks["s3"]["evidence"]
+    assert checks["grid"]["result"] == hc.NA
+    assert checks["grid"]["evidence"] == "not judged: the phase stopped at s3"
+
+
+async def test_each_names_every_chip_that_raised_each_with_its_own_evidence() -> None:
+    async def fn(d: Any) -> str:
+        raise TimeoutError(f"no reply from {d.id}")
+
+    async def body() -> dict[str, Any]:
+        await hc._each([SimpleNamespace(id="grid"), SimpleNamespace(id="s3")], fn)
+        return {"checks": []}
+
+    got = await hc._guard("audio", ["grid", "s3"], body())
+    assert {c["device"]: (c["result"], c["evidence"]) for c in got["checks"]} == {
+        "grid": (hc.NO, "TimeoutError: no reply from grid"),
+        "s3": (hc.NO, "TimeoutError: no reply from s3"),
+    }
+
+
+async def test_a_one_chip_at_a_time_phase_names_the_chip_it_was_on() -> None:
+    async def body() -> dict[str, Any]:
+        for d in [SimpleNamespace(id="grid"), SimpleNamespace(id="s3")]:
+            with hc._chip(d):
+                if d.id == "s3":
+                    raise TimeoutError(
+                        "'testpattern pixel 7 0 80 80 80' (partial response: 0 chars)"
+                    )
+        return {"checks": []}
+
+    got = await hc._guard("lights", ["grid", "s3"], body())
+    assert {c["device"]: c["result"] for c in got["checks"]} == {"grid": hc.NA, "s3": hc.NO}
+    # An _each around it doesn't rename the chip.
+    e = TimeoutError("x")
+    hc._blame(e, {"s3": "inner"})
+    hc._blame(e, {"grid": "outer", "s3": "outer"})
+    assert getattr(e, hc.CHIPS_ATTR) == {"s3": "inner"}
 
 
 async def test_an_enrolled_chip_is_checked_as_its_registry_entry(

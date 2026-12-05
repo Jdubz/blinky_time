@@ -60,7 +60,7 @@ import re
 import shutil
 import statistics
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -260,12 +260,43 @@ async def _reply(device: Any, command: str) -> str:
 async def _each(devices: list[Any], fn: Callable[[Any], Awaitable[T]]) -> list[T]:
     """``fn`` on every chip at once (each on its own USB port), results in the chips' order.
     All of them finish (each within its own timeouts) before the first exception, if any, is
-    raised: no chip's work is left running behind the phase."""
+    raised: no chip's work is left running behind the phase. That exception names every chip
+    whose ``fn`` raised a device error, each with its own (``_blame``)."""
     got = await asyncio.gather(*(fn(d) for d in devices), return_exceptions=True)
+    failed = {d.id: g for d, g in zip(devices, got, strict=True) if isinstance(g, DEVICE_ERRORS)}
     for g in got:
         if isinstance(g, BaseException):
+            if failed:
+                _blame(g, {i: _evidence(e) for i, e in failed.items()})
             raise g
     return [g for g in got if not isinstance(g, BaseException)]
+
+
+# The chips a device error came from, on the exception (``_blame``): {device id: evidence}.
+CHIPS_ATTR = "blinky_chips"
+
+
+def _evidence(e: BaseException) -> str:
+    return f"{type(e).__name__}: {str(e)[:120]}"
+
+
+def _blame(e: BaseException, chips: dict[str, str]) -> BaseException:
+    """Name the chips ``e`` came from, each with its evidence, for ``_guard``'s "chip answers".
+    The innermost naming wins: a phase that runs on one chip at a time names that chip, and
+    an ``_each`` above it doesn't rename it."""
+    if not getattr(e, CHIPS_ATTR, None):
+        setattr(e, CHIPS_ATTR, dict(chips))
+    return e
+
+
+@contextlib.contextmanager
+def _chip(d: Any) -> Iterator[None]:
+    """Commands to ``d`` alone inside: a device error raised there names ``d`` (``_blame``)."""
+    try:
+        yield
+    except DEVICE_ERRORS as e:
+        _blame(e, {d.id: _evidence(e)})
+        raise
 
 
 def ffplay() -> str | None:
@@ -481,36 +512,43 @@ async def _lights(
     out: list[dict[str, Any]] = []
     loop: dict[str, list[dict[str, Any]]] = {}
     for d in await _chips(device_ids):
-        board = BOARDS.get(board_of.get(d.id) or "")
-        path = regions or (board.regions if board else None)
-        if path is None:
+        with _chip(d):  # one chip at a time: what it raises is its own
+            board = BOARDS.get(board_of.get(d.id) or "")
+            path = regions or (board.regions if board else None)
+            if path is None:
+                try:
+                    out.append(await _leds_applies(d, brightness))
+                finally:
+                    if brightness != leds.TEST_BRIGHTNESS:
+                        with contextlib.suppress(Exception):  # the run's level for what follows
+                            await leds.send(d, str(leds.TEST_BRIGHTNESS))
+                out.append(
+                    check(
+                        "lights", "walk", d.id, NA, "every LED lights", "no camera view of its LEDs"
+                    )
+                )
+                continue
             try:
-                out.append(await _leds_applies(d, brightness))
+                out += await _lights_one(d, path, brightness, loop.setdefault(d.id, []))
+            except RigError as e:
+                return {
+                    "checks": out,
+                    "rig_error": str(e),
+                    "seconds": round(time.monotonic() - t0, 1),
+                }
             finally:
+                with contextlib.suppress(Exception):
+                    await _reply(d, "testpattern off")
                 if brightness != leds.TEST_BRIGHTNESS:
                     with contextlib.suppress(Exception):  # the run's level for what follows
                         await leds.send(d, str(leds.TEST_BRIGHTNESS))
-            out.append(
-                check("lights", "walk", d.id, NA, "every LED lights", "no camera view of its LEDs")
+            # The generator's first frames after the pattern (it wasn't drawn during the walk, so
+            # its first frame catches up the pause): a read here places a late slot on that resume
+            # or after it (blinky-firmware#294's late slots, 2026-12-04/05).
+            await asyncio.sleep(PATTERN_OFF_SETTLE_S)
+            loop.setdefault(d.id, []).append(
+                strict_rules.window(await _info(d), time.time(), "lights, after testpattern off")
             )
-            continue
-        try:
-            out += await _lights_one(d, path, brightness, loop.setdefault(d.id, []))
-        except RigError as e:
-            return {"checks": out, "rig_error": str(e), "seconds": round(time.monotonic() - t0, 1)}
-        finally:
-            with contextlib.suppress(Exception):
-                await _reply(d, "testpattern off")
-            if brightness != leds.TEST_BRIGHTNESS:
-                with contextlib.suppress(Exception):  # the run's level for what follows
-                    await leds.send(d, str(leds.TEST_BRIGHTNESS))
-        # The generator's first frames after the pattern (it wasn't drawn during the walk, so
-        # its first frame catches up the pause): a read here places a late slot on that resume
-        # or after it (blinky-firmware#294's late slots, 2026-12-04/05).
-        await asyncio.sleep(PATTERN_OFF_SETTLE_S)
-        loop.setdefault(d.id, []).append(
-            strict_rules.window(await _info(d), time.time(), "lights, after testpattern off")
-        )
     return {
         "checks": out,
         "rig_error": None,
@@ -1689,7 +1727,8 @@ async def _chips(device_ids: list[str]) -> list[Any]:
     devices = await _connected(device_ids)  # RuntimeError when none is
     missing = sorted(set(device_ids) - {d.id for d in devices})
     if missing:
-        raise ChipGone(f"not connected: {', '.join(m[:12] for m in missing)}")
+        gone = ChipGone(f"not connected: {', '.join(m[:12] for m in missing)}")
+        raise _blame(gone, dict.fromkeys(missing, _evidence(gone)))
     return devices
 
 
@@ -1701,21 +1740,41 @@ DEVICE_ERRORS = (OSError, TimeoutError, ConnectionError, RuntimeError, ValueErro
 
 async def _guard(phase: str, device_ids: list[str], body: Any) -> dict[str, Any]:
     """Run a phase's body: a rig fault becomes ``rig_error``; a chip that stops answering
-    becomes a "chip answers" no for every chip of the run, with what it raised."""
+    becomes a "chip answers" no for that chip, with what it raised (``_blame``), and n/a for
+    the others (the phase stopped before judging them). An error that names no chip (raised
+    outside any one chip's commands) is a no for every chip of the run, saying so."""
     t0 = time.monotonic()
     try:
         res: dict[str, Any] = await body
     except RigError as e:
         return {"checks": [], "rig_error": str(e), "seconds": round(time.monotonic() - t0, 1)}
     except DEVICE_ERRORS as e:
-        log.warning("hardware checks: %s: a chip stopped answering: %r", phase, e)
         rule = "every chip answers throughout the phase"
-        ev = f"{type(e).__name__}: {str(e)[:120]}"
-        return {
-            "checks": [check(phase, "chip answers", i, NO, rule, ev) for i in device_ids],
-            "rig_error": None,
-            "seconds": round(time.monotonic() - t0, 1),
-        }
+        named: dict[str, str] = getattr(e, CHIPS_ATTR, None) or {}
+        blamed = {i: ev for i, ev in named.items() if i in device_ids}
+        if blamed:
+            log.warning(
+                "hardware checks: %s: %s stopped answering: %r",
+                phase,
+                ", ".join(i[:12] for i in blamed),
+                e,
+            )
+            who = ", ".join(blamed)
+            checks = [
+                check(phase, "chip answers", i, NO, rule, blamed[i])
+                if i in blamed
+                else check(
+                    phase, "chip answers", i, NA, rule, f"not judged: the phase stopped at {who}"
+                )
+                for i in device_ids
+            ]
+        else:
+            log.warning(
+                "hardware checks: %s: a chip stopped answering (which: unknown): %r", phase, e
+            )
+            ev = f"{_evidence(e)} (raised outside one chip's commands: not attributed)"
+            checks = [check(phase, "chip answers", i, NO, rule, ev) for i in device_ids]
+        return {"checks": checks, "rig_error": None, "seconds": round(time.monotonic() - t0, 1)}
     res["seconds"] = round(time.monotonic() - t0, 1)
     return res
 
