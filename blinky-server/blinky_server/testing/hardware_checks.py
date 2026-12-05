@@ -1230,11 +1230,11 @@ def _render(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         sec = _sec(kind)
         a, b = render_quiet_window((sec.period or stimulus.BEAT_S) * 1000)
         hits = [h + ctx["lag"] for h in _hits_ms(ctx["t0"], sec)]
-        on = [x for c in hits for x in _vals(rows, "act", c + ON_WINDOW_MS[0], c + ON_WINDOW_MS[1])]
-        off = [x for c in hits for x in _vals(rows, "act", c + a, c + b)]
-        if on and off:
-            ons.append(statistics.fmean(on))
-            offs.append(statistics.fmean(off))
+        at = [x for c in hits for x in _vals(rows, "act", c + ON_WINDOW_MS[0], c + ON_WINDOW_MS[1])]
+        quiet = [x for c in hits for x in _vals(rows, "act", c + a, c + b)]
+        if at and quiet:
+            ons.append(statistics.fmean(at))
+            offs.append(statistics.fmean(quiet))
     if not ons:
         return False, "no frame metrics in the stream", {}
     on, off = statistics.fmean(ons), statistics.fmean(offs)
