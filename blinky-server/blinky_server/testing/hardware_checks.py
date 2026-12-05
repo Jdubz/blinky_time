@@ -672,7 +672,12 @@ FIELDS.update({k: ("m", k) for k in PS_KEYS})
 # on firmware that streams them.
 CC_KEYS = ("ccm", "ccf", "cc1")
 FIELDS.update({k: ("m", k) for k in CC_KEYS})
-OPTIONAL_RS_GROUPS = (PS_KEYS, CC_KEYS)
+# The kick evidence (blinky-firmware's plan 4.25, reported only): the share of decided kick events
+# confirmed as percussive, an 8 s average (kcf), and the last decided event's percussiveness in dB
+# (kpd), both null until the first decision. Checked like PS_KEYS: on firmware that streams them.
+KE_KEYS = ("kcf", "kpd")
+FIELDS.update({k: ("m", k) for k in KE_KEYS})
+OPTIONAL_RS_GROUPS = (PS_KEYS, CC_KEYS, KE_KEYS)
 
 
 def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
@@ -1141,6 +1146,9 @@ RS_RANGES: dict[str, tuple[float, float]] = {
     "ccm": (1.0, 16.0),
     "ccf": (0.0, 1.0),
     "cc1": (0.0, 1.0),
+    # KE_KEYS: kcf is a share; kpd is a difference of two levels clamped to +-127 dB, so within +-254 dB
+    "kcf": (0.0, 1.0),
+    "kpd": (-254.0, 254.0),
 }
 RS_PRESENT = 0.95  # share of the capture's lines carrying every key (null or a value)
 RS_MEASURED = 0.5  # share of the groove's late lines with a value, per key
@@ -1148,13 +1156,15 @@ RS_MEASURED = 0.5  # share of the groove's late lines with a value, per key
 
 def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields (plus the
-    pattern-sequence table's, PS_KEYS, and the cycle choice's, CC_KEYS, on firmware that streams them);
+    pattern-sequence table's, PS_KEYS, the cycle choice's, CC_KEYS, and the kick evidence's, KE_KEYS, on
+    firmware that streams them);
     every value is in its range; in the groove's last seconds each is measured (not null) on most
     lines, and the lock period is within PERIOD_TOL of x1/2, 1, 2 or 4 beats of the groove's tempo."""
     rows = ctx["rows"]
     if not rows:
         return False, "no stream lines", {}
-    # an optional group (the table's PS_KEYS, the choice's CC_KEYS) joins the check when the firmware
+    # an optional group (the table's PS_KEYS, the choice's CC_KEYS, the kick evidence's KE_KEYS) joins the
+    # check when the firmware
     # streams any of its fields
     keys: tuple[str, ...] = RS_KEYS
     for group in OPTIONAL_RS_GROUPS:
