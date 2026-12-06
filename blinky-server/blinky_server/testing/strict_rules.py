@@ -209,6 +209,11 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         # kick evidence, decision, S3 + peakiness/trust, table, cycle choice, snare score; blinky-firmware#320) and the
         # snare score's share (#315); earlier firmware: None.
         "rs_stage_us": info.get("rsStageUs"),
+        # The same over the frames no interrupt landed in (the code's own time), per stage, and the share of frames
+        # one did (blinky-firmware#320; null on a chip without an exception counter).
+        "rs_clean_us": info.get("rsCleanUs"),
+        "rs_stage_clean_us": info.get("rsStageCleanUs"),
+        "rs_int_pct": info.get("rsIntPct"),
         "sn_us": info.get("snUs"),
         # Why each late slot was late, per kind since boot (LATE_KINDS order), and the render
         # timing at the last one; SerialOut's blocked writes (command replies and logs, on the
@@ -378,6 +383,9 @@ def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
         bytes=w.get("rs_bytes"),
         # the worst window's split by stage and the snare score's share, where reported (not judged)
         stages=w.get("rs_stage_us"),
+        clean_us=w.get("rs_clean_us"),
+        stages_clean=w.get("rs_stage_clean_us"),
+        interrupted_pct=w.get("rs_int_pct"),
         sn_us=w.get("sn_us"),
         # the worst single frame over every window (not judged: a mean-per-frame budget), and where
         max_us=max(
