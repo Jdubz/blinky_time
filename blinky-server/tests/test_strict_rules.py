@@ -494,7 +494,8 @@ def test_rhythm_signals_cost_carries_the_worst_windows_split() -> None:
 
 
 def test_rhythm_signals_cost_carries_the_clean_time_and_the_preempted_share() -> None:
-    """The worst window's own time (frames no interrupt landed in) and its preempted share ride along, not judged."""
+    """The worst window's own time (frames no interrupt landed in) is judged, its wall time and preempted share ride
+    along."""
     r = rows(
         [
             {
@@ -506,7 +507,29 @@ def test_rhythm_signals_cost_carries_the_clean_time_and_the_preempted_share() ->
             }
         ]
     )["rhythm_signals_cost"]
-    assert r["worst"] == 250.0 and r["clean_us"] == 120 and r["interrupted_pct"] == 35
+    assert r["worst"] == 120.0 and r["wall_us"] == 250.0
+    assert r["clean_us"] == 120 and r["interrupted_pct"] == 35
     assert r["stages_clean"] == [5, 40, 5, 10, 30, 10, 10, 10]
     old = rows([{**win(T0), "rs_us": 40}])["rhythm_signals_cost"]
     assert old["clean_us"] is None and old["interrupted_pct"] is None
+
+
+def test_rhythm_signals_cost_judges_own_time_with_the_wall_as_context() -> None:
+    """Where the chip counts preemption the own time (rsCleanUs) is judged; the wall time and the preempted share are
+    reported beside it. A chip without the counter (rsIntPct null) and older firmware are judged on the wall."""
+    r = rows(
+        [
+            {**win(T0), "rs_us": 274, "rs_clean_us": 118, "rs_int_pct": 21},
+            {**win(T0 + 5), "rs_us": 180, "rs_clean_us": 130, "rs_int_pct": 5},
+        ]
+    )["rhythm_signals_cost"]
+    assert r["worst"] == 130.0 and r["status"] == strict_rules.PASS
+    assert r["wall_us"] == 180.0 and r["wall_max_us"] == 274.0 and r["interrupted_pct"] == 5
+    over_win = {**win(T0), "rs_us": 300, "rs_clean_us": 210, "rs_int_pct": 30}
+    over = rows([over_win])["rhythm_signals_cost"]
+    assert over["worst"] == 210.0 and over["status"] == strict_rules.WARNED
+    s3_win = {**win(T0), "rs_us": 201, "rs_clean_us": 201, "rs_int_pct": None}
+    s3 = rows([s3_win])["rhythm_signals_cost"]
+    assert s3["worst"] == 201.0 and s3["status"] == strict_rules.WARNED
+    all_preempted = rows([{**win(T0), "rs_us": 250, "rs_clean_us": 90, "rs_int_pct": 100}])
+    assert all_preempted["rhythm_signals_cost"]["worst"] == 250.0
