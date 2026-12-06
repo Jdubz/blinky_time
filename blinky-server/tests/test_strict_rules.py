@@ -489,3 +489,22 @@ def test_rhythm_signals_cost_carries_the_worst_windows_split() -> None:
     assert r["worst"] == 90.0 and r["stages"] == [5, 30, 5, 10, 15, 5, 0, 20] and r["sn_us"] == 20
     old = rows([{**win(T0), "rs_us": 40}])["rhythm_signals_cost"]
     assert old["stages"] is None and old["sn_us"] is None
+
+
+def test_rhythm_signals_cost_carries_the_clean_time_and_the_preempted_share() -> None:
+    """The worst window's own time (frames no interrupt landed in) and its preempted share ride along, not judged."""
+    r = rows(
+        [
+            {
+                **win(T0),
+                "rs_us": 250,
+                "rs_clean_us": 120,
+                "rs_stage_clean_us": [5, 40, 5, 10, 30, 10, 10, 10],
+                "rs_int_pct": 35,
+            }
+        ]
+    )["rhythm_signals_cost"]
+    assert r["worst"] == 250.0 and r["clean_us"] == 120 and r["interrupted_pct"] == 35
+    assert r["stages_clean"] == [5, 40, 5, 10, 30, 10, 10, 10]
+    old = rows([{**win(T0), "rs_us": 40}])["rhythm_signals_cost"]
+    assert old["clean_us"] is None and old["interrupted_pct"] is None
