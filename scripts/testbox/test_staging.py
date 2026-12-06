@@ -1021,6 +1021,29 @@ def test_strict_warnings_never_change_the_status_only_its_description() -> None:
     assert "excluded" not in text  # no loop window is ever excluded (blinky-firmware#49)
 
 
+def test_the_hardware_report_shows_each_chips_serial_counters() -> None:
+    """blinky-firmware#317's counters, recorded at the audio phase's start and the run's end; a
+    chip on older firmware (or a run that stopped before the read) is n/a, never a failure."""
+    at = {"flaps": 2, "disconnects": 1, "dropped": 1520, "dropped_lines": 12, "ms": 80000}
+    report = {
+        **HW_GOOD,
+        "serial": {
+            "87DE9B58AAAA": {"audio_start": at, "end": {**at, "flaps": 5}},
+            "S3S3S3S3BBBB": {"audio_start": None, "end": None},
+            "C0C0C0C0CCCC": {"audio_start": at, "end": {"error": "TimeoutError: no reply"}},
+        },
+    }
+    text = "\n".join(staging.hw_lines(report))
+    assert "Serial link counters since boot (blinky-firmware#317" in text
+    assert (
+        "- 87DE9B58: audio start flaps 2, disconnects 1, dropped 1520 B / 12 lines; "
+        "end flaps 5, disconnects 1, dropped 1520 B / 12 lines" in text
+    )
+    assert "- S3S3S3S3: n/a (not reported)" in text
+    assert "end not read (TimeoutError: no reply)" in text
+    assert "Serial link" not in "\n".join(staging.hw_lines(HW_GOOD))  # no record, no section
+
+
 def test_the_quality_status_says_how_many_strict_rules_warned() -> None:
     report = {**GOOD_REPORT, "strict": {"rules": STRICT_ROWS[1:2]}}
     assert staging.quality_summary(report).endswith("health ok · 1 strict warning")

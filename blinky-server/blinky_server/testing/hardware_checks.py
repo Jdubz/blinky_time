@@ -33,6 +33,12 @@ read after the response stream and its last), and the rules are judged over them
 non-blocking warnings in the report until the owner makes a rule block, when a failing one is a
 failing check here. A run that passes on a PR or staging head goes in the readiness record.
 
+**The serial link counters** (blinky-firmware#317: false "no host" readings absorbed, host
+disconnects, bytes and lines dropped) are recorded per chip at the audio phase's start and at the
+run's end (``serial``), and the strict rule ``serial_dropped`` (warn) judges drops between the
+run's own reads: while the host read, never the boot log dropped while the port was closed for
+the flash.
+
 **A rig error is not a firmware failure.** The camera or its region map unusable, the speaker
 or ffplay failing, the build service or a package download failing: the job ends with
 ``rig_error`` set and no verdict on the firmware, and the runner tries again later. A preflight
@@ -1849,6 +1855,60 @@ async def strict(device_ids: list[str], windows: dict[str, list[dict[str, Any]]]
     return strict_rules.judge(windows, "hardware-checks")
 
 
+# -- the serial link counters (blinky-firmware#317) --------------------------------------------
+
+
+def serial_counters(w: dict[str, Any] | None) -> dict[str, Any] | None:
+    """One loop window's serial link counters (strict_rules.window; since boot) with its uptime,
+    or None: firmware before blinky-firmware#317 reports none of them (n/a, never a failure)."""
+    if w is None:
+        return None
+    got = {k.removeprefix("serial_"): w.get(k) for k in strict_rules.SERIAL_FIELDS}
+    if all(v is None for v in got.values()):
+        return None
+    return {**got, "ms": w.get("ms")}
+
+
+@durable.step
+async def serial_end(device_ids: list[str]) -> dict[str, Any]:
+    """Each chip's serial link counters at the run's end, however the phases ended. A chip that
+    doesn't answer gets {"error": ...}, never raised: a chip that stopped is the phases' to judge,
+    and this is a record, not a check."""
+    try:
+        connected = {d.id: d for d in await _connected(device_ids)}
+    except Exception as e:  # none connected
+        return {i: {"error": _evidence(e)} for i in device_ids}
+    out: dict[str, Any] = {}
+    for i in device_ids:
+        d = connected.get(i)
+        if d is None:
+            out[i] = {"error": "not connected"}
+            continue
+        try:
+            out[i] = serial_counters(strict_rules.window(await _info(d), time.time(), "end"))
+        except Exception as e:
+            out[i] = {"error": _evidence(e)}
+    return out
+
+
+def serial_record(
+    device_ids: list[str], loops: dict[str, list[dict[str, Any]]], end: dict[str, Any]
+) -> dict[str, Any]:
+    """Per chip, the serial link counters at the audio phase's start (its first json info read,
+    None if the run stopped before it) and at the run's end (``serial_end``). None for either:
+    the firmware doesn't report them, or nothing was read. Judged by the strict rule
+    ``serial_dropped`` over the loop windows: drops while the host read, never the boot log."""
+    return {
+        i: {
+            "audio_start": serial_counters(
+                next((w for w in loops.get(i) or [] if w.get("where") == "audio"), None)
+            ),
+            "end": end.get(i),
+        }
+        for i in device_ids
+    }
+
+
 LIMIT_OP = {"max": "max", "min": "min", "abs": "within ±"}  # a strict rule's kind of limit
 
 
@@ -2048,6 +2108,7 @@ async def hardware_checks(req: dict[str, Any]) -> dict[str, Any]:
                     }
                 if not _record_phase(report, name, res):
                     break
+        report["serial"] = serial_record(device_ids, loops, await serial_end(device_ids))
         if not report["rig_error"] and loops:
             report["strict"] = await strict(device_ids, loops)
             report["checks"] += strict_checks(report["strict"])

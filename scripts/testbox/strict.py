@@ -199,6 +199,33 @@ def text_lines(strict: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def _serial_at(c: dict[str, Any] | None) -> str:
+    if c is None:
+        return "n/a"
+    if c.get("error"):
+        return f"not read ({c['error']})"
+    return (
+        f"flaps {c.get('flaps')}, disconnects {c.get('disconnects')}, dropped "
+        f"{c.get('dropped')} B / {c.get('dropped_lines')} lines"
+    )
+
+
+def serial_lines(serial: dict[str, Any] | None) -> list[str]:
+    """The hardware checks' serial link counters per chip (blinky-server hardware_checks.serial_record;
+    blinky-firmware#317, since boot), the strict rule serial_dropped's context: "87DE9B58: audio start
+    flaps 2, disconnects 1, dropped 1520 B / 12 lines; end flaps 3, ...". n/a: the firmware doesn't
+    report them (before #317) or the run stopped before that read."""
+    out = []
+    for dev, rec in sorted((serial or {}).items()):
+        rec = rec or {}
+        start, end = rec.get("audio_start"), rec.get("end")
+        if start is None and end is None:
+            out.append(f"{str(dev)[:8]}: n/a (not reported)")
+            continue
+        out.append(f"{str(dev)[:8]}: audio start {_serial_at(start)}; end {_serial_at(end)}")
+    return out
+
+
 def readiness_text(got: dict[str, Any]) -> list[str]:
     """GET /api/test/strict-rules as plain text: each rule's mode and streak (dev.py status)."""
     n = got.get("ready_after")

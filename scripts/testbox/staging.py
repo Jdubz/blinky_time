@@ -857,6 +857,16 @@ def hw_lines(report: dict[str, Any]) -> list[str]:
     lines += check_table(report.get("checks") or [])
     for dev, meta in ((report.get("response") or {}).get("meta") or {}).items():
         lines.append(response_line(dev, meta))
+    ser = strict.serial_lines(report.get("serial"))
+    if ser:
+        lines += [
+            "",
+            "Serial link counters since boot (blinky-firmware#317; drops right after a flash are "
+            "the boot log, the port closed; `serial_dropped` below counts only drops while the "
+            "host read):",
+            "",
+            *(f"- {x}" for x in ser),
+        ]
     if report.get("strict"):
         lines += ["", *strict.md_lines(report["strict"])]
     return lines

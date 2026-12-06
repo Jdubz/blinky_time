@@ -56,7 +56,9 @@ log = logging.getLogger(__name__)
 # track, and test.staging, test.hardware-checks and test.dev-run end with a strict step.
 # 5: test.hardware-checks has no informational chips: one deploy of every chip (the box's
 # ESP32-S3 with its nRF52840), not the judged chips' and then a deploy of their own.
-SCHEMA_VERSION = "blinky-work-5"
+# 6: test.hardware-checks reads every chip's serial link counters after its phases (serial_end),
+# before its strict step.
+SCHEMA_VERSION = "blinky-work-6"
 DB_FILE = "work.sqlite"
 # A step that hasn't finished after this long while draining is a hung step, not a long one
 # (a track is at most a few minutes, a flash a few more): give up waiting, loudly. It runs

@@ -133,6 +133,21 @@ RULES: tuple[Rule, ...] = (
         "max",
         (),
     ),
+    # Serial output the firmware dropped while the host was reading (blinky-firmware#317:
+    # serialDropped in json info, bytes since boot): the growth between the run's own reads, so
+    # only while blinky-server had the port open and was reading. The boot log right after a
+    # flash, dropped while the port is closed for the deploy (~13 s), is in the first read's
+    # count and never in the growth. Firmware before #317: no data. Warn only, as every new rule
+    # starts (docs/DEV_LOOP.md).
+    Rule(
+        "serial_dropped",
+        "serial output the firmware dropped while the host read (serialDropped growth across "
+        "the run's reads)",
+        0.0,
+        "B",
+        "max",
+        (),
+    ),
     # The chip's detection latency against the rig's calibration (testing/detection_latency.py):
     # per track the music's check minus the measured lag, the median over the run's tracks that
     # caught kickR50 >= 0.5. Graded (owner, 2026-11-30: "a bit of variation is ok and we need
@@ -166,6 +181,16 @@ PACE_SLACK_BEATS = 2.0  # a beat either way at each end of the window is samplin
 RECORD_KEEP = 500  # lines of the run record kept
 
 ORDER = {FAILED: 3, WARNED: 2, PASS: 1, NO_DATA: 0}
+
+# A loop window's serial link counters and the json info field each is (blinky-firmware#317, both
+# chips; since boot): false "no host" readings the firmware absorbed, host disconnects it saw,
+# and the bytes and whole lines it dropped. Firmware before #317: None.
+SERIAL_FIELDS = {
+    "serial_flaps": "serialFlaps",
+    "serial_disconnects": "serialDisconnects",
+    "serial_dropped": "serialDropped",
+    "serial_dropped_lines": "serialDroppedLines",
+}
 
 
 def threshold(name: str) -> float:
@@ -227,6 +252,7 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "serial_wait_max_ms": info.get("serialWaitMaxMs"),
         "serial_high_water": info.get("serialHighWater"),
         "serial_stalls": info.get("serialStalls"),
+        **{k: info.get(f) for k, f in SERIAL_FIELDS.items()},
         # Did a late slot's render start late or run long? The frame clock's renders moved past
         # a slot already gone (the loop overran: started late) and render waits that timed out;
         # the longest render + show() since boot (ran long if it passed the lead); the audio
@@ -343,19 +369,30 @@ def _fps(windows: list[dict[str, Any]]) -> dict[str, Any]:
     return _row(rule, v, _within(rule, v), at=clock(w["t"]), where=w.get("where"), samples=len(got))
 
 
-def _growth(rule: Rule, key: str, windows: list[dict[str, Any]]) -> dict[str, Any]:
-    """A counter's growth summed over consecutive reads, skipping a pair across a reboot (the
-    counter restarts; the reboot itself is the blocking checks' to judge)."""
-    got = sorted(
+def _reads(windows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+    """The reads that report ``key``, in time order."""
+    return sorted(
         (w for w in windows if w.get(key) is not None and w.get("ms") is not None),
         key=lambda x: float(x["t"]),
     )
+
+
+def _summed(got: list[dict[str, Any]], key: str) -> int:
+    """A counter's growth summed over consecutive reads, skipping a pair across a reboot (the
+    counter restarts; the reboot itself is the blocking checks' to judge)."""
+    return sum(
+        max(0, int(b[key]) - int(a[key]))
+        for a, b in itertools.pairwise(got)
+        if int(b["ms"]) >= int(a["ms"])
+    )
+
+
+def _growth(rule: Rule, key: str, windows: list[dict[str, Any]]) -> dict[str, Any]:
+    """A counter's growth across the run (``_summed``)."""
+    got = _reads(windows, key)
     if len(got) < 2:
         return _row(rule, None, None, samples=len(got))
-    growth = 0
-    for a, b in itertools.pairwise(got):
-        if int(b["ms"]) >= int(a["ms"]):
-            growth += max(0, int(b[key]) - int(a[key]))
+    growth = _summed(got, key)
     return _row(
         rule,
         float(growth),
@@ -405,6 +442,23 @@ def _overruns(windows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _stream_dropped(windows: list[dict[str, Any]]) -> dict[str, Any]:
     return _growth(BY_NAME["stream_dropped"], "stream_dropped", windows)
+
+
+def _serial_dropped(windows: list[dict[str, Any]]) -> dict[str, Any]:
+    """serialDropped's growth (bytes), with the other serial counters' growth over the same reads
+    (not judged): the whole lines dropped, the false "no host" readings absorbed (``flaps``: rising
+    with nothing dropped is the link flapping while the host reads) and the disconnects seen."""
+    row = _growth(BY_NAME["serial_dropped"], "serial_dropped", windows)
+    if row["status"] == NO_DATA:
+        return row
+    for name, key in (
+        ("lines", "serial_dropped_lines"),
+        ("flaps", "serial_flaps"),
+        ("disconnects", "serial_disconnects"),
+    ):
+        got = _reads(windows, key)
+        row[name] = _summed(got, key) if len(got) >= 2 else None
+    return row
 
 
 # blinky-firmware PresentStats::Late, the order of json info's framesLateBy (#271).
@@ -560,6 +614,7 @@ def evaluate(
         _stream_dropped(windows),
         _frames_late(windows),
         _rs_cost(windows),
+        _serial_dropped(windows),
         *_music(music, pace),
         _detection(latency),
     ]
@@ -621,6 +676,7 @@ WINDOW_FIELDS = {
     "stream_dropped": "streamDropped",
     "frames_late": "framesLate",  # both chips' frame clocks (blinky-firmware#187, #200)
     "rhythm_signals_cost": "rsUs",  # blinky-firmware#258
+    "serial_dropped": "serialDropped",  # blinky-firmware#317
 }
 # The rules only the quality suite and ``dev.py test pace`` measure (music playing). The
 # hardware checks never read them, so no data there is expected, never a failure; a blocking
