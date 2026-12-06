@@ -127,7 +127,8 @@ RULES: tuple[Rule, ...] = (
     # no data. Warn only, as every new rule starts (docs/DEV_LOOP.md).
     Rule(
         "rhythm_signals_cost",
-        "RhythmSignals' mean time per spectral frame in every 5 s window (rsUs)",
+        "RhythmSignals' own mean time per spectral frame in every 5 s window: rsCleanUs where the chip counts "
+        "preemption (frames no interrupt landed in; blinky-firmware#320), else the wall rsUs",
         200.0,
         "us",
         "max",
@@ -403,13 +404,27 @@ def _growth(rule: Rule, key: str, windows: list[dict[str, Any]]) -> dict[str, An
     )
 
 
+def _rs_own_us(w: dict[str, Any]) -> float | None:
+    """A window's judged time: the rhythm code's own time where the chip counts preemption (rsCleanUs, the frames no
+    interrupt landed in; plan R6 is judged on own time, blinky-firmware COUPLED_RHYTHM_PLAN section 8), else the wall
+    rsUs (a chip without the counter, or firmware before #320). A window where every frame was preempted has no clean
+    frame to judge: its wall time counts."""
+    wall = w.get("rs_us")
+    clean, pct = w.get("rs_clean_us"), w.get("rs_int_pct")
+    if clean is not None and pct is not None and float(pct) < 100:
+        return float(clean)
+    return None if wall is None else float(wall)
+
+
 def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
     rule = BY_NAME["rhythm_signals_cost"]
-    got = [w for w in windows if w.get("rs_us") is not None]
+    got = [w for w in windows if _rs_own_us(w) is not None]
     if not got:
         return _row(rule, None, None, samples=0)
-    w = max(got, key=lambda x: float(x["rs_us"]))
-    v = float(w["rs_us"])
+    w = max(got, key=lambda x: _rs_own_us(x) or 0.0)
+    v = _rs_own_us(w)
+    assert v is not None
+    walls = [float(x["rs_us"]) for x in got if x.get("rs_us") is not None]
     return _row(
         rule,
         v,
@@ -418,11 +433,14 @@ def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
         where=w.get("where"),
         samples=len(got),
         bytes=w.get("rs_bytes"),
-        # the worst window's split by stage and the snare score's share, where reported (not judged)
+        # context, not judged: that window's wall time and preempted share, the worst wall window, the split by stage
+        # (wall and own) and the snare score's share
+        wall_us=None if w.get("rs_us") is None else float(w["rs_us"]),
+        wall_max_us=max(walls, default=None),
+        interrupted_pct=w.get("rs_int_pct"),
         stages=w.get("rs_stage_us"),
         clean_us=w.get("rs_clean_us"),
         stages_clean=w.get("rs_stage_clean_us"),
-        interrupted_pct=w.get("rs_int_pct"),
         sn_us=w.get("sn_us"),
         # the worst single frame over every window (not judged: a mean-per-frame budget), and where
         max_us=max(
