@@ -476,3 +476,16 @@ def test_every_run_keeps_its_longest_render_and_worst_audio_update() -> None:
     ]
     assert (row["render_max_ever_us"], row["update_max_us"]) == (6836, 3900)
     assert "rises" not in row
+
+
+def test_rhythm_signals_cost_carries_the_worst_windows_split() -> None:
+    """The worst window's per-site split and the snare score's share ride along (not judged); absent: None."""
+    r = rows(
+        [
+            {**win(T0), "rs_us": 40, "rs_stage_us": [5, 20, 5, 5, 5, 0, 0, 0], "sn_us": None},
+            {**win(T0 + 5), "rs_us": 90, "rs_stage_us": [5, 30, 5, 10, 15, 5, 0, 20], "sn_us": 20},
+        ]
+    )["rhythm_signals_cost"]
+    assert r["worst"] == 90.0 and r["stages"] == [5, 30, 5, 10, 15, 5, 0, 20] and r["sn_us"] == 20
+    old = rows([{**win(T0), "rs_us": 40}])["rhythm_signals_cost"]
+    assert old["stages"] is None and old["sn_us"] is None

@@ -205,6 +205,11 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "rs_us": info.get("rsUs"),
         "rs_max_us": info.get("rsMaxUs"),  # the window's worst frame (a cycle start, a decision)
         "rs_bytes": info.get("rsBytes"),
+        # Where that time goes (window means, us, in AudioTracker::RsStage order: the kick evidence's bands, pickers,
+        # kick evidence, decision, S3 + peakiness/trust, table, cycle choice, snare score; blinky-firmware#320) and the
+        # snare score's share (#315); earlier firmware: None.
+        "rs_stage_us": info.get("rsStageUs"),
+        "sn_us": info.get("snUs"),
         # Why each late slot was late, per kind since boot (LATE_KINDS order), and the render
         # timing at the last one; SerialOut's blocked writes (command replies and logs, on the
         # loop task). Firmware before blinky-firmware#271: None.
@@ -371,6 +376,9 @@ def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
         where=w.get("where"),
         samples=len(got),
         bytes=w.get("rs_bytes"),
+        # the worst window's split by stage and the snare score's share, where reported (not judged)
+        stages=w.get("rs_stage_us"),
+        sn_us=w.get("sn_us"),
         # the worst single frame over every window (not judged: a mean-per-frame budget), and where
         max_us=max(
             (float(x["rs_max_us"]) for x in got if x.get("rs_max_us") is not None), default=None
