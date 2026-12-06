@@ -947,6 +947,7 @@ def report_hw(res: dict[str, Any]) -> list[str]:
     for c in res.get("checks") or []:
         mark = HW_MARK.get(c["result"], c["result"])
         lines.append(f"  {c['phase']}/{c['name']} {c['device'][:8]}: {mark}: {c['evidence']}")
+    lines += [f"serial link {x}" for x in strict.serial_lines(res.get("serial"))]
     lines += strict.text_lines(res.get("strict"))
     if res.get("rig_error"):
         lines.append(f"hardware checks: RIG ERROR (no verdict on the firmware): {res['rig_error']}")

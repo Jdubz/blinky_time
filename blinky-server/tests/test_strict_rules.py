@@ -85,6 +85,8 @@ def test_the_table_is_the_release_gates_limits() -> None:
     }
     # New 2026-12-04, warn only: RhythmSignals' time per frame (blinky-firmware's plan R6 budget).
     assert got["rhythm_signals_cost"] == (200.0, "warn")
+    # New 2026-12-05, warn only: serial output dropped while the host read (blinky-firmware#317).
+    assert got["serial_dropped"] == (0.0, "warn")
     # Graded since 2026-11-30 (owner): warns past +-10 ms, blocks only past +-30 ms.
     assert got["detection_latency"] == (10.0, "block")
     assert {r.name: r.block_at for r in REAL_RULES if r.block_at is not None} == {

@@ -887,3 +887,121 @@ async def test_an_enrolled_chip_is_checked_as_its_registry_entry(
     got = await hc.boards.__wrapped__(["0123456789ABCDEF", "other"])  # type: ignore[attr-defined]
     assert got == {"0123456789ABCDEF": "testbox_grid", "other": "bench_chip"}
     assert got["0123456789ABCDEF"] in hc.BOARDS
+
+
+# -- the serial link counters (blinky-firmware#317) --------------------------------------------
+
+
+def _serial_info(ms: int, flaps: int, disc: int, dropped: int, lines: int) -> dict[str, Any]:
+    return {
+        "millis": ms,
+        # a healthy loop otherwise: the blocking window rules pass
+        "fps": 60.0,
+        "maxFrameMs": 12,
+        "audioOverruns": 0,
+        "streamDropped": 0,
+        "framesLate": 0,
+        "serialFlaps": flaps,
+        "serialDisconnects": disc,
+        "serialDropped": dropped,
+        "serialDroppedLines": lines,
+    }
+
+
+def _serial_rule(windows: list[dict[str, Any]]) -> dict[str, Any]:
+    return next(r for r in hc.strict_rules.evaluate(windows) if r["rule"] == "serial_dropped")
+
+
+def test_serial_dropped_counts_only_drops_while_the_host_read() -> None:
+    """The boot log dropped while the port was closed for the flash is in the first read's count,
+    never in the growth: a run that drops nothing after its first read passes, the flaps it
+    absorbed reported alongside."""
+    w = hc.strict_rules.window
+    ok = [
+        w(_serial_info(20_000, 1, 1, 1520, 12), 100.0, "upload"),
+        w(_serial_info(80_000, 2, 1, 1520, 12), 160.0, "audio"),
+        w(_serial_info(140_000, 4, 1, 1520, 12), 220.0, "interfaces"),
+    ]
+    r = _serial_rule(ok)
+    assert (r["status"], r["worst"], r["mode"]) == ("pass", 0.0, "warn")
+    assert (r["lines"], r["flaps"], r["disconnects"]) == (0, 3, 0)
+    assert r["where"] == "upload to interfaces"
+    # Dropped while the host read: a warning, never a failing check or a red verdict.
+    bad = [*ok, w(_serial_info(150_000, 4, 2, 1600, 13), 230.0, "interfaces")]
+    r = _serial_rule(bad)
+    assert (r["status"], r["worst"], r["lines"], r["disconnects"]) == ("warn", 80.0, 1, 1)
+    strict_ = hc.strict_rules.report({"grid": bad})
+    assert hc.strict_checks(strict_) == []
+    report = {"plan": ["upload"], "phases": [], "checks": [], "rig_error": None}
+    assert hc._record_phase(report, "upload", {"checks": []}) is True
+    assert hc.verdict({**report, "strict": strict_}) is True
+    # A reboot between two reads restarts the counters: that pair isn't growth.
+    rebooted = [*ok, w(_serial_info(3_000, 0, 0, 900, 7), 230.0, "interfaces")]
+    assert _serial_rule(rebooted)["worst"] == 0.0
+
+
+def test_firmware_without_the_serial_counters_is_not_applicable() -> None:
+    old = [
+        hc.strict_rules.window({"millis": 20_000}, 100.0, "upload"),
+        hc.strict_rules.window({"millis": 80_000}, 160.0, "audio"),
+    ]
+    r = _serial_rule(old)
+    assert r["status"] == "no data" and r["worst"] is None
+    strict_ = hc.strict_rules.report({"grid": old})
+    assert "serial_dropped" not in [x["rule"] for x in hc.strict_rules.unmeasured(strict_)]
+    assert not [c for c in hc.strict_checks(strict_) if c["name"] == "serial_dropped"]
+    assert hc.serial_counters(old[1]) is None
+    rec = hc.serial_record(["grid"], {"grid": old}, {"grid": None})
+    assert rec == {"grid": {"audio_start": None, "end": None}}
+
+
+async def test_the_record_keeps_each_chips_counters_at_the_audio_start_and_the_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def connected(ids: list[str]) -> list[Any]:
+        return [SimpleNamespace(id=i) for i in ("grid", "s3", "old")]  # "gone" crashed
+
+    async def info(d: Any) -> dict[str, Any]:
+        if d.id == "s3":
+            raise TimeoutError("json info: no reply in 20 s")
+        if d.id == "old":
+            return {"millis": 300_000}
+        return _serial_info(300_000, 5, 1, 1520, 12)
+
+    monkeypatch.setattr(hc, "_connected", connected)
+    monkeypatch.setattr(hc, "_info", info)
+    ids = ["grid", "s3", "old", "gone"]
+    end = await hc.serial_end.__wrapped__(ids)  # type: ignore[attr-defined]
+    assert end["grid"] == {
+        "flaps": 5,
+        "disconnects": 1,
+        "dropped": 1520,
+        "dropped_lines": 12,
+        "ms": 300_000,
+    }
+    assert end["s3"] == {"error": "TimeoutError: json info: no reply in 20 s"}
+    assert end["old"] is None and end["gone"] == {"error": "not connected"}
+    loops = {
+        "grid": [
+            hc.strict_rules.window(_serial_info(20_000, 1, 1, 1520, 12), 100.0, "upload"),
+            hc.strict_rules.window(_serial_info(80_000, 2, 1, 1520, 12), 160.0, "audio"),
+            hc.strict_rules.window(_serial_info(90_000, 3, 1, 1520, 12), 170.0, "audio"),
+        ]
+    }
+    rec = hc.serial_record(ids, loops, end)
+    assert rec["grid"]["audio_start"] == {
+        "flaps": 2,
+        "disconnects": 1,
+        "dropped": 1520,
+        "dropped_lines": 12,
+        "ms": 80_000,
+    }
+    assert rec["grid"]["end"] == end["grid"]
+    assert rec["gone"] == {"audio_start": None, "end": {"error": "not connected"}}
+
+    async def none_connected(ids: list[str]) -> list[Any]:
+        raise RuntimeError("no connected devices")
+
+    monkeypatch.setattr(hc, "_connected", none_connected)
+    got = await hc.serial_end.__wrapped__(["grid"])  # type: ignore[attr-defined]
+    assert got == {"grid": {"error": "RuntimeError: no connected devices"}}
