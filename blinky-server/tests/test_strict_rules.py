@@ -533,3 +533,44 @@ def test_rhythm_signals_cost_judges_own_time_with_the_wall_as_context() -> None:
     assert s3["worst"] == 201.0 and s3["status"] == strict_rules.WARNED
     all_preempted = rows([{**win(T0), "rs_us": 250, "rs_clean_us": 90, "rs_int_pct": 100}])
     assert all_preempted["rhythm_signals_cost"]["worst"] == 250.0
+
+
+def test_rhythm_signals_cost_judges_own_time_only_on_mostly_clean_windows() -> None:
+    """Own time is judged only where at least half the window's frames were clean (rsCleanPct, or 100 - rsIntPct from
+    older firmware); a mostly preempted window, or one whose own time the firmware couldn't estimate (rsCleanUs null),
+    is judged on its wall time."""
+    half = rows(
+        [{**win(T0), "rs_us": 250, "rs_clean_us": 120, "rs_int_pct": 50, "rs_clean_pct": 50}]
+    )
+    r = half["rhythm_signals_cost"]
+    assert r["worst"] == 120.0 and r["own_judged"] is True and r["clean_pct"] == 50.0
+    mostly = rows(
+        [{**win(T0), "rs_us": 250, "rs_clean_us": 120, "rs_int_pct": 51, "rs_clean_pct": 49}]
+    )
+    r = mostly["rhythm_signals_cost"]
+    assert r["worst"] == 250.0 and r["own_judged"] is False and r["status"] == strict_rules.WARNED
+    older = rows([{**win(T0), "rs_us": 250, "rs_clean_us": 120, "rs_int_pct": 60}])[
+        "rhythm_signals_cost"
+    ]
+    assert older["worst"] == 250.0 and older["clean_pct"] == 40.0
+    unknown = rows(
+        [{**win(T0), "rs_us": 190, "rs_clean_us": None, "rs_int_pct": 10, "rs_clean_pct": 90}]
+    )
+    assert unknown["rhythm_signals_cost"]["worst"] == 190.0
+    # The worst window is chosen on the judged values: a mostly preempted window's wall can be the worst.
+    mixed = rows(
+        [
+            {**win(T0), "rs_us": 260, "rs_clean_us": 150, "rs_int_pct": 20, "rs_clean_pct": 80},
+            {**win(T0 + 5), "rs_us": 180, "rs_clean_us": 60, "rs_int_pct": 70, "rs_clean_pct": 30},
+        ]
+    )["rhythm_signals_cost"]
+    assert mixed["worst"] == 180.0 and mixed["own_judged"] is False
+
+
+def test_rhythm_signals_cost_carries_the_profile_bytes() -> None:
+    """rsProfBytes (the cost profile's own state, apart from rsBytes) rides along; older firmware: None."""
+    r = rows([{**win(T0), "rs_us": 100, "rs_bytes": 4060, "rs_prof_bytes": 509}])[
+        "rhythm_signals_cost"
+    ]
+    assert r["bytes"] == 4060 and r["prof_bytes"] == 509
+    assert rows([{**win(T0), "rs_us": 100}])["rhythm_signals_cost"]["prof_bytes"] is None
