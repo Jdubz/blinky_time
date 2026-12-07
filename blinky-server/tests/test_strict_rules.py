@@ -89,6 +89,8 @@ def test_the_table_is_the_release_gates_limits() -> None:
     # Serial output dropped while the host read (blinky-firmware#317): warn from 2026-12-05,
     # blocking since 2026-12-07 (owner, after #587).
     assert got["serial_dropped"] == (0.0, "block")
+    # New 2026-12-07, warn only: the loop task's least free stack (blinky-firmware#375's crash loop).
+    assert got["loop_stack_free"] == (1024.0, "warn")
     # Graded since 2026-11-30 (owner): warns past +-10 ms, blocks only past +-30 ms.
     assert got["detection_latency"] == (10.0, "block")
     assert {r.name: r.block_at for r in REAL_RULES if r.block_at is not None} == {
@@ -168,6 +170,39 @@ async def test_a_reconnected_protocol_still_records_alerts() -> None:
 
 
 # -- the other rules ---------------------------------------------------------------------------
+
+
+def test_loop_stack_free_is_the_least_over_the_reads_and_warns_below_1_kb() -> None:
+    """The loop task's least free stack (json info loopStackFree): the lowest read is the value,
+    read where and when; below 1024 B warns, never fails (warn mode); firmware without the field
+    (or a null: setup() didn't capture the loop task) has no data."""
+
+    def stack(t: float, free: int | None, where: str = "health") -> dict[str, Any]:
+        info = {"millis": int((t - T0) * 1000 + 60_000), "fps": 60.0, "loopStackFree": free}
+        return strict_rules.window(info, t, where)
+
+    # The box's reads of blinky-firmware#362's head: 1756 B on the nRF52840.
+    ok = rows([stack(T0, 1812, "upload"), stack(T0 + 5, 1756, "audio"), stack(T0 + 9, 1780)])
+    r = ok["loop_stack_free"]
+    assert (r["status"], r["worst"], r["unit"], r["worst_is"]) == ("pass", 1756.0, "B", "min")
+    assert (r["where"], r["at"], r["samples"]) == ("audio", strict_rules.clock(T0 + 5), 3)
+    # The minimum across the reads, wherever it falls (a reboot between reads starts the mark
+    # again; both boots' reads count).
+    low = rows([stack(T0, 1700, "upload"), stack(T0 + 5, 828, "audio"), stack(T0 + 9, 1600)])
+    r = low["loop_stack_free"]
+    assert (r["status"], r["worst"], r["where"]) == ("warn", 828.0, "audio")
+    # At the floor passes; a byte under warns.
+    assert rows([stack(T0, 1024)])["loop_stack_free"]["status"] == "pass"
+    assert rows([stack(T0, 1023)])["loop_stack_free"]["status"] == "warn"
+    # Firmware before the field, or a null: no data, and reads without it don't count.
+    assert rows([win(T0), win(T0 + 4)])["loop_stack_free"]["status"] == strict_rules.NO_DATA
+    assert rows([stack(T0, None)])["loop_stack_free"]["status"] == strict_rules.NO_DATA
+    mixed = rows([win(T0), stack(T0 + 4, 1900)])["loop_stack_free"]
+    assert (mixed["worst"], mixed["samples"]) == (1900.0, 1)
+    # Per chip: the summary names the chip with the least.
+    rep = strict_rules.report({"nrf": [stack(T0, 1756)], "s3": [stack(T0, 5220)]})
+    summary = next(x for x in rep["rules"] if x["rule"] == "loop_stack_free")
+    assert (summary["device"], summary["worst"]) == ("nrf", 1756.0)
 
 
 def test_stream_dropped_counts_skipped_lines_and_needs_the_field() -> None:

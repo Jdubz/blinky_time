@@ -150,6 +150,30 @@ RULES: tuple[Rule, ...] = (
         (),
         BLOCK,
     ),
+    # The loop task's least free stack (json info loopStackFree: FreeRTOS's high-water mark x the
+    # word size, so bytes on both chips; since boot), the smallest over the run's reads. A stack
+    # overflow on the loop task is a crash loop (blinky-firmware#375's head dropped USB three times
+    # in ~45 s and went to its bootloader). The loop stacks are 4 KB (nRF52840) and 8 KB (ESP32-S3).
+    # The floor, 1 KB: every json info the box read from 2026-11-24 to 2026-12-07 (the
+    # loop_stack_free_bytes metric) held 1348-2192 B on the nRF52840 and 3788-5516 B on the S3, so
+    # no build seen would warn, except S3 reads of 382 and 828 B on 2026-11-27/28, while its
+    # tracker still ran on the loop task: it catches both (512 B would pass the 828, 90% of the
+    # stack used). A high-water mark only covers the paths the run took, so the floor leaves room
+    # for what it didn't: an exception frame with FPU state (104 B on the nRF52840's Cortex-M4F)
+    # and the context switch's save (~100 B) at a deeper point, FreeRTOS's overflow check (the
+    # last 16 words, 64 B), and one more buffer the size of the largest the loop already keeps on
+    # its stack (SerialConsole's 768 B line buffer).
+    # Firmware without the field (or loopStackFree null: setup() didn't capture the loop task):
+    # no data. Warn only, as every new rule starts (docs/DEV_LOOP.md).
+    Rule(
+        "loop_stack_free",
+        "least free loop-task stack over the run's reads (loopStackFree, the high-water mark since "
+        "boot)",
+        1024.0,
+        "B",
+        "min",
+        (),
+    ),
     # The chip's detection latency against the rig's calibration (testing/detection_latency.py):
     # per track the music's check minus the measured lag, the median over the run's tracks that
     # caught kickR50 >= 0.5. Graded (owner, 2026-11-30: "a bit of variation is ok and we need
@@ -271,6 +295,8 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "render_lead_us": info.get("renderLeadUs"),
         "update_max_us": info.get("updateMaxUs"),
         "frame_max_us": info.get("frameMaxUs"),
+        # The loop task's least free stack since boot, bytes (strict rule loop_stack_free).
+        "loop_stack_free": info.get("loopStackFree"),
         "where": where,
     }
     span = window_span(info, t)
@@ -599,6 +625,19 @@ def _frames_late(windows: list[dict[str, Any]]) -> dict[str, Any]:
     return row
 
 
+def _loop_stack_free(windows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The least free loop-task stack over the reads: each read is already a minimum since boot,
+    so the lowest read is the run's (a reboot between reads starts the mark again, and both
+    boots' reads count)."""
+    rule = BY_NAME["loop_stack_free"]
+    got = [w for w in windows if w.get("loop_stack_free") is not None]
+    if not got:
+        return _row(rule, None, None, samples=0)
+    w = min(got, key=lambda x: float(x["loop_stack_free"]))
+    v = float(w["loop_stack_free"])
+    return _row(rule, v, _within(rule, v), at=clock(w["t"]), where=w.get("where"), samples=len(got))
+
+
 def _music(music: dict[str, Any] | None, pace: dict[str, Any] | None) -> list[dict[str, Any]]:
     out = []
     level = (music or {}).get("level_mean")
@@ -661,6 +700,7 @@ def evaluate(
         _frames_late(windows),
         _rs_cost(windows),
         _serial_dropped(windows),
+        _loop_stack_free(windows),
         *_music(music, pace),
         _detection(latency),
     ]
@@ -723,6 +763,7 @@ WINDOW_FIELDS = {
     "frames_late": "framesLate",  # both chips' frame clocks (blinky-firmware#187, #200)
     "rhythm_signals_cost": "rsUs",  # blinky-firmware#258
     "serial_dropped": "serialDropped",  # blinky-firmware#317
+    "loop_stack_free": "loopStackFree",  # blinky-firmware#186, #187
 }
 # The rules only the quality suite and ``dev.py test pace`` measure (music playing). The
 # hardware checks never read them, so no data there is expected, never a failure; a blocking
