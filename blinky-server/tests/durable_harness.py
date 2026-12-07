@@ -236,6 +236,7 @@ async def fake_info(device_id: str) -> dict[str, Any]:
         "serialDroppedLines": 0,
         "serialFlaps": 0,
         "serialDisconnects": 0,
+        "loopStackFree": 1756,  # strict rule loop_stack_free (warn): passes, as on the box
     }
 
 
@@ -382,6 +383,7 @@ async def hw_info(device: Any) -> dict[str, Any]:
         "serialDroppedLines": 0,
         "serialFlaps": 0,
         "serialDisconnects": 0,
+        "loopStackFree": 5220 if s3 else 1756,  # the box's chips (strict rule loop_stack_free)
         "audioSamplesLost": 0,
         "device": {
             "id": device.device_type,

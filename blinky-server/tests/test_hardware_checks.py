@@ -958,6 +958,60 @@ def test_firmware_without_the_serial_counters_is_unmeasured() -> None:
     assert rec == {"grid": {"audio_start": None, "end": None}}
 
 
+# -- the loop task's stack margin (strict rule loop_stack_free, warn) ------------------------------
+
+
+def _stack_rule(windows: list[dict[str, Any]]) -> dict[str, Any]:
+    return next(r for r in hc.strict_rules.evaluate(windows) if r["rule"] == "loop_stack_free")
+
+
+def _stack_run(*free: int | None) -> list[dict[str, Any]]:
+    """The phases' reads of one chip, a healthy loop otherwise, each with its loopStackFree
+    (None: firmware without the field)."""
+    where = ("upload", "audio", "after the response stream", "interfaces")
+    out = []
+    for i, f in enumerate(free):
+        info = _serial_info(20_000 + 60_000 * i, 0, 0, 1520, 12)
+        if f is not None:
+            info["loopStackFree"] = f
+        out.append(hc.strict_rules.window(info, 100.0 + 60 * i, where[i]))
+    return out
+
+
+def test_loop_stack_free_warns_below_the_floor_and_never_fails_the_run() -> None:
+    """The least loopStackFree over the phases' reads, per chip: the nRF52840's 1756 B and the
+    ESP32-S3's 5220 B (blinky-firmware#362's head on the box) pass; below 1024 B warns, in the
+    report, never as a failing check or a red verdict while the rule is warn."""
+    report = {"plan": ["upload"], "phases": [], "checks": [], "rig_error": None}
+    assert hc._record_phase(report, "upload", {"checks": []}) is True
+    ok = hc.strict_rules.report(
+        {"grid": _stack_run(1812, 1756, 1780, 1756), "s3": _stack_run(5292, 5220, 5220, 5252)}
+    )
+    r = next(x for x in ok["rules"] if x["rule"] == "loop_stack_free")
+    assert (r["status"], r["worst"], r["device"], r["where"]) == ("pass", 1756.0, "grid", "audio")
+    assert hc.strict_checks(ok) == [] and hc.verdict({**report, "strict": ok}) is True
+    # The minimum across the reads: one low read anywhere in the run is the value.
+    low = _stack_run(1812, 1756, 900, 1100)
+    r = _stack_rule(low)
+    assert (r["status"], r["worst"], r["mode"]) == ("warn", 900.0, "warn")
+    assert r["where"] == "after the response stream" and r["samples"] == 4
+    warned = hc.strict_rules.report({"grid": low})
+    assert [x["rule"] for x in hc.strict_rules.warnings(warned)] == ["loop_stack_free"]
+    assert hc.strict_checks(warned) == [] and hc.verdict({**report, "strict": warned}) is True
+
+
+def test_firmware_without_loop_stack_free_has_no_data_and_passes() -> None:
+    """Firmware that doesn't report loopStackFree gives no data: n/a while the rule warns, never
+    unmeasured (a failing check is only for a blocking rule)."""
+    old = _stack_run(None, None, None)
+    r = _stack_rule(old)
+    assert (r["status"], r["worst"], r["samples"]) == ("no data", None, 0)
+    strict_ = hc.strict_rules.report({"grid": old})
+    assert "loop_stack_free" not in [x["rule"] for x in hc.strict_rules.unmeasured(strict_)]
+    assert hc.strict_checks(strict_) == []
+    assert hc.strict_rules.WINDOW_FIELDS["loop_stack_free"] == "loopStackFree"
+
+
 async def test_the_record_keeps_each_chips_counters_at_the_audio_start_and_the_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
