@@ -128,7 +128,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         "rhythm_signals_cost",
         "RhythmSignals' own mean time per spectral frame in every 5 s window: rsCleanUs where the chip counts "
-        "preemption (frames no interrupt landed in; blinky-firmware#320), else the wall rsUs",
+        "preemption (blinky-firmware#320) and at least half the window's frames were clean, else the wall rsUs",
         200.0,
         "us",
         "max",
@@ -235,11 +235,16 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         # kick evidence, decision, S3 + peakiness/trust, table, cycle choice, snare score; blinky-firmware#320) and the
         # snare score's share (#315); earlier firmware: None.
         "rs_stage_us": info.get("rsStageUs"),
-        # The same over the frames no interrupt landed in (the code's own time), per stage, and the share of frames
-        # one did (blinky-firmware#320; null on a chip without an exception counter).
+        # The code's own time (each stage's clean mean per call x its calls per frame since the fix of the
+        # blinky-firmware#320 review; the clean-frame mean before), per stage (null where a stage that ran had no
+        # clean span: then the total is null too), and the shares of frames an interrupt landed in / none did (null on
+        # a chip without an exception counter; rsCleanPct only on firmware with the fix).
         "rs_clean_us": info.get("rsCleanUs"),
         "rs_stage_clean_us": info.get("rsStageCleanUs"),
         "rs_int_pct": info.get("rsIntPct"),
+        "rs_clean_pct": info.get("rsCleanPct"),
+        # The cost profile's own state, bytes, apart from rsBytes (the fix of the blinky-firmware#320 review).
+        "rs_prof_bytes": info.get("rsProfBytes"),
         "sn_us": info.get("snUs"),
         # Why each late slot was late, per kind since boot (LATE_KINDS order), and the render
         # timing at the last one; SerialOut's blocked writes (command replies and logs, on the
@@ -404,16 +409,35 @@ def _growth(rule: Rule, key: str, windows: list[dict[str, Any]]) -> dict[str, An
     )
 
 
+# The share of a window's frames no interrupt landed in below which its own time isn't judged (the wall is): too few
+# clean spans for a stage's clean mean per call to stand for its calls.
+RS_MIN_CLEAN_PCT = 50.0
+
+
+def _rs_clean_pct(w: dict[str, Any]) -> float | None:
+    """The window's share of frames no interrupt landed in: rsCleanPct, or 100 - rsIntPct from firmware before it;
+    None where the chip doesn't count preemption."""
+    if w.get("rs_clean_pct") is not None:
+        return float(w["rs_clean_pct"])
+    if w.get("rs_int_pct") is not None:
+        return 100.0 - float(w["rs_int_pct"])
+    return None
+
+
 def _rs_own_us(w: dict[str, Any]) -> float | None:
-    """A window's judged time: the rhythm code's own time where the chip counts preemption (rsCleanUs, the frames no
-    interrupt landed in; plan R6 is judged on own time, blinky-firmware COUPLED_RHYTHM_PLAN section 8), else the wall
-    rsUs (a chip without the counter, or firmware before #320). A window where every frame was preempted has no clean
-    frame to judge: its wall time counts."""
+    """A window's judged time: the rhythm code's own time (rsCleanUs; plan R6 is judged on own time, blinky-firmware
+    COUPLED_RHYTHM_PLAN section 8) where the chip counts preemption and at least RS_MIN_CLEAN_PCT of the window's frames
+    were clean, else the wall rsUs: a chip without the counter, firmware before #320, a window mostly preempted, or one
+    whose own time the firmware couldn't estimate (rsCleanUs null: a stage that ran was never clean)."""
+    if _rs_judges_own(w):
+        return float(w["rs_clean_us"])
     wall = w.get("rs_us")
-    clean, pct = w.get("rs_clean_us"), w.get("rs_int_pct")
-    if clean is not None and pct is not None and float(pct) < 100:
-        return float(clean)
     return None if wall is None else float(wall)
+
+
+def _rs_judges_own(w: dict[str, Any]) -> bool:
+    pct = _rs_clean_pct(w)
+    return w.get("rs_clean_us") is not None and pct is not None and pct >= RS_MIN_CLEAN_PCT
 
 
 def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -438,6 +462,9 @@ def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
         wall_us=None if w.get("rs_us") is None else float(w["rs_us"]),
         wall_max_us=max(walls, default=None),
         interrupted_pct=w.get("rs_int_pct"),
+        clean_pct=_rs_clean_pct(w),
+        own_judged=_rs_judges_own(w),
+        prof_bytes=w.get("rs_prof_bytes"),
         stages=w.get("rs_stage_us"),
         clean_us=w.get("rs_clean_us"),
         stages_clean=w.get("rs_stage_clean_us"),
