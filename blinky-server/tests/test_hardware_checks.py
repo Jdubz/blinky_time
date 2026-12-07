@@ -923,24 +923,28 @@ def test_serial_dropped_counts_only_drops_while_the_host_read() -> None:
         w(_serial_info(140_000, 4, 1, 1520, 12), 220.0, "interfaces"),
     ]
     r = _serial_rule(ok)
-    assert (r["status"], r["worst"], r["mode"]) == ("pass", 0.0, "warn")
+    assert (r["status"], r["worst"], r["mode"]) == ("pass", 0.0, "block")
     assert (r["lines"], r["flaps"], r["disconnects"]) == (0, 3, 0)
     assert r["where"] == "upload to interfaces"
-    # Dropped while the host read: a warning, never a failing check or a red verdict.
+    # Dropped while the host read: blocking since 2026-12-07 (owner, #587), a failing check
+    # and a red verdict.
     bad = [*ok, w(_serial_info(150_000, 4, 2, 1600, 13), 230.0, "interfaces")]
     r = _serial_rule(bad)
-    assert (r["status"], r["worst"], r["lines"], r["disconnects"]) == ("warn", 80.0, 1, 1)
+    assert (r["status"], r["worst"], r["lines"], r["disconnects"]) == ("fail", 80.0, 1, 1)
     strict_ = hc.strict_rules.report({"grid": bad})
-    assert hc.strict_checks(strict_) == []
+    assert [c["name"] for c in hc.strict_checks(strict_)] == ["serial_dropped"]
     report = {"plan": ["upload"], "phases": [], "checks": [], "rig_error": None}
     assert hc._record_phase(report, "upload", {"checks": []}) is True
-    assert hc.verdict({**report, "strict": strict_}) is True
+    assert hc.verdict({**report, "strict": strict_}) is False
     # A reboot between two reads restarts the counters: that pair isn't growth.
     rebooted = [*ok, w(_serial_info(3_000, 0, 0, 900, 7), 230.0, "interfaces")]
     assert _serial_rule(rebooted)["worst"] == 0.0
 
 
-def test_firmware_without_the_serial_counters_is_not_applicable() -> None:
+def test_firmware_without_the_serial_counters_is_unmeasured() -> None:
+    """Blocking since 2026-12-07: a chip that doesn't report serialDropped (firmware before
+    blinky-firmware#317, or one that stopped reporting it) fails as unmeasured, like every
+    blocking window rule (No Silent Fallbacks); the record still shows n/a."""
     old = [
         hc.strict_rules.window({"millis": 20_000}, 100.0, "upload"),
         hc.strict_rules.window({"millis": 80_000}, 160.0, "audio"),
@@ -948,8 +952,7 @@ def test_firmware_without_the_serial_counters_is_not_applicable() -> None:
     r = _serial_rule(old)
     assert r["status"] == "no data" and r["worst"] is None
     strict_ = hc.strict_rules.report({"grid": old})
-    assert "serial_dropped" not in [x["rule"] for x in hc.strict_rules.unmeasured(strict_)]
-    assert not [c for c in hc.strict_checks(strict_) if c["name"] == "serial_dropped"]
+    assert "serial_dropped" in [x["rule"] for x in hc.strict_rules.unmeasured(strict_)]
     assert hc.serial_counters(old[1]) is None
     rec = hc.serial_record(["grid"], {"grid": old}, {"grid": None})
     assert rec == {"grid": {"audio_start": None, "end": None}}

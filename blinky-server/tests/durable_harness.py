@@ -232,6 +232,10 @@ async def fake_info(device_id: str) -> dict[str, Any]:
         "streamDropped": 0,
         "frameClockHz": 60,
         "framesLate": 0,
+        "serialDropped": 0,  # blocking since 2026-12-07: the chip must report it
+        "serialDroppedLines": 0,
+        "serialFlaps": 0,
+        "serialDisconnects": 0,
     }
 
 
@@ -374,6 +378,10 @@ async def hw_info(device: Any) -> dict[str, Any]:
         "streamDropped": 0,
         "frameClockHz": 60,
         "framesLate": 0,
+        "serialDropped": 0,
+        "serialDroppedLines": 0,
+        "serialFlaps": 0,
+        "serialDisconnects": 0,
         "audioSamplesLost": 0,
         "device": {
             "id": device.device_type,

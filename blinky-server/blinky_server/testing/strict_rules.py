@@ -138,8 +138,8 @@ RULES: tuple[Rule, ...] = (
     # serialDropped in json info, bytes since boot): the growth between the run's own reads, so
     # only while blinky-server had the port open and was reading. The boot log right after a
     # flash, dropped while the port is closed for the deploy (~13 s), is in the first read's
-    # count and never in the growth. Firmware before #317: no data. Warn only, as every new rule
-    # starts (docs/DEV_LOOP.md).
+    # count and never in the growth. Firmware before #317: no data. Blocking since 2026-12-07
+    # (owner, after blinky_time#587: 10 builds passed with no warning).
     Rule(
         "serial_dropped",
         "serial output the firmware dropped while the host read (serialDropped growth across "
@@ -148,6 +148,7 @@ RULES: tuple[Rule, ...] = (
         "B",
         "max",
         (),
+        BLOCK,
     ),
     # The chip's detection latency against the rig's calibration (testing/detection_latency.py):
     # per track the music's check minus the measured lag, the median over the run's tracks that
