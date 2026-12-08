@@ -216,8 +216,160 @@ def main() -> None:
           "must fail: the comparison catches a save that moved an existing hit 0.1 ms")
     check(not unchanged(orig_rows, orig_rows[:-1] + [new_row], [new_row]), "must fail: and one that dropped a hit")
     check(not errors, "no page errors" + ("" if not errors else ": " + " | ".join(errors[:5])))
+    snapping(args)
     print("browser grid: all checks passed")
 
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Where a hit lands, the way a person places one (the owner, 2026-12-08: "when I try to create a kick anywhere
+# besides the beginning of a bar it lands on the beginning of the bar"). Real double-clicks in the kick lane and
+# K with the mouse over it, on a 16th mid-bar, on beats 2-4 and between 16ths, at three zooms, on a reviewed
+# track ("grid: from your labels") and an automatic one, with no saved settings and with the settings older
+# builds saved. Attack snap on, as the owner has it. A kick must land on the 16th nearest where it was pointed
+# (on its line, or where pointed, each give or take the attack beside it): never on another line.
+PREF_KEY = "drumReviewer.prefs.v1"
+OLD_PREFS = {
+    "no saved settings": None,
+    "settings saved before the grid menu (#563)": {"rate": "1", "follow": True, "snap-grid": True, "snap-add": True,
+                                                   "snap-ref": "attack", "show-grid": True},
+    "settings saved with the grid menu at 1/4 (#563-#597)": {"rate": "1", "follow": True, "grid-div": "4", "snap-add": True,
+                                                             "snap-ref": "attack", "show-grid": True},
+}
+ATTACK = 0.0151  # the attack snap's reach, at most (s)
+# Every line drawn behind the lanes, during one redraw: its x and how bright (the grid's colour only).
+DRAWN = """() => {
+  const out = [], proto = CanvasRenderingContext2D.prototype, mt = proto.moveTo, top = LANE.wave.y;
+  proto.moveTo = function (x, y) { if (y === top && String(this.strokeStyle).startsWith('rgba(200, 210, 255')) out.push(x); return mt.call(this, x, y); };
+  try { drawMain(); } finally { proto.moveTo = mt; }
+  return out;
+}"""
+
+
+def snapping(args) -> None:
+    tracks = {t["stem"]: t for t in get(args.api, "/api/tracks")["tracks"]}
+    reviewed = next(s for s in ("dnb-liquid-jungle", "trance-party", *tracks) if s in tracks and s != STEM and tracks[s]["complete"])
+    auto = next(s for s in ("breakbeat-drive", *tracks) if s in tracks and not tracks[s]["complete"])
+    fails: list[str] = []
+
+    def soft(cond: bool, what: str) -> None:
+        print(("ok   " if cond else "FAIL ") + what, flush=True)
+        if not cond:
+            fails.append(what)
+
+    errors: list[str] = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
+
+        def person(stem: str, prefs):
+            ctx = browser.new_context(viewport={"width": 1400, "height": 900})
+            init = f"localStorage.setItem({HELP_SEEN!r}, '1');"
+            if prefs is not None:
+                init += f"localStorage.setItem({PREF_KEY!r}, {json.dumps(json.dumps(prefs))});"
+            ctx.add_init_script(init)
+            page = ctx.new_page()
+            page.on("pageerror", lambda e: errors.append(f"{stem}: {e}"))
+            page.goto(f"{args.page}#{stem}")
+            page.wait_for_function("typeof S !== 'undefined' && S.meta !== null && S.duration > 0 && !!S.ana", timeout=120000)
+            return page
+
+        def place_kicks(pg, label: str, positions, bar_no: int, dur: float, key: bool) -> None:
+            """Kicks at 16th positions of one bar (fractions: between 16ths), each by a real double-click or K."""
+            g = pg.evaluate("trackGrid()")
+            st, bar = g["beat_s"] / 4, g["beat_s"] * g["slots_per_bar"] / 4
+            b0 = g["origin_s"] + bar_no * bar
+            # the bar's own kicks off first, so every kick placed is a new one
+            pg.evaluate(f"edit(() => {{ S.onsets = S.onsets.filter(o => o.type !== 'kick' || o.time < {b0 - st} || o.time > {b0 + bar + st}); S.sel.clear(); }})")
+            box = pg.locator("#overlay").bounding_box()
+            ky = round(box["y"] + pg.evaluate("LANE.kick.y + LANE.kick.h / 2"))
+            for pos in positions:
+                t = b0 + pos * st
+                pg.evaluate(f"setView({t} - {dur} * 0.4, {dur})")
+                cx = round(box["x"] + pg.evaluate(f"t2x({t})"))
+                aim = pg.evaluate(f"x2t({cx} - {box['x']})")  # the time under the pixel actually clicked
+                k = round((aim - g["origin_s"]) / st)
+                line = g["origin_s"] + k * st
+                n0 = pg.evaluate("S.onsets.length")
+                if key:
+                    pg.mouse.move(cx, ky)
+                    pg.focus("#overlay")
+                    pg.keyboard.press("k")
+                else:
+                    pg.mouse.dblclick(cx, ky)
+                got = pg.evaluate("(() => { const o = S.onsets.find(o => S.sel.has(o.id)); return o ? { time: o.time, type: o.type } : null; })()")
+                n1 = pg.evaluate("S.onsets.length")
+                r = got["time"] if got else float("nan")
+                kr = round((r - g["origin_s"]) / st) if got else None
+                ok = (n1 == n0 + 1 and got["type"] == "kick" and kr == k
+                      and (abs(r - line) <= ATTACK or abs(r - aim) <= ATTACK))
+                how = "K" if key else "double-click"
+                soft(ok, f"{label}, {dur:g} s view, {how} at 16th {pos:g} of bar {bar_no + 1}: lands on 16th "
+                         f"{kr - round((b0 - g['origin_s']) / st) if kr is not None else None} "
+                         f"({r:.4f} s, aimed {aim:.4f} s, its 16th {line:.4f} s)")
+
+        for prefs_name, prefs in OLD_PREFS.items():
+            for stem in (reviewed, auto):
+                pg = person(stem, prefs)
+                src = pg.evaluate("trackGrid().source")
+                label = f"{stem} (grid {src}, {prefs_name}, menu {pg.evaluate('document.getElementById(\"grid-div\").value')!r})"
+                nbars = int(pg.evaluate("(() => { const g = trackGrid(); return Math.floor((S.duration - g.origin_s) / (g.beat_s * g.slots_per_bar / 4)); })()"))
+                bar_no = nbars // 3
+                for dur in (2.0, 6.0, 20.0):
+                    for key in (False, True):
+                        place_kicks(pg, label, (2, 4, 6, 8, 10, 12, 13), bar_no, dur, key)
+                        place_kicks(pg, label, (2.3, 6.4, 9.7, 13.35), bar_no + 1, dur, key)
+                        bar_no += 2
+                # What's drawn is what's snapped to: every line drawn behind the lanes is a line of the grid the
+                # menu picks (here, at a view where every line of it shows).
+                g = pg.evaluate("trackGrid()")
+                pg.evaluate(f"setView({g['origin_s'] + bar_no * g['beat_s'] * 4}, 2)")
+                for div in pg.evaluate("[...document.getElementById('grid-div').options].map(o => o.value).filter(v => v !== 'off')"):
+                    pg.select_option("#grid-div", div)
+                    st = g["beat_s"] * 4 / int(div)
+                    xs = pg.evaluate(f"({DRAWN})()")
+                    stray = pg.evaluate(f"""((xs) => xs.filter(x => {{ const t = x2t(x), g = trackGrid();
+                        const l = g.origin_s + Math.round((t - g.origin_s) / {st}) * {st}; return Math.abs(t2x(l) - x) > 0.51; }}))""", xs)
+                    soft(len(xs) > 0 and not stray, f"{label}: on the 1/{div} grid every line drawn is a 1/{div} line a hit "
+                                                    f"can land on ({len(xs)} drawn, {len(stray)} not)")
+                pg.context.close()
+
+        # Double-clicking while the track plays: the view follows the playhead, and the first click of the pair
+        # moves the playhead (and so the view) before the second lands. The kick goes where the person pointed
+        # when they pressed, not where the view has scrolled to since.
+        pg = person(auto, None)
+        g = pg.evaluate("trackGrid()")
+        st = g["beat_s"] / 4
+        box = pg.locator("#overlay").bounding_box()
+        ky = round(box["y"] + pg.evaluate("LANE.kick.y + LANE.kick.h / 2"))
+        pg.evaluate("""window._press = []; window.addEventListener('mousedown', (e) => {
+            if (e.detail === 1) window._press.push(x2t(e.clientX - document.getElementById('overlay').getBoundingClientRect().left)); }, true)""")
+        t0 = pg.evaluate("S.duration") * 0.55
+        pg.evaluate(f"edit(() => {{ S.onsets = S.onsets.filter(o => o.type !== 'kick' || o.time < {t0 - 4} || o.time > {t0 + 8}); S.sel.clear(); }}); setView({t0}, 6); S.cursor = {t0}")
+        pg.focus("#overlay")
+        pg.keyboard.press("Space")
+        pg.wait_for_timeout(400)
+        soft(pg.evaluate("P.playing"), "the track plays")
+        for frac in (0.7, 0.85):
+            cx = round(box["x"] + frac * box["width"])
+            n0 = pg.evaluate("S.onsets.length")
+            pg.mouse.move(cx, ky)
+            pg.mouse.down(click_count=1)
+            pg.mouse.up(click_count=1)
+            pg.wait_for_timeout(150)
+            pg.mouse.down(click_count=2)
+            pg.mouse.up(click_count=2)
+            pg.wait_for_timeout(100)
+            aim = pg.evaluate("window._press[window._press.length - 1]")
+            got = pg.evaluate("(() => { const o = S.onsets.find(o => S.sel.has(o.id)); return o ? o.time : null; })()")
+            k = round((aim - g["origin_s"]) / st)
+            ok = got is not None and pg.evaluate("S.onsets.length") == n0 + 1 and round((got - g["origin_s"]) / st) == k
+            soft(ok, f"{auto}, playing: a double-click at {frac:.0%} of the view lands on the 16th pointed at when pressed: "
+                     f"{got} vs aimed {aim:.4f} (its 16th {g['origin_s'] + k * st:.4f})")
+        pg.keyboard.press("Space")
+        pg.context.close()
+        browser.close()
+    check(not errors, "no page errors while placing hits" + ("" if not errors else ": " + " | ".join(errors[:5])))
+    check(not fails, f"every hit landed where it was pointed ({len(fails)} didn't)")
