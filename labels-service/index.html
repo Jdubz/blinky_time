@@ -206,7 +206,7 @@
     <li><strong>Play</strong> (<kbd>Space</kbd>). To hear where the labels are, turn on <em>label clicks</em> in <em>⚙ Settings</em>: a low click at each kick label, a high click at each snare label. A click that doesn't sit on its drum is a bad label. Slowing down (<kbd>2</kbd>, <kbd>3</kbd>) makes small offsets easier to hear.</li>
     <li><strong>Fix</strong> what's wrong:
       <ul>
-        <li><em>add:</em> double-click in the kick or snare lane, or press <kbd>K</kbd> / <kbd>S</kbd> at the mouse. Before you click, a hollow marker shows where it will land. Pointing within 10 pixels of a grid line snaps it onto that line (the line lights up); farther from the lines it goes where you point, for a hit that's off the grid (swing, a ghost, a flam). Then it moves onto the attack beside it, never as far as another line. Zoomed out, once the lines are under 20 pixels apart, everything snaps; zoom in to place between them, pick a finer grid or triplets, or hold <kbd>Shift</kbd> to put it exactly where you point. A hit of the same drum that's already there is selected instead of a second one stacked on it;</li>
+        <li><em>add:</em> double-click in the kick or snare lane, or press <kbd>K</kbd> / <kbd>S</kbd> at the mouse. Before you click, a hollow marker shows where it will land. Pointing within 10 pixels of a grid line snaps it onto that line (the line lights up); farther from the lines it goes where you point, for a hit that's off the grid (swing, a ghost, a flam). Then it moves onto the attack beside it, never as far as another line. Zoomed out, once the lines are under 20 pixels apart, everything snaps; zoom in to place between them, pick a finer grid or triplets, or hold <kbd>Shift</kbd> to put it exactly where you point. A hit of the same drum that's already there (within 20 ms) is selected instead of a second one stacked on it (<kbd>Shift</kbd> places one anyway, for a flam);</li>
         <li><em>add an expected hit:</em> hollow markers show where the track's pattern expects a kick or snare that has no label. Listen; if it's really there, click the marker and it becomes a label (or select a region and press <kbd>A</kbd> to add every expected hit in it). Markers you leave alone are never saved;</li>
         <li><em>move:</em> hover a marker until the pointer turns into a hand and the marker lights up, then drag. While you drag it already sits where it will drop: on a grid line when it's near one (the line lights up), else where you take it, then on the attack; other selected hits move with it, keeping their timing. Hold <kbd>Shift</kbd> to place it exactly. In the kick lane you grab kicks, in the snare lane snares, in the waveform either. Dragging empty space selects a region instead;</li>
         <li><em>delete:</em> select it and press <kbd>X</kbd>;</li>
@@ -1264,7 +1264,8 @@ function addOnset(t, type, how) {  // how: see place()
   if (!S.duration) return;
   const pl = place(t, type, how), time = pl.time;
   // One of this drum is already there (it would hide under it): select that one instead of stacking another.
-  const there = S.onsets.find(o => o.type === type && Math.abs(o.time - time) < DUP_WIN);
+  // Shift (exact) places one anyway: a flam.
+  const there = how === "exact" ? null : S.onsets.find(o => o.type === type && Math.abs(o.time - time) < DUP_WIN);
   if (there) { S.sel = new Set([there.id]); S.cursor = there.time; drawAll(); updateInfo(); return toast(`there's already a ${type} there (${fmtTime(there.time)}): it's selected`); }
   const id = newId();
   edit(() => { S.onsets.push({ id, time, type }); S.sel = new Set([id]); });
