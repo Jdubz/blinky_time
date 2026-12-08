@@ -220,9 +220,6 @@ def main() -> None:
     print("browser grid: all checks passed")
 
 
-if __name__ == "__main__":
-    main()
-
 
 # ---------------------------------------------------------------------------------------------------------------
 # Where a hit lands, the way a person places one (the owner, 2026-12-08: "when I try to create a kick anywhere
@@ -373,3 +370,7 @@ def snapping(args) -> None:
         browser.close()
     check(not errors, "no page errors while placing hits" + ("" if not errors else ": " + " | ".join(errors[:5])))
     check(not fails, f"every hit landed where it was pointed ({len(fails)} didn't)")
+
+
+if __name__ == "__main__":
+    main()
