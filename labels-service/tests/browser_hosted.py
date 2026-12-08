@@ -166,8 +166,8 @@ def main() -> None:
         a.keyboard.down("Shift")
         a.mouse.click(box["x"] + a.evaluate("t2x(20)"), box["y"] + a.evaluate("LANE.ruler.y + 9"))
         a.keyboard.up("Shift")
-        # Selections snap to quarter notes: the ends are the beats nearest 10 s and the click.
-        snapped = "(t) => { const g = S.meta.suspect.grid; return g.origin_s + Math.round((t - g.origin_s) / g.beat_s) * g.beat_s; }"
+        # Selections snap to the toolbar's grid (1/16 by default): the ends are the 16ths nearest 10 s and the click.
+        snapped = "(t) => { const g = trackGrid(), st = g.beat_s / 4; return g.origin_s + Math.round((t - g.origin_s) / st) * st; }"
         check(a.evaluate(f"(() => {{ const q = {snapped}; return Math.abs(S.region[0] - q(10)) < 1e-6"
                          f" && Math.abs(S.region[1] - q(20)) < 1e-6; }})()"),
               f"Shift+click extends a region whose start is off screen: {a.evaluate('S.region')}")
@@ -190,7 +190,7 @@ def main() -> None:
         # too) moves it, undo puts it back. Labels are compared whole (type and time), never just counted.
         # At the server's precision (state.py stores times rounded to 4 decimals), so pages compare equal.
         snap = "(() => S.onsets.map(o => o.type + '@' + (Math.round(o.time * 1e4) / 1e4).toFixed(4)).sort().join('|'))()"
-        geo = a.evaluate("""(() => { const g = S.meta.suspect.grid, beat = g.beat_s, bar = beat * g.slots_per_bar / 4;
+        geo = a.evaluate("""(() => { const g = trackGrid(), beat = g.beat_s, bar = beat * g.slots_per_bar / 4;
             const k = Math.max(1, Math.ceil((S.duration * 0.25 - g.origin_s) / bar));
             return { a0: g.origin_s + k * bar, beat, bar, half: beat / 8 }; })()""")
         a0, bar, beat, half = geo["a0"], geo["bar"], geo["beat"], geo["half"]
@@ -203,12 +203,12 @@ def main() -> None:
             return abs(x - y) < 1e-6
 
         s0 = a.evaluate(snap)
-        a.evaluate(f"S.region = [{a0 + 0.3 * beat}, {a0 + bar - 0.2 * beat}]; S.regionLane = null; S.sel.clear(); drawAll()")  # a ruler selection: both drums
+        a.evaluate(f"S.region = [{a0 + 0.1 * beat}, {a0 + bar - 0.1 * beat}]; S.regionLane = null; S.sel.clear(); drawAll()")  # a ruler selection: both drums
         a.focus("#overlay")
         a.keyboard.press("Control+c")
         st = a.evaluate("({ region: S.region, cursor: S.cursor, len: S.clip && S.clip.len })")
         check(near(st["region"][0], a0) and near(st["region"][1], a0 + bar) and near(st["cursor"], a0 + bar) and near(st["len"], bar),
-              f"Ctrl+C copies the selection snapped to quarter notes and leaves the cursor at its end: {st}")
+              f"Ctrl+C copies the selection snapped to the 1/16 grid and leaves the cursor at its end: {st}")
         a.keyboard.press("Control+v")
         p1 = a.evaluate(f"({placed})({a0 + bar})")
         check(p1["n"] == p1["want"] > 0 and p1["worst"] <= 0.0151 and near(a.evaluate("S.cursor"), a0 + 2 * bar),
@@ -227,10 +227,10 @@ def main() -> None:
         h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + 6 * bar}); return {{ time: o.time, type: o.type }}; }})()")
         a.evaluate(f"setView({h['time']} - 1, 4)")
         a.mouse.click(box["x"] + a.evaluate(f"t2x({h['time']})"), box["y"] + a.evaluate(f"LANE[{json.dumps(h['type'])}].y + 16"))
-        tgt = a.evaluate(f"(() => {{ const g = S.meta.suspect.grid; return g.origin_s + Math.round(({h['time']} - g.origin_s) / g.beat_s) * g.beat_s; }})()")
+        tgt = a.evaluate(f"(() => {{ const g = trackGrid(), st = g.beat_s / 4; return g.origin_s + Math.round(({h['time']} - g.origin_s) / st) * st; }})()")
         a.keyboard.press("Control+v")
         rg = a.evaluate("S.region")
-        check(near(rg[0], tgt) and near(rg[1], tgt + bar), f"a click on a hit places the cursor and Ctrl+V pastes at its beat: {rg} vs {tgt}")
+        check(near(rg[0], tgt) and near(rg[1], tgt + bar), f"a click on a hit places the cursor and Ctrl+V pastes at its 16th: {rg} vs {tgt}")
         a.wait_for_function("!syncPending()", timeout=15000)
         s_end = a.evaluate(snap)
         b.wait_for_function(f"{snap} === {json.dumps(s_end)}", timeout=15000)
@@ -248,9 +248,9 @@ def main() -> None:
             a.evaluate(f"setView({a0 - 0.5 * beat}, {bar + beat})")  # each paste scrolls the view to itself
             ly = box["y"] + a.evaluate(f"LANE.{lane}.y + LANE.{lane}.h / 2")
             a.keyboard.down("Alt")
-            a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + 0.2 * beat})"), ly)
+            a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + 0.1 * beat})"), ly)
             a.mouse.down()
-            a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + bar - 0.2 * beat})"), ly, steps=8)
+            a.mouse.move(box["x"] + a.evaluate(f"t2x({a0 + bar - 0.1 * beat})"), ly, steps=8)
             a.mouse.up()
             a.keyboard.up("Alt")
             sel = a.evaluate("({ lane: S.regionLane, types: [...new Set(selected().map(o => o.type))] })")
@@ -301,6 +301,68 @@ def main() -> None:
         a.keyboard.press("Control+z")
         a.evaluate("document.getElementById('snap-add').checked = true")
         check(a.evaluate(snap) == s0, "and Ctrl+Z takes both back")
+
+        # Selections snap to the toolbar's grid too, with the real mouse on the ruler: in 16ths by default, in
+        # triplets on a triplet grid, not at all with the grid off. A drag shorter than half a step is the step.
+        ry = box["y"] + a.evaluate("LANE.ruler.y + 9")
+
+        def ruler_drag(t0: float, t1: float) -> list[float]:
+            a.mouse.move(box["x"] + a.evaluate(f"t2x({t0})"), ry)
+            a.mouse.down()
+            a.mouse.move(box["x"] + a.evaluate(f"t2x({t1})"), ry, steps=8)
+            a.mouse.up()
+            return a.evaluate("S.region")
+
+        def span_text() -> str:
+            return a.evaluate("beatsText(S.region[1] - S.region[0])")
+
+        b0 = a0 + 13 * bar
+        a.evaluate(f"setView({b0 - 0.25 * beat}, {2 * beat})")
+        s16 = beat / 4
+        rg = ruler_drag(b0 + 1.3 * s16, b0 + 6.2 * s16)
+        check(near(rg[0], b0 + s16) and near(rg[1], b0 + 6 * s16) and span_text() == "5 sixteenths",
+              f"a ruler drag on the 1/16 grid selects whole 16ths, not beats: {rg}, {span_text()}")
+        rg = ruler_drag(b0 + 1.1 * s16, b0 + 2.4 * s16)
+        check(near(rg[0], b0 + s16) and near(rg[1], b0 + 2 * s16) and span_text() == "1 sixteenth",
+              f"a drag under half a beat stays one 16th, not the beat it's in: {rg}")
+        rg = ruler_drag(b0 + 2.1 * s16, b0 + 2.35 * s16)
+        check(near(rg[0], b0 + 2 * s16) and near(rg[1], b0 + 3 * s16),
+              f"a drag shorter than half a 16th is the 16th it's in: {rg}")
+        a.select_option("#grid-div", "12")
+        s12 = beat / 3
+        rg = ruler_drag(b0 + 1.2 * s12, b0 + 5.1 * s12)
+        check(near(rg[0], b0 + s12) and near(rg[1], b0 + 5 * s12) and span_text() == "4 eighth-note triplets",
+              f"on the 1/8 triplet grid a selection snaps to the triplets: {rg}, {span_text()}")
+        a.select_option("#grid-div", "off")
+        px_s = a.evaluate("S.view.dur / W")
+        rg = ruler_drag(b0 + 0.37 * beat, b0 + 1.71 * beat)
+        check(abs(rg[0] - (b0 + 0.37 * beat)) <= 1.5 * px_s and abs(rg[1] - (b0 + 1.71 * beat)) <= 1.5 * px_s
+              and span_text().endswith(" s"), f"with the grid off a selection is exactly what's dragged: {rg}, {span_text()}")
+        # Copy a 1/8-aligned span on the 1/8 grid, paste it at a cursor on the 1/16 grid: the paste starts on
+        # that 16th and every hit keeps its exact offset in the span (attack snap off, so nothing else moves it).
+        a.select_option("#grid-div", "8")
+        a.evaluate("document.getElementById('snap-add').checked = false")
+        s8 = beat / 2
+        a.evaluate(f"setView({b0 - 0.25 * beat}, {bar + beat})")
+        rg = ruler_drag(b0 + 1.2 * s8, b0 + 6.9 * s8)
+        check(near(rg[0], b0 + s8) and near(rg[1], b0 + 7 * s8), f"a 1/8 grid selection: {rg}")
+        a.keyboard.press("Control+c")
+        c8 = a.evaluate("({ len: S.clip.len, h: S.clip.h, n: S.clip.hits.length })")
+        check(near(c8["len"], 6 * s8) and near(c8["h"], s8 / 2), f"Ctrl+C copies the 1/8 span, early hits up to half an 8th: {c8}")
+        a.select_option("#grid-div", "16")
+        t16 = a0 + 15 * bar + 3 * s16
+        a.evaluate(f"setView({t16 - beat}, {bar + 2 * beat})")
+        a.mouse.click(box["x"] + a.evaluate(f"t2x({t16 + 0.3 * s16})"), ry)  # a ruler click: the cursor, no selection
+        check(a.evaluate("S.region") is None, "a plain click on the ruler sets the cursor and selects nothing")
+        a.keyboard.press("Control+v")
+        src = a.evaluate(f"S.onsets.filter(o => o.time >= {b0 + s8 - s8 / 2} && o.time < {b0 + 7 * s8 - s8 / 2}).map(o => o.type + '@' + (o.time - {b0 + s8}).toFixed(6)).sort()")
+        got = a.evaluate(f"S.onsets.filter(o => o.time >= {t16 - s8 / 2} && o.time < {t16 + 6 * s8 - s8 / 2}).map(o => o.type + '@' + (o.time - {t16}).toFixed(6)).sort()")
+        rg = a.evaluate("S.region")
+        check(near(rg[0], t16) and near(rg[1], t16 + 6 * s8) and got == src and len(src) == c8["n"],
+              f"Ctrl+V pastes it on the cursor's 16th with each hit's offset kept exactly ({len(got)} hits): {rg} vs {t16}")
+        a.keyboard.press("Control+z")
+        a.evaluate("document.getElementById('snap-add').checked = true; S.region = null; S.regionLane = null; S.sel.clear(); drawAll()")
+        check(a.evaluate(snap) == s0, "and Ctrl+Z takes the paste back")
 
         # Alt+drag starts a selection on a hit without moving the hit.
         h = a.evaluate(f"(() => {{ const o = S.onsets.find(o => o.time > {a0 + bar}); "

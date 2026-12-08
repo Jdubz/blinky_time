@@ -129,11 +129,11 @@
   <div class="grp">
     <button id="btn-zout" title="Zoom out (-)">−</button>
     <button id="btn-zin" title="Zoom in (+)">+</button>
-    <select id="grid-div" title="Snap grid: where a hit you add, drag or nudge lands. Finer divisions and triplets for hits between the 16ths; off places hits where you click. Shift+double-click adds a hit exactly where you click, and Shift+drag moves one freely, whatever this says."><option value="4">grid 1/4</option><option value="8">grid 1/8</option><option value="16" selected>grid 1/16</option><option value="32">grid 1/32</option><option value="12">grid 1/8 triplet</option><option value="24">grid 1/16 triplet</option><option value="off">grid off</option></select>
+    <select id="grid-div" title="Snap grid: where a hit you add, drag or nudge lands, and where a selection (copy, paste, the loop, notes) starts and ends. Finer divisions and triplets for hits between the 16ths; off places hits and selections where you click. Shift+double-click adds a hit exactly where you click, and Shift+drag moves one freely, whatever this says."><option value="4">grid 1/4</option><option value="8">grid 1/8</option><option value="16" selected>grid 1/16</option><option value="32">grid 1/32</option><option value="12">grid 1/8 triplet</option><option value="24">grid 1/16 triplet</option><option value="off">grid off</option></select>
     <span id="grid-src" class="dim"></span>
     <button id="btn-suspect" title="Jump to the next suspect bar: red and amber in the suspect strip (J)">Next suspect</button>
     <button id="btn-break" title="Select the next snare that breaks the track's pattern (red ring): X deletes it, P skips (P)">Next break</button>
-    <button id="btn-copy" title="Copy the selection's labels (snapped to quarter notes with the grid snap on); the cursor moves to its end, so Paste goes right behind it (Ctrl+C)">Copy</button>
+    <button id="btn-copy" title="Copy the selection's labels (snapped to the toolbar's grid, like hits); the cursor moves to its end, so Paste goes right behind it (Ctrl+C)">Copy</button>
     <button id="btn-paste" title="Paste one copy of the copied section at the cursor, replacing the copied drum's labels there (a section selected in the kick or snare lane is that drum only, one on the ruler both); the cursor moves to its end, so pressing again carries on (Ctrl+V)">Paste</button>
     <button id="btn-track-review" class="primary" title="Mark the whole track reviewed, all at once, then add notes on it (R)">Mark track reviewed</button>
   </div>
@@ -185,7 +185,7 @@
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and once the track is reviewed.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-seeds" checked> show seed section markers</label></div><div class="desc"><strong style="color:var(--text)">Seed section markers.</strong> Hollow, dashed flags in the <span class="sec">sections</span> lane, named with a <em>?</em>: where a section might start because the kick and snare pattern changes, the kicks stop (<em>breakdown?</em>) or come back (<em>drop?</em>), or the harmony changes. They're suggestions, never saved: a click on one makes it a section marker, a drag puts it where you drop it, <em>Use seeds</em> takes them all. A seed hides while a marker is within half a bar of it, and they all hide once the sections are marked reviewed.</div></div>
   <h3>Editing</h3>
-    <div class="setting"><div class="ctl"><span class="dim">grid menu in the toolbar</span></div><div class="desc"><strong style="color:var(--text)">Snap to the grid.</strong> Every hit you add, drag or nudge lands on the nearest line of the grid chosen in the toolbar (1/16 by default; 1/4, 1/8, 1/32 and 1/8 or 1/16 triplets too, or off). Selections (for copy and paste, the loop and notes) snap to quarter notes, and a paste lands on the cursor's beat. For the odd hit off the grid: <kbd>Shift</kbd>+double-click adds it exactly where you click, <kbd>Shift</kbd>+drag moves it freely, and <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> nudges it 1 ms. Tracks without a grid place hits where you click.</div></div>
+    <div class="setting"><div class="ctl"><span class="dim">grid menu in the toolbar</span></div><div class="desc"><strong style="color:var(--text)">Snap to the grid.</strong> Every hit you add, drag or nudge lands on the nearest line of the grid chosen in the toolbar (1/16 by default; 1/4, 1/8, 1/32 and 1/8 or 1/16 triplets too, or off). Selections (for copy and paste, the loop and notes) snap to the same grid, so a 1/16 grid selects in sixteenths, and a paste lands on the grid line nearest the cursor; with the grid off, selections and pastes go exactly where you click. For the odd hit off the grid: <kbd>Shift</kbd>+double-click adds it exactly where you click, <kbd>Shift</kbd>+drag moves it freely, and <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> nudges it 1 ms. Tracks without a grid place hits where you click.</div></div>
     <div class="setting"><div class="ctl"><button id="btn-snap-all">Snap this track to the grid</button></div><div class="desc"><strong style="color:var(--text)">Re-snap the whole track.</strong> Moves every kick and snare already on the track to its nearest line of the toolbar's grid, then its attack, as above. Two hits of one drum that land on the same spot become one. One undoable edit, for everyone.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="snap-add" checked> then snap to the attack</label></div><div class="desc"><strong style="color:var(--text)">Snap to the attack.</strong> After the grid, a hit moves to the strongest attack within ±15 ms of its grid line (±25 ms of where you clicked with grid snap off), so its time is the drum's real onset, not the grid's: on swung tracks the two differ by a few ms. With no attack there it stays on the grid line. <kbd>N</kbd> snaps selected hits to their attack.</div></div>
     <div class="setting"><div class="ctl"><select id="snap-ref"><option value="attack">attack (150 Hz–5 kHz)</option><option value="lane">own lane band</option></select></div><div class="desc"><strong style="color:var(--text)">Snap target.</strong> What snapping aligns to. "attack" is the transient both drums share; a kick's low-frequency energy builds up a few ms after it.</div></div>
@@ -210,9 +210,9 @@
         <li><em>add an expected hit:</em> hollow markers show where the track's pattern expects a kick or snare that has no label. Listen; if it's really there, click the marker and it becomes a label (or select a region and press <kbd>A</kbd> to add every expected hit in it). Markers you leave alone are never saved;</li>
         <li><em>move:</em> hover a marker until the pointer turns into a hand and the marker lights up, then drag. It snaps to the grid; hold <kbd>Shift</kbd> to place it freely. In the kick lane you grab kicks, in the snare lane snares, in the waveform either. Dragging empty space selects a region instead;</li>
         <li><em>delete:</em> select it and press <kbd>X</kbd>;</li>
-        <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (a bar, say) and select it by dragging on the ruler (<kbd>Alt</kbd>+drag over the lanes works too, though some Linux desktops take Alt+drag for moving windows; a plain drag that starts on a hit moves the hit). With the grid snap on, selections snap to quarter notes. Press <kbd>Ctrl+C</kbd> (<em>Copy</em>): the cursor moves to the end of the section, and <kbd>Ctrl+V</kbd> (<em>Paste</em>) puts one copy there, right behind it, replacing the labels in that span, then moves the cursor to its end, so pressing <kbd>Ctrl+V</kbd> again carries on bar after bar to cover the track. To paste somewhere else, click there first (on a hit works too) or select a span: the copy starts at the cursor's beat. What you select is what's copied: select the section by dragging in the kick or the snare lane (the lane lights up) and the copy holds only that drum, and a paste replaces only that drum's labels, so a steady kick pattern can be laid down without touching the snares. A section selected on the ruler copies and pastes both drums. Pasted hits snap to the attack beside them when "then snap to the attack" is on. <kbd>Ctrl+Z</kbd> takes back one paste and puts the cursor back too;</li>
+        <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (a bar, say) and select it by dragging on the ruler (<kbd>Alt</kbd>+drag over the lanes works too, though some Linux desktops take Alt+drag for moving windows; a plain drag that starts on a hit moves the hit). Selections snap to the toolbar's grid (1/16 by default), like hits. Press <kbd>Ctrl+C</kbd> (<em>Copy</em>): the cursor moves to the end of the section, and <kbd>Ctrl+V</kbd> (<em>Paste</em>) puts one copy there, right behind it, replacing the labels in that span, then moves the cursor to its end, so pressing <kbd>Ctrl+V</kbd> again carries on bar after bar to cover the track. To paste somewhere else, click there first (on a hit works too) or select a span: the copy starts at the grid line nearest the cursor. What you select is what's copied: select the section by dragging in the kick or the snare lane (the lane lights up) and the copy holds only that drum, and a paste replaces only that drum's labels, so a steady kick pattern can be laid down without touching the snares. A section selected on the ruler copies and pastes both drums. Pasted hits snap to the attack beside them when "then snap to the attack" is on. <kbd>Ctrl+Z</kbd> takes back one paste and puts the cursor back too;</li>
         <li><em>swap kick ↔ snare:</em> select it and press <kbd>C</kbd>;</li>
-        <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one 16th of the grid; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
+        <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one step of the toolbar's grid (a 16th by default); <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid. Dragging snaps to the grid too; hold <kbd>Shift</kbd> to drag freely.</li>
       </ul></li>
     <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
     <li><strong>Mark the sections</strong> (on the same page, any time): where the intro, build-ups, drops, breakdowns and outro start, and the phrase changes (every 8, 16 or 32 bars) in between. Press <kbd>M</kbd> at the mouse (or the playhead while playing), double-click in the <span class="sec">sections</span> lane under the time ruler, or use <em>Add section</em> (at the cursor). A marker lands on the nearest bar line of the track's grid; hold <kbd>Shift</kbd> to place it exactly. Click a marker to choose what starts there (intro, build, drop, breakdown, outro, other, or <em>phrase</em>: a phrase change inside the current section, which every new marker starts as); drag it to move it (bar lines, <kbd>Shift</kbd>: free); select it and press <kbd>X</kbd> (or ✕ on it) to delete it. Many tracks start with <em>seed</em> markers: hollow, dashed flags named with a <em>?</em>, suggested where the kick and snare pattern changes, the kicks stop (<em>breakdown?</em>) or come back (<em>drop?</em>), or the harmony changes. They're only suggestions and are never saved: click one to make it a marker (then type, move or delete it like any other), drag one to put it where it belongs, or press <em>Use seeds</em> to take them all and correct from there. Seeds you leave alone vanish once the sections are marked reviewed. When a track's sections are right, press <em>Mark sections reviewed</em>: that's separate from the drums, so do it before or after them. <kbd>Ctrl+Z</kbd> undoes marker edits too, and everyone sees them within seconds.</li>
@@ -245,7 +245,7 @@
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
     <tr><td><kbd>J</kbd> next suspect bar, <kbd>P</kbd> next pattern break, <kbd>G</kbd> beat grid</td><td><kbd>A</kbd> add the expected hits in the region (or the one at the mouse)</td><td><kbd>M</kbd> add a section marker on the nearest bar (<kbd>Shift+M</kbd>: exactly there)</td></tr>
     <tr><td><kbd>Ctrl+S</kbd> save</td><td><kbd>Ctrl+A</kbd> select hits in region (or view), <kbd>Esc</kbd> clear; <kbd>Ctrl+C</kbd> copy the selection, <kbd>Ctrl+V</kbd> paste at the cursor (right after a copy: behind it; again: continue)</td><td><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo</td></tr>
-    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space, the ruler, or <kbd>Alt</kbd>+drag anywhere = region, snapped to quarter notes (selects its hits; in a lane, that lane's drum only, and Copy/Paste then work on that drum only; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add (<kbd>Shift</kbd>: exactly there, off the grid) · in the sections lane: double-click = add a marker on the nearest bar (<kbd>Shift</kbd>: exactly), click a marker = choose its type, drag = move it by bars (<kbd>Shift</kbd>: free) · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
+    <tr><td colspan="3">Mouse: click = cursor / select a hit (<kbd>Shift</kbd> adds) · drag a hit = move, snapped to the grid (<kbd>Shift</kbd>: free) · drag empty space, the ruler, or <kbd>Alt</kbd>+drag anywhere = region, snapped to the toolbar's grid (selects its hits; in a lane, that lane's drum only, and Copy/Paste then work on that drum only; past an edge it scrolls) · <kbd>Shift</kbd>+click = extend the region · double-click in the kick or snare lane = add (<kbd>Shift</kbd>: exactly there, off the grid) · in the sections lane: double-click = add a marker on the nearest bar (<kbd>Shift</kbd>: exactly), click a marker = choose its type, drag = move it by bars (<kbd>Shift</kbd>: free) · wheel = zoom · <kbd>Shift</kbd>+wheel or sideways scroll = pan · overview = jump.</td></tr>
   </table>
 </div></div>
 <div id="tracks">
@@ -1235,7 +1235,7 @@ function addOnset(t, type, free) {  // free: exactly at t (Shift+double-click), 
 }
 // ---------------------------------------------------------------- copy a section, paste it at the cursor
 // For a track whose real hits repeat but whose labels are scattered: copy a section done right (say a bar),
-// then paste. A paste puts ONE copy of the whole section at the cursor's beat, replacing the labels of the
+// then paste. A paste puts ONE copy of the whole section at the cursor (on its grid line), replacing the labels of the
 // drums the copy holds in that span (one drum if the section was selected in its lane, else both).
 // The cursor is the one paste point:
 //   - Copy leaves it at the end of the section, so Ctrl+V right away duplicates the section behind itself;
@@ -1244,24 +1244,35 @@ function addOnset(t, type, free) {  // free: exactly at t (Shift+double-click), 
 //   - placing it anywhere else (a click, on a hit too, Home, PgUp/PgDn, Tab, the jumps) pastes there, and
 //     dragging a new selection puts it at the selection's start;
 //   - while playing, the playhead is the paste point.
-// With the grid snap on (and a track with a grid) selections and the paste point snap to quarter notes; each
-// pasted hit keeps its place in the section, then snaps to the attack beside it (+-15 ms) when "then snap to
-// the attack" is on, as a new label does. A hit up to half a 16th before the section's start belongs to it
-// (an early kick on the downbeat). One edit per paste, and undo restores the cursor with the labels, so
-// Ctrl+Z then Ctrl+V pastes the same span again.
+// Selections and the paste point snap to the toolbar's grid, the same lines hits snap to (1/16 by default;
+// 1/8, 1/32, triplets...; with the grid off, or a track without one, nothing snaps). Each pasted hit keeps
+// its exact offset in the section, so a 1/16-aligned copy pastes 1/16-aligned, then snaps to the attack
+// beside it (+-15 ms) when "then snap to the attack" is on, as a new label does. A hit up to half a grid
+// step before the section's start belongs to it (an early kick on the downbeat). One edit per paste, and
+// undo restores the cursor with the labels, so Ctrl+Z then Ctrl+V pastes the same span again.
 const MIN_SPAN = 0.05;
-function beatGrid() { const gr = snapGrid(); return gr ? { o: gr.origin_s, beat: gr.beat_s, half: gr.beat_s / 8 } : null; }
-function toBeat(t, bg) { return clamp(bg.o + Math.round((t - bg.o) / bg.beat) * bg.beat, 0, S.duration); }
-function snapRegion(a, b) {  // [a, b] to quarter notes; a drag shorter than half a beat is the beat it's in
-  const bg = beatGrid(); if (!bg) return [a, b];
-  let x = toBeat(a, bg), y = toBeat(b, bg);
-  if (y - x < bg.beat / 2) {
-    const k = Math.floor(((a + b) / 2 - bg.o) / bg.beat), lo = bg.o + k * bg.beat;
-    x = clamp(lo, 0, S.duration); y = clamp(lo + bg.beat, 0, S.duration);  // both from the grid, then clamped
+function regionGrid() { const gr = snapGrid(); if (!gr) return null; const st = gridStep(gr); return { gr, beat: gr.beat_s, step: st, half: st / 2 }; }
+function minSpan() { const rg = regionGrid(); return rg ? Math.min(MIN_SPAN, rg.half) : MIN_SPAN; }  // a single 1/32 at a fast tempo counts
+function snapRegion(a, b) {  // [a, b] to the grid's lines; a drag shorter than half a step is the step it's in
+  const rg = regionGrid(); if (!rg) return [a, b];
+  let x = gridLine(a, rg.gr), y = gridLine(b, rg.gr);
+  if (y - x < rg.half) {
+    const o = rg.gr.origin_s, k = Math.floor(((a + b) / 2 - o) / rg.step), lo = o + k * rg.step;
+    x = clamp(lo, 0, S.duration); y = clamp(lo + rg.step, 0, S.duration);  // both from the grid, then clamped
   }
   return [x, y];
 }
-function beatsText(len) { const bg = beatGrid(); if (!bg) return `${len.toFixed(2)} s`; const n = Math.round(len / bg.beat); return n % 4 === 0 ? plural(n / 4, "bar") : plural(n, "beat"); }
+// A span's length: whole bars or beats as such, else in the grid's own steps ("5 sixteenths"), else seconds.
+const GRID_UNIT = { 4: "quarter", 8: "eighth", 16: "sixteenth", 32: "thirty-second", 12: "eighth-note triplet", 24: "sixteenth-note triplet" };
+function beatsText(len) {
+  const rg = regionGrid(), whole = (n) => Math.abs(n - Math.round(n)) < 1e-3 && Math.round(n) > 0;
+  if (rg) {
+    const nb = len / rg.beat, ns = len / rg.step;
+    if (whole(nb)) { const n = Math.round(nb); return n % 4 === 0 ? plural(n / 4, "bar") : plural(n, "beat"); }
+    if (whole(ns)) return plural(Math.round(ns), GRID_UNIT[gridDiv()]);
+  }
+  return `${len.toFixed(2)} s`;
+}
 // What was selected is what's copied and pasted: a section dragged in the kick or snare lane is that drum
 // only, one selected on the ruler or the waveform is both.
 function copyClasses(c) { return c && c.only ? [c.only] : ["kick", "snare"]; }
@@ -1271,10 +1282,10 @@ function clipText(c) {
   return `${beatsText(c.len)} (${what})`;
 }
 function copyPattern() {
-  if (!S.region || S.region[1] - S.region[0] < MIN_SPAN) return toast("select the section to copy first: drag over it on the ruler (or Alt+drag over the lanes)");
+  if (!S.region || S.region[1] - S.region[0] < minSpan()) return toast("select the section to copy first: drag over it on the ruler (or Alt+drag over the lanes)");
   const [a, e] = snapRegion(S.region[0], S.region[1]);
-  if (e - a < MIN_SPAN) return toast("that selection is empty after snapping to the beat: select a longer span");
-  const bg = beatGrid(), h = bg ? bg.half : 0;
+  if (e - a < minSpan()) return toast("that selection is empty after snapping to the grid: select a longer span");
+  const rg = regionGrid(), h = rg ? rg.half : 0;
   // Selected in the kick or snare lane: that drum only, and a paste replaces only it. Otherwise both drums.
   const only = S.regionLane;
   const hits = S.onsets.filter(o => o.time >= a - h && o.time < e - h && (!only || o.type === only))
@@ -1285,17 +1296,17 @@ function copyPattern() {
   toast(`copied ${clipText(S.clip)}: Ctrl+V pastes it right behind; click elsewhere to paste there`, 3500);
 }
 function pasteStart() {
-  const bg = beatGrid(), t = P.playing ? playPos() : S.cursor;
-  return bg ? toBeat(t, bg) : t;
+  const gr = snapGrid(), t = P.playing ? playPos() : S.cursor;  // the nearest line of the toolbar's grid
+  return gr ? gridLine(t, gr) : t;
 }
 function pastePattern() {
   const c = S.clip; if (!c) return toast("copy a section first: select it, then Ctrl+C");
   if (viewOnly()) return;
   const classes = copyClasses(c), h = c.h, A = pasteStart(), E = A + c.len, B = Math.min(E, S.duration);
-  if (B - A < MIN_SPAN) return toast("the end of the track: nothing left to paste over");
-  // The windows use the section's own end E (a hit up to half a 16th before it belongs to the next
-  // section); only the selection is clipped to the track, so its last half-16th is pasted too.
-  const win = beatGrid() ? GRID_ATTACK_WIN : SNAP_WIN;
+  if (B - A < minSpan()) return toast("the end of the track: nothing left to paste over");
+  // The windows use the section's own end E (a hit up to half a grid step before it belongs to the next
+  // section); only the selection is clipped to the track, so its last half step is pasted too.
+  const win = snapGrid() ? GRID_ATTACK_WIN : SNAP_WIN;
   const inSpan = (o) => classes.includes(o.type) && o.time >= A - h && o.time < E - h;
   const kept = S.onsets.filter(o => !inSpan(o));
   // Place each hit; drop one that lands on a label kept just outside the span, or on another pasted hit
@@ -1866,7 +1877,7 @@ const EDGE_PX = 24;
 function extendRegion(d) {
   const t = clamp(x2t(clamp(d.lastX, 0, W)), 0, S.duration);
   // The span dragged over picks the hits (as before); the selection kept for copying, looping and notes
-  // snaps to quarter notes.
+  // snaps to the toolbar's grid.
   d.raw = [Math.min(d.t0, t), Math.max(d.t0, t)];
   S.region = snapRegion(d.raw[0], d.raw[1]); S.regionAnchor = d.t0 <= t ? S.region[0] : S.region[1]; drawMain();
 }
