@@ -56,7 +56,7 @@ def measure(args: argparse.Namespace) -> None:
     errors: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
-        ctx = browser.new_context()
+        ctx = browser.new_context(bypass_csp=True)  # the site's CSP forbids eval, which evaluate() needs
         ctx.add_init_script(f"try {{ localStorage.setItem({json.dumps(HELP_SEEN)}, '1'); }} catch (e) {{}}")
 
         def guard(route):  # read-only: nothing this page does may reach the labels
