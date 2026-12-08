@@ -718,23 +718,16 @@ FIELDS: dict[str, tuple[str, str]] = {
 # even when null, so a line without the key (firmware that stopped streaming it) is told apart.
 RS_KEYS = ("lp", "lsup", "agr", "agl", "rp", "rn", "fpk", "tq")
 FIELDS.update({k: ("m", k) for k in RS_KEYS})
-# The pattern-sequence table (blinky-firmware's plan 4.18, form (b), reported only): its repPred of the
-# last cycle (null until measured), the hypothesis chosen for the next cycle (1 = S3's counts, 2 = the
-# table) and the patterns stored. Checked like RS_KEYS on firmware that streams them; firmware from
-# before them streams none of the three, and the rest of the check is unchanged for it.
-PS_KEYS = ("rps", "rpc", "psk")
-FIELDS.update({k: ("m", k) for k in PS_KEYS})
-# The cycle choice (blinky-firmware's plan 4.24, reported only): the chosen cycle in S3 cycles (1 = S3's
-# own), the chosen predictor's realised F and S3's 1x's (both null until measured). Checked like PS_KEYS:
-# on firmware that streams them.
-CC_KEYS = ("ccm", "ccf", "cc1")
-FIELDS.update({k: ("m", k) for k in CC_KEYS})
+# The pattern-sequence table's (rps, rpc, psk; plan 4.18) and the cycle choice's (ccm, ccf, cc1; plan 4.24)
+# fields were checked here until blinky-firmware removed both structures (2026-12-08, #402); nothing reads
+# them now, on firmware that still streams them or not.
 # The kick evidence (blinky-firmware's plan 4.25, reported only): the share of decided kick events
 # confirmed as percussive, an 8 s average (kcf), and the last decided event's percussiveness in dB
-# (kpd), both null until the first decision. Checked like PS_KEYS: on firmware that streams them.
+# (kpd), both null until the first decision. Checked like RS_KEYS, on firmware that streams them;
+# firmware from before them streams neither, and the rest of the check is unchanged for it.
 KE_KEYS = ("kcf", "kpd")
 FIELDS.update({k: ("m", k) for k in KE_KEYS})
-OPTIONAL_RS_GROUPS = (PS_KEYS, CC_KEYS, KE_KEYS)
+OPTIONAL_RS_GROUPS = (KE_KEYS,)
 
 
 def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
@@ -1194,15 +1187,6 @@ RS_RANGES: dict[str, tuple[float, float]] = {
     "rn": (0.0, 200.0),
     "fpk": (0.0, 1.0),
     "tq": (0.0, 1.0),
-    # PS_KEYS: rps is a repPred (at most 1, unbounded below); rpc is 1 or 2; psk counts stored patterns (K = 4)
-    "rps": (-math.inf, 1.0),
-    "rpc": (1.0, 2.0),
-    "psk": (0.0, 4.0),
-    # CC_KEYS: ccm is the chosen cycle in S3 cycles (1, or a candidate of x2-x4 of S3's cycle when it formed,
-    # up to 16 after S3's cycle shrank by 4); ccf and cc1 are F values
-    "ccm": (1.0, 16.0),
-    "ccf": (0.0, 1.0),
-    "cc1": (0.0, 1.0),
     # KE_KEYS: kcf is a share; kpd is a difference of two levels clamped to +-127 dB, so within +-254 dB
     "kcf": (0.0, 1.0),
     "kpd": (-254.0, 254.0),
@@ -1213,16 +1197,14 @@ RS_MEASURED = 0.5  # share of the groove's late lines with a value, per key
 
 def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields (plus the
-    pattern-sequence table's, PS_KEYS, the cycle choice's, CC_KEYS, and the kick evidence's, KE_KEYS, on
-    firmware that streams them);
+    kick evidence's, KE_KEYS, on firmware that streams them);
     every value is in its range; in the groove's last seconds each is measured (not null) on most
     lines, and the lock period is within PERIOD_TOL of x1/2, 1, 2 or 4 beats of the groove's tempo."""
     rows = ctx["rows"]
     if not rows:
         return False, "no stream lines", {}
-    # an optional group (the table's PS_KEYS, the choice's CC_KEYS, the kick evidence's KE_KEYS) joins the
-    # check when the firmware
-    # streams any of its fields
+    # an optional group (the kick evidence's KE_KEYS) joins the check when the firmware streams any of its
+    # fields
     keys: tuple[str, ...] = RS_KEYS
     for group in OPTIONAL_RS_GROUPS:
         if any(k in r for r in rows for k in group):
@@ -1426,7 +1408,7 @@ FEATURES: tuple[Feature, ...] = (
     ),
     Feature(
         "rhythm signals",
-        "m.lp, lsup, agr, agl, rp, rn, fpk, tq (and rps, rpc, psk when streamed)",
+        "m.lp, lsup, agr, agl, rp, rn, fpk, tq (and kcf, kpd when streamed)",
         f"every line carries them (>= {RS_PRESENT:.0%}), each value in range, each measured on "
         f">= {RS_MEASURED:.0%} of the groove's late lines, the lock a multiple of its beat",
         _rhythm_signals,

@@ -257,7 +257,8 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "rs_max_us": info.get("rsMaxUs"),  # the window's worst frame (a cycle start, a decision)
         "rs_bytes": info.get("rsBytes"),
         # Where that time goes (window means, us, in AudioTracker::RsStage order: the kick evidence's bands, pickers,
-        # kick evidence, decision, S3 + peakiness/trust, table, cycle choice, snare score; blinky-firmware#320) and the
+        # kick evidence, decision, S3 + peakiness/trust, snare score, votes; blinky-firmware#320; the table and the cycle
+        # choice until #402) and the
         # snare score's share (#315); earlier firmware: None.
         "rs_stage_us": info.get("rsStageUs"),
         # The code's own time (each stage's clean mean per call x its calls per frame since the fix of the

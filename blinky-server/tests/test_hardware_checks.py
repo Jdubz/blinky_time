@@ -189,71 +189,14 @@ def test_rhythm_signals_allow_null_until_measured_and_a_lock_at_two_beats() -> N
     assert _verdicts(hw_synth.response(rs={"lp": 62.5}))["rhythm signals"] == hc.YES
 
 
-PS_OK = {"rps": 0.7, "rpc": 1, "psk": 2}
-
-
-@pytest.mark.parametrize(
-    ("rs", "why"),
-    [
-        ({**PS_OK, "rpc": 3}, "a choice other than 1 or 2"),
-        ({**PS_OK, "psk": 5}, "more stored patterns than the table's 4"),
-        ({**PS_OK, "rps": 1.5}, "the table's repPred above 1"),
-        ({**PS_OK, "rps": None}, "the table's repPred never measured in the groove"),
-        ({"rpc": 1, "psk": 2}, "one of the table's fields missing while the others stream"),
-    ],
-)
-def test_pattern_sequence_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], why: str) -> None:
-    """The pattern-sequence table's fields (blinky-firmware plan 4.18): checked when streamed."""
-    got = _verdicts(hw_synth.response(rs=rs))
-    assert got["rhythm signals"] == hc.NO, why
-
-
-def test_pattern_sequence_fields_pass_when_streamed_and_in_range_or_absent() -> None:
-    """Valid table fields pass (rps null until measured is allowed as for rp; rpc 2 is the table);
-    firmware without them (every line lacks all three) is judged on the eight alone."""
-    assert _verdicts(hw_synth.response(rs=PS_OK))["rhythm signals"] == hc.YES
-    assert (
-        _verdicts(hw_synth.response(rs={**PS_OK, "rpc": 2, "psk": 4}))["rhythm signals"] == hc.YES
-    )
-    assert _verdicts(hw_synth.response())["rhythm signals"] == hc.YES
-    row = hc._row({"m": {"ts": 1000, "rps": None, "rpc": 1}}, 0.0)
-    assert "rps" in row and row["rps"] is None and row["rpc"] == 1
-
-
-CC_OK = {"ccm": 1.0, "ccf": 0.8, "cc1": 0.8}
-
-
-@pytest.mark.parametrize(
-    ("rs", "why"),
-    [
-        ({**CC_OK, "ccm": 0.5}, "a chosen cycle shorter than S3's"),
-        ({**CC_OK, "ccm": 17.0}, "a chosen cycle past 16 of S3's"),
-        ({**CC_OK, "ccf": 1.2}, "an F above 1"),
-        ({**CC_OK, "cc1": None}, "the 1x's F never measured in the groove"),
-        ({"ccm": 1.0, "ccf": 0.8}, "one of the choice's fields missing while the others stream"),
-    ],
-)
-def test_cycle_choice_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], why: str) -> None:
-    """The cycle choice's fields (blinky-firmware plan 4.24): checked when streamed."""
-    got = _verdicts(hw_synth.response(rs=rs))
-    assert got["rhythm signals"] == hc.NO, why
-
-
-def test_cycle_choice_nulls_are_kept_on_their_rows() -> None:
-    """ccf and cc1 are null until measured (and again after a new section): a null keeps its key on the row, as
-    for RS_KEYS and PS_KEYS, so those lines count as carrying every field. Until 2026-12-05 they were dropped and
-    the firmware's legitimate nulls read as missing fields (blinky-firmware#294's hardware runs: 87-95%)."""
-    row = hc._row({"m": {"ts": 1000, "ccm": 1.0, "ccf": None, "cc1": None}}, 0.0)
-    assert row is not None and row["ccm"] == 1.0
-    assert "ccf" in row and row["ccf"] is None and "cc1" in row and row["cc1"] is None
-
-
-def test_cycle_choice_fields_pass_when_streamed_and_in_range_or_absent() -> None:
-    assert _verdicts(hw_synth.response(rs=CC_OK))["rhythm signals"] == hc.YES
-    assert (
-        _verdicts(hw_synth.response(rs={**CC_OK, **PS_OK, "ccm": 4.0}))["rhythm signals"] == hc.YES
-    )
-    assert _verdicts(hw_synth.response(rs=PS_OK))["rhythm signals"] == hc.YES
+def test_the_removed_table_and_choice_fields_are_not_checked() -> None:
+    """blinky-firmware removed the pattern-sequence table and the cycle choice (2026-12-08, #402): their fields
+    (rps, rpc, psk, ccm, ccf, cc1) no longer join the check, so firmware that still streams them, out of range,
+    is judged on the other fields alone, and a row doesn't carry them."""
+    old = {"rps": 1.5, "rpc": 3, "psk": 5, "ccm": 17.0, "ccf": 1.2, "cc1": None}
+    assert _verdicts(hw_synth.response(rs=old))["rhythm signals"] == hc.YES
+    row = hc._row({"m": {"ts": 1000, "rps": None, "ccm": 1.0}}, 0.0)
+    assert row is not None and "rps" not in row and "ccm" not in row
 
 
 KE_OK = {"kcf": 0.9, "kpd": 14.5}
@@ -275,7 +218,7 @@ def test_kick_evidence_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], w
 
 def test_kick_evidence_fields_pass_when_streamed_and_in_range_or_absent() -> None:
     assert _verdicts(hw_synth.response(rs=KE_OK))["rhythm signals"] == hc.YES
-    every = {**KE_OK, **CC_OK, **PS_OK, "kpd": -3.0}
+    every = {**KE_OK, "kpd": -3.0}
     assert _verdicts(hw_synth.response(rs=every))["rhythm signals"] == hc.YES
     row = hc._row({"m": {"ts": 1000, "kcf": None, "kpd": None}}, 0.0)
     assert row is not None and "kcf" in row and row["kcf"] is None and "kpd" in row
