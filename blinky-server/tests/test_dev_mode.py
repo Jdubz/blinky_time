@@ -835,6 +835,28 @@ def test_the_verdict_gates_on_health_and_asserts_only() -> None:
         "device": {},
     }
     assert timers(info) == {"acfUs": 1, "acfStageMaxUs": [2], "maxFrameMs": 3, "heapPeak": 4}
+    info["lastFault"] = None  # no fault before this boot: not shown
+    assert "lastFault" not in timers(info)
+    fault = {
+        "pc": "0x00036A12",
+        "lr": "0x000365FD",
+        "cfsr": "0x00008200",
+        "task": "audio",
+        "uptimeMs": 9,
+    }
+    info["lastFault"] = fault
+    assert timers(info)["lastFault"] == fault
+
+
+def test_the_stable_check_names_a_fault_before_this_boot() -> None:
+    from blinky_server.testing.hardware_checks import fault_note
+
+    assert fault_note({}) == ""
+    assert fault_note({"lastFault": None}) == ""
+    note = fault_note(
+        {"lastFault": {"pc": "0x00036A12", "lr": "0x1", "cfsr": "0x2", "task": "", "uptimeMs": 9}}
+    )
+    assert note == ", lastFault before this boot: pc 0x00036A12 lr 0x1 cfsr 0x2 task ? at 9 ms"
 
 
 def test_a_package_of_too_many_files_or_bytes_is_refused(

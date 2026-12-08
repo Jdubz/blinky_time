@@ -463,7 +463,8 @@ async def _upload_one(
             if rebooted
             else f"uptime {int(info2.get('millis', 0)) // 1000} s, no reboot "
             f"(watched from {start_ms // 1000} s for {time.time() - start_t:.0f} s)"
-            + (f", resetReason {reason}" if reason is not None else ""),
+            + (f", resetReason {reason}" if reason is not None else "")
+            + fault_note(info2),
         )
     )
     problems = sane(info2, d.id, board)
@@ -484,6 +485,18 @@ async def _upload_one(
 
 
 INFO_KEYS = ("version", "millis", "audioOverruns", "audioSamplesLost", "fps", "maxFrameMs")
+
+
+def fault_note(info: dict[str, Any]) -> str:
+    """The HardFault the chip took before this boot (json info lastFault, blinky-firmware #378), as evidence:
+    its PC and task, to map with the build's ELF. Empty when there was none or the firmware doesn't say."""
+    f = info.get("lastFault")
+    if not isinstance(f, dict):
+        return ""
+    return (
+        f", lastFault before this boot: pc {f.get('pc')} lr {f.get('lr')} cfsr {f.get('cfsr')} "
+        f"task {f.get('task') or '?'} at {f.get('uptimeMs')} ms"
+    )
 
 
 def sane(info: dict[str, Any], device_id: str, board: Board | None) -> list[str]:

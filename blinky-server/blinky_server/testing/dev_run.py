@@ -72,7 +72,12 @@ COMMAND_GAP_S = 0.1
 
 
 def timers(info: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in info.items() if TIMER_RE.search(k) or k in TIMER_KEYS}
+    out = {k: v for k, v in info.items() if TIMER_RE.search(k) or k in TIMER_KEYS}
+    # The HardFault before this boot (blinky-firmware #378, nRF52840): its PC, LR, fault registers and
+    # task, shown only when there was one (null otherwise, and on firmware without the field).
+    if info.get("lastFault"):
+        out["lastFault"] = info["lastFault"]
+    return out
 
 
 # -- steps -------------------------------------------------------------------------------------
