@@ -122,13 +122,15 @@ def main() -> None:
         why = a.evaluate(f"suspectWhy(susBars().find(b => b.start === {bar['start']}))")
         check(why.startswith("Check ") and len(why) > 15, f"its reason in plain words: {why!r}")
         grid = a.evaluate("S.meta.suspect.grid")
-        check(grid and grid["beat_s"] > 0 and a.evaluate("gridOf() !== null && gridSlots(gridOf()).length > 0"),
+        check(grid and grid["beat_s"] > 0 and a.evaluate("gridOf() !== null && gridLines(gridOf(), S.view.start, S.view.start + S.view.dur).length > 0"),
               f"the track's beat grid is drawn ({grid and grid['bpm']} BPM)")
+        # (A hit put between lines, as the playhead or a nudge puts one: whether the mouse snaps depends on how far
+        # it is on screen, which browser_grid.py's snapping checks cover.)
         pt = a.evaluate("(() => { const g = S.meta.suspect.grid, st = g.beat_s / 4, t = g.origin_s + 40.4 * st,"
-                        " p = placeTime(t, 'snare'), k = Math.round((p.time - g.origin_s) / st);"
+                        " p = place(t, 'snare', 'line'), k = Math.round((p.time - g.origin_s) / st);"
                         " return { k, off: Math.abs(p.time - (g.origin_s + k * st)), how: p.how }; })()")
         check(pt["k"] == 40 and pt["off"] <= 0.0151,
-              f"a hit placed between grid lines lands on the nearest 16th (or the attack within 15 ms of it): {pt}")
+              f"a hit put between grid lines lands on the nearest 16th (or the attack within 15 ms of it): {pt}")
         nbr = a.evaluate("breakHits().length")
         check(nbr > 0 and a.evaluate("breakLabels().length") > 0, f"the track's pattern breaks are ringed ({nbr} flagged)")
         a.focus("#overlay")
@@ -276,7 +278,7 @@ def main() -> None:
         for div in ("32", "12", "24", "16"):
             a.select_option("#grid-div", div)
             got = a.evaluate(f"""(() => {{ const g = S.meta.suspect.grid, st = g.beat_s * 4 / {div}, t = {a0} + 1.37 * st;
-                return {{ step: gridStep(g), want: st, line: gridLine(t, g), near: {a0} + st }}; }})()""")
+                return {{ step: hitGrid().step, want: st, line: lineAt(hitGrid(), t), near: {a0} + st }}; }})()""")
             check(near(got["step"], got["want"]) and near(got["line"], got["near"]), f"grid 1/{div}: a hit snaps to the nearest 1/{div} line: {got}")
         a.select_option("#grid-div", "32")
         tq = a0 + 4 * bar + 3 * beat / 8  # an odd 32nd
@@ -385,8 +387,8 @@ def main() -> None:
         # A marker lands on the nearest bar line of the track's grid; Shift places it exactly. Each step resets
         # the view first (an add or a paste can scroll it), and reads state only once the page shows it.
         # The sections' bar grid is the seed file's (the human labels'), else the suspect map's.
-        b_len = a.evaluate("barLen(secGrid())")
-        t_a = a.evaluate("(() => { const g = secGrid(), b = barLen(g); return g.origin_s + Math.round((S.duration * 0.4 - g.origin_s) / b) * b; })()")
+        b_len = a.evaluate("grid().bar")
+        t_a = a.evaluate("(() => { const g = grid(); return lineAt(g, S.duration * 0.4, g.bar); })()")
         sec_y = box["y"] + a.evaluate("LANE.sec.y + LANE.sec.h / 2")
         box_b = b.locator("#overlay").bounding_box()
         sec_y_b = box_b["y"] + b.evaluate("LANE.sec.y + LANE.sec.h / 2")
@@ -439,7 +441,7 @@ def main() -> None:
         check(True, f"its picker retypes it {new_ty}, for B too")
 
         # A drag on a seed puts its marker where it's dropped, on the nearest bar line; the seed shows again.
-        s2 = a.evaluate(f"""(() => {{ const b = barLen(secGrid()), ss = seedData().seeds;
+        s2 = a.evaluate(f"""(() => {{ const b = grid().bar, ss = seedData().seeds;
             return ss.find(x => Math.abs(x.time - {s1['time']}) > 4 * b && x.time + 3 * b < S.duration
                                 && !ss.some(y => y !== x && Math.abs(y.time - (x.time + 2 * b)) < 2 * b)) || null; }})()""")
         if s2 is not None:
@@ -452,7 +454,7 @@ def main() -> None:
             a.wait_for_function("S.sections.length === 2 && S.drag === null")
             # The nearest bar line of the drawn grid to the drop: on an unreviewed track that's the automatic grid,
             # which needn't be the grid the seed file sits on (the labels' fit).
-            g = a.evaluate("secGrid()")
+            g = a.evaluate("trackGrid()")
             drop = s2["time"] + 2.3 * b_len
             moved_t = round(g["origin_s"] + round((drop - g["origin_s"]) / b_len) * b_len, 4)
             check(a.evaluate(f"({on_seed})({moved_t}, {json.dumps(s2['type'])})")
