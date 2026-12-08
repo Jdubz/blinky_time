@@ -409,6 +409,8 @@ def snap_behaviour(args) -> None:
         nb = int((a.evaluate("S.duration") - o) / bar)
         a.evaluate(f"edit(() => {{ S.onsets = S.onsets.filter(o => o.type !== 'kick' || o.time < {o + 0.4 * nb * bar} || o.time > {o + 0.8 * nb * bar}); }})")
         b0 = o + int(0.45 * nb) * bar  # bars from here on have no kicks: every kick placed is new
+        # (and no expected-hit markers or seeds: a click near one takes it, which the checks above cover)
+        a.evaluate("['show-expected', 'show-seeds'].forEach(id => document.getElementById(id).checked = false); drawAll()")
 
         def attack(on: bool) -> None:
             a.evaluate(f"document.getElementById('snap-add').checked = {'true' if on else 'false'}")
