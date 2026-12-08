@@ -344,6 +344,9 @@ def main() -> None:
                 check(a.evaluate("minorSeedsShown().length") == n_c, "Ctrl+Z brings it back")
                 a.evaluate("S.sel.clear(); drawAll()")
             print(f"     ({n_c} minor candidates on this track)", flush=True)
+        # The header's counts grew ("2 minor") and its row can wrap, moving the lanes down: read where they are now.
+        y0, box = box["y"], a.locator("#overlay").bounding_box()
+        print(f"     (lanes at y {box['y']:.0f}, were {y0:.0f})", flush=True)
 
         # The grid menu: a finer grid or triplets move where a hit snaps, and Shift+double-click places a hit
         # exactly where it's clicked (the odd kick off the grid). Attack snap off, so the grid alone decides.
@@ -386,6 +389,10 @@ def main() -> None:
             a.mouse.down()
             a.mouse.move(box["x"] + a.evaluate(f"t2x({t1})"), ry, steps=8)
             a.mouse.up()
+            if a.evaluate("S.region") is None:  # say what took the press, to tell a moved page from a broken drag
+                print("     ruler drag made no region; under the press:", a.evaluate(
+                    f"(() => {{ const e = document.elementFromPoint({box['x'] + a.evaluate(f't2x({t0})')}, {ry}); "
+                    "return e && (e.id || e.tagName); })()"), a.evaluate("S.secSel"), flush=True)
             return a.evaluate("S.region")
 
         def span_text() -> str:
