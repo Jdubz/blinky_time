@@ -514,9 +514,10 @@ function nextSuspect() {
   if (!susBars().length) return toast("this track has no suspect map: review it in order");
   gotoSuspect(nextSuspectBar());
 }
-function hitExpected(x, lane) {
+function hitExpected(x, lane) {  // within reach, and never past halfway to the next line (zoomed out, that's a 16th away)
   if (lane !== "kick" && lane !== "snare") return null;
-  let best = null, bd = HIT_PX + 1;
+  const g = hitGrid();
+  let best = null, bd = Math.min(HIT_PX + 1, g ? g.step * W / S.view.dur / 2 : Infinity);
   for (const e of expHits()) {
     if (e.type !== lane) continue;
     const d = Math.abs(t2x(e.time) - x);
