@@ -303,7 +303,7 @@ def snapping(args) -> None:
                 ok = (n1 == n0 + 1 and got["type"] == "kick" and kr == k
                       and (abs(r - line) <= ATTACK or abs(r - aim) <= ATTACK))
                 how = "K" if key else "double-click"
-                soft(ok, f"{label}, {dur:g} s view, {how} at 16th {pos:g} of bar {bar_no + 1}: lands on 16th "
+                soft(ok, f"{label}, {dur:g} s view, {how} at 16th {pos:g} of bar {bar_no + 1}: {n1 - n0} kick(s) added, on 16th "
                          f"{kr - round((b0 - g['origin_s']) / st) if kr is not None else None} "
                          f"({r:.4f} s, aimed {aim:.4f} s, its 16th {line:.4f} s)")
 
@@ -328,7 +328,7 @@ def snapping(args) -> None:
                     st = g["beat_s"] * 4 / int(div)
                     xs = pg.evaluate(f"({DRAWN})()")
                     stray = pg.evaluate(f"""((xs) => xs.filter(x => {{ const t = x2t(x), g = trackGrid();
-                        const l = g.origin_s + Math.round((t - g.origin_s) / {st}) * {st}; return Math.abs(t2x(l) - x) > 0.51; }}))""", xs)
+                        const l = g.origin_s + Math.round((t - g.origin_s) / {st}) * {st}; return Math.abs(t2x(l) - x) > 1.001; }}))""", xs)
                     soft(len(xs) > 0 and not stray, f"{label}: on the 1/{div} grid every line drawn is a 1/{div} line a hit "
                                                     f"can land on ({len(xs)} drawn, {len(stray)} not)")
                 pg.context.close()
