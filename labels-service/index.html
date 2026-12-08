@@ -26,7 +26,10 @@
   button:disabled { opacity: .45; cursor: not-allowed; }
   select { padding: 2px 4px; }
   label { white-space: nowrap; }
-  header { display: flex; gap: 10px; align-items: center; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header { display: flex; gap: 10px; align-items: center; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: nowrap; }
+  /* One row whatever its text says (counts, status), so the lanes never move under the mouse: the track name and the status give way. */
+  header > * { flex-shrink: 0; white-space: nowrap; }
+  header > #trackname, header > #status { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   header h1 { font-size: 15px; margin: 0 6px 0 0; }
   #trackname { font-weight: 600; font-size: 14px; }
   .badge { padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; background: var(--panel2); border: 1px solid var(--line); }

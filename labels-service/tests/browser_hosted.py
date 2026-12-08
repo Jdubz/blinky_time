@@ -344,9 +344,9 @@ def main() -> None:
                 check(a.evaluate("minorSeedsShown().length") == n_c, "Ctrl+Z brings it back")
                 a.evaluate("S.sel.clear(); drawAll()")
             print(f"     ({n_c} minor candidates on this track)", flush=True)
-        # The header's counts grew ("2 minor") and its row can wrap, moving the lanes down: read where they are now.
+        # The header's counts grew ("2 minor"), and it stays one row: the lanes haven't moved.
         y0, box = box["y"], a.locator("#overlay").bounding_box()
-        print(f"     (lanes at y {box['y']:.0f}, were {y0:.0f})", flush=True)
+        check(box["y"] == y0, f"the lanes stay put when the header's counts grow ({box['y']} vs {y0})")
 
         # The grid menu: a finer grid or triplets move where a hit snaps, and Shift+double-click places a hit
         # exactly where it's clicked (the odd kick off the grid). Attack snap off, so the grid alone decides.
