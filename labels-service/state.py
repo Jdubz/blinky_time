@@ -5,9 +5,12 @@ the server applies operations in order (each gets the next revision number), and
 pulls the operations it hasn't seen yet. Hits have stable ids, so two people editing the same track
 change different hits and never overwrite each other; on the same hit, the later edit wins.
 
-    {"op": "add",    "id": "...", "time": 1.2345, "type": "kick"}   (an existing id: move + retype)
+    {"op": "add",    "id": "...", "time": 1.2345, "type": "kick"}   (an existing id: move + retype; "minor": true
+                                                                       adds it minor, e.g. a pasted or undone one)
     {"op": "move",   "id": "...", "time": 1.2361}
     {"op": "type",   "id": "...", "type": "snare"}
+    {"op": "minor",  "id": "...", "on": true}                         (the owner's minor flag: a real hit that
+                                                                       doesn't matter musically, e.g. a ghost snare)
     {"op": "del",    "id": "..."}
     {"op": "review", "a": 0.0, "b": 6.0, "on": true}                 (mark a range reviewed or not)
     {"op": "note_add",  "id": "...", "text": "...", "range": [a, b] | null}   (a reviewer note)
@@ -23,6 +26,9 @@ change different hits and never overwrite each other; on the same hit, the later
 Reviewer notes are untrusted public text: the server cleans each one (labelcheck.clean_note_text:
 no control or format characters, trimmed), caps it at labelcheck.MAX_NOTE_CHARS and a track at
 labelcheck.MAX_NOTES, and refuses an empty one. They're published in the label file's "notes".
+
+A hit is [time, type, minor]. A minor hit keeps its time and type; the label file writes it as
+{"time", "type", "minor": true} (labelcheck.MINOR_KEY), and a file without minor hits is unchanged.
 
 Section markers say where the track's sections and phrases start: a time and a type (one of
 labelcheck.SECTION_TYPES, or null for a phrase boundary inside the current section), at most
@@ -89,6 +95,9 @@ class TrackStore:
             st.setdefault("notes", {})  # a state saved before notes existed
             st.setdefault("sections", {})  # ... or before section markers
             st.setdefault("sections_reviewed", False)
+            for h in st["hits"].values():  # a state saved before minor hits: [time, type]
+                if len(h) == 2:
+                    h.append(False)
             self._cache[stem] = st
         return st
 
@@ -102,7 +111,7 @@ class TrackStore:
         # Ids are unique per generation of the state (h1.. at first, r<rev>h1.. after a reset), so an
         # operation a page built from an older generation finds no hit and changes nothing.
         prefix = "h" if rev == 0 else f"r{rev}h"
-        hits = {f"{prefix}{i + 1}": [round(float(o["time"]), 4), o["type"]]
+        hits = {f"{prefix}{i + 1}": [round(float(o["time"]), 4), o["type"], o.get(labelcheck.MINOR_KEY) is True]
                 for i, o in enumerate(sorted(init["onsets"], key=lambda o: (o["time"], o["type"])))
                 if o["type"] in labelcheck.LABEL_TYPES}
         notes = {f"{prefix[:-1]}n{i + 1}": {"text": n["text"], "range": n.get("range")}
@@ -133,7 +142,8 @@ class TrackStore:
         with self._lock:
             st = self._load(stem)
             return {"rev": st["rev"], "reviewed_ranges": st["reviewed"],
-                    "onsets": sorted(({"id": i, "time": t, "type": ty} for i, (t, ty) in st["hits"].items()),
+                    "onsets": sorted(({"id": i, "time": t, "type": ty, **({"minor": True} if m else {})}
+                                      for i, (t, ty, m) in st["hits"].items()),
                                      key=lambda o: o["time"]),
                     "notes": [{"id": i, **n} for i, n in st["notes"].items()],
                     "sections": sorted(({"id": i, "time": t, "type": ty} for i, (t, ty) in st["sections"].items()),
@@ -217,7 +227,7 @@ class TrackStore:
 
     @staticmethod
     def _check(o: Any, limit: float) -> dict[str, Any]:
-        if not isinstance(o, dict) or o.get("op") not in ("add", "move", "type", "del", "review") + NOTE_OPS + SECTION_OPS:
+        if not isinstance(o, dict) or o.get("op") not in ("add", "move", "type", "del", "minor", "review") + NOTE_OPS + SECTION_OPS:
             raise OpError(f"bad operation {str(o)[:200]}")
         kind = o["op"]
         if kind in NOTE_OPS:
@@ -241,6 +251,15 @@ class TrackStore:
             if o.get("type") not in labelcheck.LABEL_TYPES:
                 raise OpError(f"type must be kick or snare in {o!r}")
             out["type"] = o["type"]
+        if kind == "add" and "minor" in o:
+            if not isinstance(o["minor"], bool):
+                raise OpError(f"minor must be true or false in {str(o)[:200]}")
+            if o["minor"]:
+                out["minor"] = True
+        if kind == "minor":
+            if not isinstance(o.get("on"), bool):
+                raise OpError(f"minor needs on: true or false in {str(o)[:200]}")
+            out["on"] = o["on"]
         return out
 
     @staticmethod
@@ -366,16 +385,18 @@ class TrackStore:
             return st["reviewed"] != before
         cur = hits.get(op["id"])
         if kind == "add":
-            new = [op["time"], op["type"]]
+            new = [op["time"], op["type"], op.get("minor") is True]
         elif cur is None:
             return False
         elif kind == "del":
             del hits[op["id"]]
             return True
         elif kind == "move":
-            new = [op["time"], cur[1]]
+            new = [op["time"], cur[1], cur[2]]
+        elif kind == "minor":
+            new = [cur[0], cur[1], op["on"]]
         else:
-            new = [cur[0], op["type"]]
+            new = [cur[0], op["type"], cur[2]]
         if new == cur:
             return False
         hits[op["id"]] = new
@@ -413,13 +434,18 @@ class TrackStore:
             dur = st["duration"]
             if dur is None:
                 return None
-            onsets = sorted({(t, ty) for t, ty in st["hits"].values()})
+            # One onset per time and type; two hits there (two pages adding one at once) are minor only if both are.
+            flags: dict[tuple[float, str], bool] = {}
+            for t, ty, m in st["hits"].values():
+                flags[(t, ty)] = flags.get((t, ty), True) and m
+            onsets = sorted(flags)
             ranges = [[round(a, 3), round(min(b, dur), 3)] for a, b in st["reviewed"] if min(b, dur) > a]
             ranges = labelcheck.merge_ranges(ranges)
             out = {"schema": labelcheck.SCHEMA, "track": stem, "audio_sha256": st["audio_sha256"],
                    "duration": dur, "started_from": st["started_from"], "reviewed_ranges": ranges,
                    "complete": labelcheck.is_complete(ranges, dur),
-                   "onsets": [{"time": t, "type": ty} for t, ty in onsets],
+                   "onsets": [{"time": t, "type": ty, **({labelcheck.MINOR_KEY: True} if flags[(t, ty)] else {})}
+                              for t, ty in onsets],
                    "updated": st["updated"] or hosted.now_iso()}
             notes = [{"text": n["text"], "range": n["range"] if n["range"] is None or n["range"][1] <= dur + labelcheck.END_TOL_S
                       else None} for n in st["notes"].values()]

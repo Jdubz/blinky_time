@@ -15,7 +15,7 @@
   :root {
     --bg: #14161c; --panel: #1c1f27; --panel2: #242833; --line: #333846; --text: #e3e6ee; --dim: #8a90a0;
     --kick: #ff9f1c; --snare: #3ec5ff; --hihat: #9aa0ad; --sel: #ffffff; --rev: #2bb673; --unrev: #5a2a2a;
-    --warn: #e0a800; --err: #e5484d; --region: rgba(120,160,255,0.18); --play: #ff4d6d; --note: #b48cff; --section: #ff7ad9;
+    --warn: #e0a800; --err: #e5484d; --region: rgba(120,160,255,0.18); --play: #ff4d6d; --note: #b48cff; --section: #ff7ad9; --minor-seed: #d4e157;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -135,6 +135,8 @@
     <button id="btn-break" title="Select the next snare that breaks the track's pattern (red ring): X deletes it, P skips (P)">Next break</button>
     <button id="btn-copy" title="Copy the selection's labels (its ends on the toolbar's grid lines); the cursor moves to its end, so Paste goes right behind it (Ctrl+C)">Copy</button>
     <button id="btn-paste" title="Paste one copy of the copied section at the cursor, replacing the copied drum's labels there (a section selected in the kick or snare lane is that drum only, one on the ruler both); the cursor moves to its end, so pressing again carries on (Ctrl+V)">Paste</button>
+    <button id="btn-minor" title="Mark the selected hits minor, or take the mark back (Q): real hits that don't matter musically, like a ghost snare just before the backbeat. Scoring ignores them either way: detecting one isn't a hit or a false positive, missing one isn't a miss. They stay labels (hollow), with their drum and time">Minor</button>
+    <button id="btn-minor-next" title="Select the next minor candidate after the cursor (dashed ring: a hit well below the level of the same drum around it): listen, then Q marks it minor (Shift+Q)">Next minor?</button>
     <button id="btn-track-review" class="primary" title="Mark the whole track reviewed, all at once, then add notes on it (R)">Mark track reviewed</button>
   </div>
   <div class="grp">
@@ -183,6 +185,7 @@
   <h3>Reviewing</h3>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-breaks" checked> ring pattern breaks</label></div><div class="desc"><strong style="color:var(--text)">Pattern breaks.</strong> A red ring on each snare that sits in a 16th of the bar the track's snares almost never use (under 35% of the bars). On the first reviewed tracks almost every such snare was a false one: a hi-hat, percussion or a double hit. <em>Next break</em> (<kbd>P</kbd>) selects the next one still labelled: listen, then <kbd>X</kbd> deletes it or <kbd>P</kbd> moves on. Only on tracks with one clear snare pattern; a hint, never saved.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-expected" checked> show expected hits</label></div><div class="desc"><strong style="color:var(--text)">Expected-hit markers.</strong> Hollow markers in the kick and snare lanes where the track's repeating pattern says a hit should be, the audio has an attack, and there's no label. One click on a marker adds it as a label. They're hints: they're never saved. They hide once there's a label within ±30 ms, and once the track is reviewed.</div></div>
+    <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-minor-seeds" checked> show minor candidates</label></div><div class="desc"><strong style="color:var(--text)">Minor candidates.</strong> A dashed <span style="color:var(--minor-seed)">yellow-green</span> ring round a kick or snare label that is 6 dB or more quieter than the same drum's hits around it (from the audio), the likeliest ghost notes. <em>Next minor?</em> (<kbd>Shift+Q</kbd>) selects the next one: listen, then <kbd>Q</kbd> marks it minor, or leave it. They're suggestions, never saved; a ring goes once its hit is minor.</div></div>
     <div class="setting"><div class="ctl"><label><input type="checkbox" id="show-seeds" checked> show seed section markers</label></div><div class="desc"><strong style="color:var(--text)">Seed section markers.</strong> Hollow, dashed flags in the <span class="sec">sections</span> lane, named with a <em>?</em>: where a section might start because the kick and snare pattern changes, the kicks stop (<em>breakdown?</em>) or come back (<em>drop?</em>), or the harmony changes. They're suggestions, never saved: a click on one makes it a section marker, a drag puts it where you drop it, <em>Use seeds</em> takes them all. A seed hides while a marker is within half a bar of it, and they all hide once the sections are marked reviewed.</div></div>
   <h3>Editing</h3>
     <div class="setting"><div class="ctl"><span class="dim">grid menu in the toolbar</span></div><div class="desc"><strong style="color:var(--text)">Snap to the grid.</strong> The toolbar's grid menu picks the lines drawn behind the lanes: 1/16 by default, or 1/8, 1/32, 1/8 or 1/16 triplets, or off. Those lines are the only ones anything snaps to. A hit you add (double-click, <kbd>K</kbd>/<kbd>S</kbd> at the mouse) or drag snaps to a line when you point within 10 pixels of it; point farther from the lines and it goes where you point, so a kick off the grid (swing, a ghost, a flam) is as easy to place as one on it. Zoomed out, once the lines are under 20 pixels apart, everything snaps; zoom in to place between them. Before you click, the line it will snap to lights up and a hollow marker shows where the hit lands. <kbd>←</kbd>/<kbd>→</kbd> move a hit one line; <kbd>K</kbd>/<kbd>S</kbd> while playing add at the playhead's nearest line. Selections (for copy and paste, the loop and notes) and the paste point go to the nearest lines, however far, so a 1/16 grid selects in sixteenths; with the grid off they go exactly where you click. <kbd>Shift</kbd> places a hit exactly where you point (double-click, drag) and <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> nudges it 1 ms. Tracks without a grid place hits where you click.</div></div>
@@ -212,6 +215,7 @@
         <li><em>delete:</em> select it and press <kbd>X</kbd>;</li>
         <li><em>copy a section's pattern over others:</em> when the real hits repeat but the labels are scattered, fix one section (a bar, say) and select it by dragging on the ruler (<kbd>Alt</kbd>+drag over the lanes works too, though some Linux desktops take Alt+drag for moving windows; a plain drag that starts on a hit moves the hit). A selection's ends go to the nearest lines of the toolbar's grid (1/16 by default), so it's whole 16ths, beats or bars. Press <kbd>Ctrl+C</kbd> (<em>Copy</em>): the cursor moves to the end of the section, and <kbd>Ctrl+V</kbd> (<em>Paste</em>) puts one copy there, right behind it, replacing the labels in that span, then moves the cursor to its end, so pressing <kbd>Ctrl+V</kbd> again carries on bar after bar to cover the track. To paste somewhere else, click there first (on a hit works too) or select a span: the copy starts at the grid line nearest the cursor. What you select is what's copied: select the section by dragging in the kick or the snare lane (the lane lights up) and the copy holds only that drum, and a paste replaces only that drum's labels, so a steady kick pattern can be laid down without touching the snares. A section selected on the ruler copies and pastes both drums. Pasted hits snap to the attack beside them when "then snap to the attack" is on. <kbd>Ctrl+Z</kbd> takes back one paste and puts the cursor back too;</li>
         <li><em>swap kick ↔ snare:</em> select it and press <kbd>C</kbd>;</li>
+        <li><em>mark a hit minor:</em> select it and press <kbd>Q</kbd> (or <em>Minor</em>): a real hit that doesn't matter musically, like a ghost snare just before the backbeat. It stays a label, drawn hollow, with its drum and time, but scoring ignores it either way: detecting it isn't a hit or a false positive, and missing it isn't a miss. <kbd>Q</kbd> again takes the mark back. Hits with a dashed yellow-green ring are candidates, quieter than the same drum around them: <em>Next minor?</em> (<kbd>Shift+Q</kbd>) selects the next one. Copy and paste carry the mark;</li>
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one line of the toolbar's grid (a 16th by default), then onto the attack; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid.</li>
       </ul></li>
     <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
@@ -229,6 +233,7 @@
     <tr><td>beat grid</td><td>Behind the waveform and the kick and snare lanes: bar lines (numbered, every other bar shaded), beats, and the toolbar's grid (16ths by default) when zoomed in: the lines hits snap to. Fitted to the track, so the drum pattern lines up bar after bar and a hit that breaks it stands out: to your own labels once the drums are marked reviewed (<em>grid: from your labels</em> in the toolbar), else automatically (<em>grid: automatic</em>). <kbd>G</kbd> or Settings turns it off.</td></tr>
     <tr><td class="k">kick lane</td><td>The 30–150 Hz band: the fill is its loudness, the line its onset strength. Peaks in the line are likely kicks. Kick labels are the markers.</td></tr>
     <tr><td class="s">snare lane</td><td>The 150 Hz–5 kHz band, drawn the same way, with the snare labels.</td></tr>
+    <tr><td>minor hits</td><td>Hollow, faded markers: hits you marked minor (<kbd>Q</kbd>), real but musically unimportant. A dashed <span style="color:var(--minor-seed)">yellow-green</span> ring is a minor candidate (a suggestion, never saved).</td></tr>
     <tr><td>pattern breaks</td><td>A red ring on a snare label in a 16th the track's snares almost never use: most likely not a snare. Hover it for how rare the slot is. Only on tracks with one clear snare pattern.</td></tr>
     <tr><td>expected hits</td><td>Hollow markers in the kick or snare lane: the pattern expects a hit there and the audio has an attack, but there's no label. Click to add. Only a hint.</td></tr>
     <tr><td>suspect</td><td>Bars to check first: <span class="sus-high">red</span> high priority, <span class="sus-med">amber</span> medium; faded once the track is reviewed. Hover for the reason. The overview shows the same colours.</td></tr>
@@ -239,7 +244,7 @@
   <table id="help-keys">
     <tr><td><kbd>Space</kbd> play / pause</td><td><kbd>K</kbd> / <kbd>S</kbd> add kick / snare (at the mouse when paused, as a double-click; while playing at the playhead, on its nearest grid line)</td><td><kbd>R</kbd> mark the track reviewed (+ notes), <kbd>Shift+R</kbd> unmark</td></tr>
     <tr><td><kbd>L</kbd> loop region (or view)</td><td><kbd>N</kbd> snap selected to onset peak (±25 ms)</td><td></td></tr>
-    <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> rate 1.0 / 0.75 / 0.5</td><td><kbd>C</kbd> change class kick ↔ snare</td><td><kbd>PgDn</kbd> / <kbd>PgUp</kbd> next / previous screen</td></tr>
+    <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> rate 1.0 / 0.75 / 0.5</td><td><kbd>C</kbd> change class kick ↔ snare · <kbd>Q</kbd> minor on / off, <kbd>Shift+Q</kbd> next minor candidate</td><td><kbd>PgDn</kbd> / <kbd>PgUp</kbd> next / previous screen</td></tr>
     <tr><td><kbd>Shift+K</kbd> / <kbd>Shift+S</kbd> kick / snare clicks</td><td><kbd>X</kbd> / <kbd>Del</kbd> delete selected</td><td><kbd>I</kbd> next check issue</td></tr>
     <tr><td><kbd>B</kbd> band solo full → low → mid</td><td><kbd>←</kbd> <kbd>→</kbd> move one grid line (the toolbar's grid), <kbd>Shift</kbd> 1 ms off the grid (no selection: pan)</td><td><kbd>+</kbd> / <kbd>−</kbd> zoom, <kbd>0</kbd> whole track, <kbd>Z</kbd> 1 s zoom ↔ back</td></tr>
     <tr><td><kbd>T</kbd> track list, <kbd>?</kbd> this help, <kbd>Esc</kbd> close</td><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> select next / previous hit</td><td><kbd>Home</kbd> / <kbd>End</kbd> start / end</td></tr>
@@ -398,7 +403,7 @@ const LANES = [
 let y0 = 0; for (const l of LANES) { l.y = y0; y0 += l.h; }
 const STACK_H = y0;
 const LANE = Object.fromEntries(LANES.map(l => [l.id, l]));
-const COL = { kick: "#ff9f1c", snare: "#3ec5ff", hihat: "#9aa0ad", sel: "#ffffff", rev: "#2bb673", unrev: "#5a2a2a", play: "#ff4d6d", cursor: "#ffd75e", high: "#e5484d", medium: "#e0a800", note: "#b48cff", section: "#ff7ad9" };
+const COL = { kick: "#ff9f1c", snare: "#3ec5ff", hihat: "#9aa0ad", sel: "#ffffff", rev: "#2bb673", unrev: "#5a2a2a", play: "#ff4d6d", cursor: "#ffd75e", high: "#e5484d", medium: "#e0a800", note: "#b48cff", section: "#ff7ad9", minorSeed: "#d4e157" };
 
 const $ = (id) => document.getElementById(id);
 const S = {
@@ -436,6 +441,10 @@ function seedLabel(name) { const s = CFG.seeds.find(x => x.name === name); retur
 function seedBad(name) { const s = CFG.seeds.find(x => x.name === name); return !!(s && s.warning); }
 function lowerBound(t) { let lo = 0, hi = S.onsets.length; while (lo < hi) { const m = (lo + hi) >> 1; if (S.onsets[m].time < t) lo = m + 1; else hi = m; } return lo; }
 function sortOnsets() { S.onsets.sort((a, b) => a.time - b.time); }
+// A hit as the page keeps it: { id, time, type } plus minor: true on the owner's minor hits (a real onset that
+// doesn't matter musically, e.g. a ghost snare: scored as don't-care). Absent means not minor, so a copy ({ ...o })
+// keeps the flag and undo restores it.
+function hitOf(o) { return o.minor === true ? { id: o.id, time: +o.time, type: o.type, minor: true } : { id: o.id, time: +o.time, type: o.type }; }
 
 // ---------------------------------------------------------------- reviewed ranges
 function mergeRanges(rs) {
@@ -874,6 +883,7 @@ function drawMain() {
   drawRefs(g);
   drawExpected(g);
   drawMarkers(g);
+  drawMinorSeeds(g);
   // lane captions
   g.font = "10px system-ui, sans-serif"; g.fillStyle = "#8a90a0";
   if (S.ana) {
@@ -1060,11 +1070,16 @@ function drawMarkers(g) {
   const t0 = S.view.start - 0.05, t1 = S.view.start + S.view.dur + 0.05;
   for (let i = lowerBound(t0); i < S.onsets.length && S.onsets[i].time <= t1; i++) {
     const o = S.onsets[i], x = Math.round(t2x(o.time)) + 0.5, sel = S.sel.has(o.id), col = sel ? COL.sel : COL[o.type], L = LANE[o.type];
-    g.strokeStyle = col; g.globalAlpha = sel ? 0.9 : 0.45; g.lineWidth = 1;
+    // A minor hit (the owner's flag: real, but doesn't matter musically) is hollow and faded, with a dotted stem;
+    // it's grabbed, selected and edited like any other.
+    g.strokeStyle = col; g.globalAlpha = sel ? 0.9 : o.minor ? 0.2 : 0.45; g.lineWidth = 1;
     g.beginPath(); g.moveTo(x, LANE.spec.y); g.lineTo(x, LANE.wave.y + LANE.wave.h); g.stroke();
-    g.globalAlpha = 1; g.lineWidth = sel ? 2 : 1.5;
-    g.beginPath(); g.moveTo(x, L.y + 12); g.lineTo(x, L.y + L.h - 10); g.stroke();
-    g.fillStyle = col; g.beginPath(); g.moveTo(x - 5, L.y + 12); g.lineTo(x + 5, L.y + 12); g.lineTo(x, L.y + 20); g.closePath(); g.fill();
+    g.globalAlpha = o.minor && !sel ? 0.75 : 1; g.lineWidth = sel ? 2 : 1.5;
+    if (o.minor) g.setLineDash([2, 3]);
+    g.beginPath(); g.moveTo(x, L.y + 12); g.lineTo(x, L.y + L.h - 10); g.stroke(); g.setLineDash([]);
+    g.fillStyle = col; g.beginPath(); g.moveTo(x - 5, L.y + 12); g.lineTo(x + 5, L.y + 12); g.lineTo(x, L.y + 20); g.closePath();
+    if (o.minor) { g.fillStyle = "#11141b"; g.fill(); g.stroke(); } else g.fill();
+    g.globalAlpha = 1;
     if ($("show-breaks").checked && breakAt(o)) {  // a pattern break: a red ring round the head
       g.strokeStyle = COL.high; g.lineWidth = 2; g.beginPath(); g.arc(x, L.y + 15, 9, 0, 2 * Math.PI); g.stroke();
     }
@@ -1103,7 +1118,9 @@ function drawOverlay() {
     g.beginPath(); g.moveTo(x, L.y + 12); g.lineTo(x, L.y + L.h - 10); g.stroke();
     g.beginPath(); g.moveTo(x - 7, L.y + 10); g.lineTo(x + 7, L.y + 10); g.lineTo(x, L.y + 22); g.closePath(); g.stroke();
     g.globalAlpha = 1; g.lineWidth = 1;
-    g.font = "10px system-ui, sans-serif"; g.fillStyle = "#ffffff"; g.fillText(`drag to move this ${o.type}`, x + 9, L.y + L.h - 14);
+    g.font = "10px system-ui, sans-serif"; g.fillStyle = "#ffffff"; g.fillText(`drag to move this ${o.minor ? "minor " : ""}${o.type} · Q: ${o.minor ? "not minor" : "minor"}`, x + 9, L.y + L.h - 14);
+    const mc = !o.minor && minorSeedAt(o);
+    if (mc) { g.fillStyle = COL.minorSeed; g.fillText(`minor? ${minorWhy(mc)} · Q marks it minor`, x + 9, L.y + L.h - 26); }
     const br = breakAt(o);
     if (br) { g.fillStyle = COL.high; g.fillText(`breaks the pattern: ${Math.round(100 * br.share)}% of bars have a snare here`, x + 9, L.y + L.h - 26); }
   }
@@ -1318,9 +1335,9 @@ function beatsText(len) {
 // only, one selected on the ruler or the waveform is both.
 function copyClasses(c) { return c && c.only ? [c.only] : ["kick", "snare"]; }
 function clipText(c) {
-  const cl = copyClasses(c), k = c.hits.filter(h => h.type === "kick").length, sn = c.hits.length - k;
+  const cl = copyClasses(c), k = c.hits.filter(h => h.type === "kick").length, sn = c.hits.length - k, mn = c.hits.filter(h => h.minor).length;
   const what = cl.length === 2 ? `${plural(k, "kick")}, ${plural(sn, "snare")}` : cl[0] === "kick" ? plural(k, "kick") : plural(sn, "snare");
-  return `${beatsText(c.len)} (${what})`;
+  return `${beatsText(c.len)} (${what}${mn ? `, ${mn} minor` : ""})`;
 }
 function copyPattern() {
   if (!S.region || S.region[1] - S.region[0] < minSpan()) return toast("select the section to copy first: drag over it on the ruler (or Alt+drag over the lanes)");
@@ -1330,7 +1347,7 @@ function copyPattern() {
   // Selected in the kick or snare lane: that drum only, and a paste replaces only it. Otherwise both drums.
   const only = S.regionLane;
   const hits = S.onsets.filter(o => o.time >= a - h && o.time < e - h && (!only || o.type === only))
-    .map(o => ({ dt: o.time - a, type: o.type }));
+    .map(o => ({ dt: o.time - a, type: o.type, minor: !!o.minor }));
   S.clip = { len: e - a, hits, h, only };
   S.region = [a, e]; S.regionAnchor = a; S.cursor = e;
   drawAll(); updateInfo();
@@ -1359,12 +1376,12 @@ function pastePattern() {
     if (base >= E - h || base > S.duration) continue;
     const at = Math.max(0, base), time = clamp(attackNear(at, x.type) ?? at, 0, S.duration);
     if (clash(time, x.type, kept) || clash(time, x.type, add)) continue;
-    add.push({ time, type: x.type });
+    add.push({ time, type: x.type, minor: x.minor });
   }
   const removed = S.onsets.length - kept.length;
   edit(() => {
     S.onsets = kept;
-    const ids = add.map(x => { const id = newId(); S.onsets.push({ id, time: x.time, type: x.type }); return id; });
+    const ids = add.map(x => { const id = newId(); S.onsets.push(hitOf({ id, time: x.time, type: x.type, minor: x.minor })); return id; });
     S.sel = new Set(ids);
   });
   S.region = [A, B]; S.regionAnchor = A; S.cursor = B;
@@ -1416,6 +1433,47 @@ function nudge(sgn, fine) {
   const sel = selected(), g = fine ? null : hitGrid(); if (!sel.length) return;
   edit(() => { for (const o of sel) o.time = g ? place(lineAt(g, o.time) + sgn * g.step, o.type, "line").time : clamp(o.time + sgn * 0.001, 0, S.duration); });
   if (sel.length === 1) S.cursor = sel[0].time;
+}
+// Q: the owner's minor flag on the selected hits (all minor, or all back when every one already is). A minor hit is
+// a real onset that doesn't matter musically (a ghost snare, say): it keeps its type and time, and scoring treats
+// it as don't-care (blinky-corpus drum_scoring). One undoable edit, synced and published like any other.
+function toggleMinor() {
+  const sel = selected(); if (!sel.length) return toast("nothing selected: click a hit (or select a region), then Q");
+  const on = !sel.every(o => o.minor);
+  edit(() => { for (const o of sel) { if (on) o.minor = true; else delete o.minor; } });
+  toast(on ? `${plural(sel.length, "hit")} marked minor (don't-care in scoring) · Q again takes it back` : `${plural(sel.length, "hit")} no longer minor`);
+}
+// Minor candidates (edm/minor_seeds/<stem>.json, blinky-corpus scripts/minor_seeds.py): labelled hits well below the
+// level of the same drum's hits around them. Suggestions, never state: a dashed ring on the label while it's there
+// and not minor; Q on it flags it. Shift+Q selects the next one after the cursor.
+const MINOR_SEED_WIN = 0.020;
+function minorSeedData() { return (S.meta && S.meta.minor_seeds) || null; }
+function minorCands() { const d = minorSeedData(); return d && $("show-minor-seeds").checked ? d.candidates : []; }
+function minorSeedLabel(c) {  // the label a candidate is about: the nearest of its drum within MINOR_SEED_WIN
+  let best = null, bd = MINOR_SEED_WIN;
+  for (let i = lowerBound(c.time - MINOR_SEED_WIN); i < S.onsets.length && S.onsets[i].time <= c.time + MINOR_SEED_WIN; i++) {
+    const o = S.onsets[i], d = Math.abs(o.time - c.time); if (o.type === c.type && d <= bd) { bd = d; best = o; }
+  }
+  return best;
+}
+function minorSeedsShown() { return minorCands().map(c => ({ c, o: minorSeedLabel(c) })).filter(x => x.o && !x.o.minor); }
+function minorSeedAt(o) { return minorCands().find(c => c.type === o.type && Math.abs(c.time - o.time) <= MINOR_SEED_WIN && minorSeedLabel(c) === o) || null; }
+function minorWhy(c) { return `${c.db.toFixed(1)} dB under the ${c.type}s around it${c.why.includes("before_louder") ? ", just before a louder one" : ""}`; }
+function nextMinorSeed() {
+  const xs = minorSeedsShown(); if (!xs.length) return toast(minorSeedData() ? "no minor candidates left on this track" : "this track has no minor candidates");
+  const after = xs.find(x => x.o.time > S.cursor + 1e-4) || xs[0], o = after.o;
+  S.sel = new Set([o.id]); S.secSel = null; S.cursor = o.time; centerOn(o.time);
+  drawAll(); updateInfo(); toast(`minor? ${o.type} at ${fmtTime(o.time)}: ${minorWhy(after.c)} · listen, then Q marks it minor`, 4000);
+}
+function drawMinorSeeds(g) {  // a dashed ring round the head of each candidate's label
+  const t0 = S.view.start - 0.05, t1 = S.view.start + S.view.dur + 0.05;
+  g.strokeStyle = COL.minorSeed; g.lineWidth = 1.5; g.setLineDash([3, 3]);
+  for (const { o } of minorSeedsShown()) {
+    if (o.time < t0 || o.time > t1) continue;
+    const L = LANE[o.type], x = Math.round(t2x(o.time)) + 0.5;
+    g.beginPath(); g.arc(x, L.y + 15, 11, 0, 2 * Math.PI); g.stroke();
+  }
+  g.setLineDash([]); g.lineWidth = 1;
 }
 function toggleClass() { const sel = selected(); if (!sel.length) return toast("nothing selected"); edit(() => { for (const o of sel) o.type = o.type === "kick" ? "snare" : "kick"; }); }
 function snapSelected() {
@@ -1614,7 +1672,7 @@ async function openTrack(stem) {
   Object.assign(S, { stem, meta, buf: null, ana: null, duration: 0, onsets: [], reviewed: [], sel: new Set(), secSel: null, undo: [], redo: [], clip: null, region: null, regionLane: null, regionAnchor: null, cursor: 0, lastSnap: null, issueIdx: -1 });
   S.view = { start: 0, dur: DEFAULT_VIEW };
   history.replaceState(null, "", `#${encodeURIComponent(stem)}`);
-  S.onsets = (meta.onsets || []).map(o => ({ id: o.id, time: +o.time, type: o.type }));
+  S.onsets = (meta.onsets || []).map(hitOf);
   sortOnsets();
   S.reviewed = mergeRanges(meta.reviewed_ranges || []);
   S.notes = (meta.notes || []).map(n => ({ id: n.id, text: n.text, range: n.range ? [n.range[0], n.range[1]] : null }));
@@ -1676,7 +1734,7 @@ function newId() { return `${TAB}-${(++hitSeq).toString(36)}`; }
 const SY = { rev: 0, known: new Map(), knownRanges: [], knownNotes: new Map(), knownSecs: new Map(), knownSecRev: false, sending: false, timer: null, pulling: false, published: null, unpublished: false, held: null, error: "" };
 function syncReset(meta) {
   SY.rev = meta.rev || 0; SY.error = "";
-  SY.known = new Map((meta.onsets || []).map(o => [o.id, { time: +o.time, type: o.type }]));
+  SY.known = new Map((meta.onsets || []).map(o => [o.id, { time: +o.time, type: o.type, minor: o.minor === true }]));
   SY.knownRanges = mergeRanges(meta.reviewed_ranges || []);
   SY.knownNotes = new Map((meta.notes || []).map(n => [n.id, { text: n.text, range: n.range || null }]));
   SY.knownSecs = new Map((meta.sections || []).map(m => [m.id, { time: +m.time, type: m.type || null }]));
@@ -1693,8 +1751,11 @@ function diffOps() {
   for (const id of SY.known.keys()) if (!cur.has(id)) ops.push({ op: "del", id });
   for (const o of S.onsets) {
     const k = SY.known.get(o.id), t = +o.time.toFixed(4);
-    if (!k) ops.push({ op: "add", id: o.id, time: t, type: o.type });
-    else { if (Math.abs(k.time - t) > 5e-5) ops.push({ op: "move", id: o.id, time: t }); if (k.type !== o.type) ops.push({ op: "type", id: o.id, type: o.type }); }
+    if (!k) ops.push(o.minor ? { op: "add", id: o.id, time: t, type: o.type, minor: true } : { op: "add", id: o.id, time: t, type: o.type });
+    else {
+      if (Math.abs(k.time - t) > 5e-5) ops.push({ op: "move", id: o.id, time: t }); if (k.type !== o.type) ops.push({ op: "type", id: o.id, type: o.type });
+      if (k.minor !== !!o.minor) ops.push({ op: "minor", id: o.id, on: !!o.minor });
+    }
   }
   const lim = (x) => +clamp(x, 0, S.duration || x).toFixed(3);
   for (const [a, b] of rangeMinus(S.reviewed, SY.knownRanges)) ops.push({ op: "review", a: lim(a), b: lim(b), on: true });
@@ -1739,9 +1800,13 @@ function applyOp(st, op) {  // st: { onsets: [...], reviewed: [...], sections?, 
   }
   const i = st.onsets.findIndex(o => o.id === op.id);
   if (op.op === "del") { if (i >= 0) st.onsets.splice(i, 1); return; }
-  if (op.op === "add") { if (i >= 0) Object.assign(st.onsets[i], { time: op.time, type: op.type }); else st.onsets.push({ id: op.id, time: op.time, type: op.type }); return; }
+  if (op.op === "add") {
+    if (i < 0) { st.onsets.push(hitOf(op)); return; }
+    Object.assign(st.onsets[i], { time: op.time, type: op.type }); if (op.minor === true) st.onsets[i].minor = true; else delete st.onsets[i].minor; return;
+  }
   if (i < 0) return;
   if (op.op === "move") st.onsets[i].time = op.time; else if (op.op === "type") st.onsets[i].type = op.type;
+  else if (op.op === "minor") { if (op.on) st.onsets[i].minor = true; else delete st.onsets[i].minor; }
 }
 function applyNote(notes, op) {  // one note operation on a list of notes, in place
   const i = notes.findIndex(n => n.id === op.id);
@@ -1762,8 +1827,8 @@ function knownApply(op) {
   }
   if (op.op === "review") { const st = { onsets: [], reviewed: SY.knownRanges }; applyOp(st, op); SY.knownRanges = st.reviewed; return; }
   if (op.op === "del") SY.known.delete(op.id);
-  else if (op.op === "add") SY.known.set(op.id, { time: op.time, type: op.type });
-  else if (SY.known.has(op.id)) { const k = SY.known.get(op.id); if (op.op === "move") k.time = op.time; else k.type = op.type; }
+  else if (op.op === "add") SY.known.set(op.id, { time: op.time, type: op.type, minor: op.minor === true });
+  else if (SY.known.has(op.id)) { const k = SY.known.get(op.id); if (op.op === "move") k.time = op.time; else if (op.op === "type") k.type = op.type; else if (op.op === "minor") k.minor = op.on; }
 }
 function scheduleSync() { clearTimeout(SY.timer); SY.timer = setTimeout(sendOps, 1000); updateStatus(); }
 async function sendOps() {
@@ -1796,7 +1861,7 @@ async function pullOps() {
       const m = await api(`/api/track?stem=${encodeURIComponent(stem)}`);
       if (S.stem !== stem) return;
       S.meta = { ...S.meta, ...m };
-      S.onsets = m.onsets.map(o => ({ id: o.id, time: +o.time, type: o.type })); sortOnsets();
+      S.onsets = m.onsets.map(hitOf); sortOnsets();
       S.reviewed = mergeRanges(m.reviewed_ranges || []); S.undo = []; S.redo = []; S.sel.clear();
       S.notes = (m.notes || []).map(n => ({ id: n.id, text: n.text, range: n.range || null })); closeNoteForm();
       S.sections = (m.sections || []).map(x => ({ id: x.id, time: +x.time, type: x.type || null })); sortSections();
@@ -1832,7 +1897,7 @@ async function pullOps() {
       // included, updates only what the server has; ours goes up next and wins.
       const mine = op.op === "review"
         ? rangeMinus(S.reviewed, SY.knownRanges).length > 0 || rangeMinus(SY.knownRanges, S.reviewed).length > 0
-        : op.id && (() => { const k = SY.known.get(op.id), o = S.onsets.find(x => x.id === op.id); return (!!k !== !!o) || (k && o && (Math.abs(k.time - o.time) > 5e-5 || k.type !== o.type)); })();
+        : op.id && (() => { const k = SY.known.get(op.id), o = S.onsets.find(x => x.id === op.id); return (!!k !== !!o) || (k && o && (Math.abs(k.time - o.time) > 5e-5 || k.type !== o.type || k.minor !== !!o.minor)); })();
       knownApply(op);
       if (mine) continue;
       const st = { onsets: S.onsets, reviewed: S.reviewed }; applyOp(st, op); S.reviewed = st.reviewed;
@@ -1859,8 +1924,8 @@ function updateStatus() {
 function updateInfo() {
   updateStatus();
   if (!S.meta) return;
-  const nk = S.onsets.filter(o => o.type === "kick").length, ns = S.onsets.length - nk;
-  $("counts").innerHTML = `<span class="k">${nk} kicks</span> · <span class="s">${ns} snares</span>`;
+  const nk = S.onsets.filter(o => o.type === "kick").length, ns = S.onsets.length - nk, nm = S.onsets.filter(o => o.minor).length;
+  $("counts").innerHTML = `<span class="k">${nk} kicks</span> · <span class="s">${ns} snares</span>${nm ? ` · <span title="minor hits: real, but don't-care in scoring">${nm} minor</span>` : ""}`;
   const sf = S.meta.started_from || {};
   if (S.sel.size && S.secSel) { S.secSel = null; drawAll(); }  // a marker or hits are selected, never both
   updateReviewButton(); updateSectionButtons();
@@ -1868,10 +1933,11 @@ function updateInfo() {
   gs.textContent = gridSourceText();
   gs.title = gr ? `The beat grid behind the lanes, ${gr.bpm.toFixed(1)} BPM: ${gr.why || "fitted to ADTOF's hits (the suspect map's grid)"}. New hits, nudges and section markers snap to it; it never moves a label by itself.`
     : "This track has no beat grid: hits and section markers go where you point.";
-  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${susInfo()}${trackGrid() ? `<br>beat grid: ${trackGrid().bpm.toFixed(1)} BPM, ${trackGrid().source === "labels" ? "from your labels" : "automatic"} (G)` : ""}${sectionsOk() ? `<br><span class="sec">sections:</span> ${plural(S.sections.length, "marker")} · ${S.secReviewed ? '<b class="ok">reviewed</b>' : "not reviewed yet"}${seedData() ? ` · ${plural(seedsShown().length, "seed")} shown${seedData().labels_complete ? "" : ' <span class="dim">(from drum labels not reviewed yet)</span>'}` : ""}` : ""}`;
+  $("info-track").innerHTML = `${S.duration ? fmtTime(S.duration) : "…"} · ${isComplete() ? '<b class="ok">reviewed</b>' : "not reviewed yet"}<br>started from: ${escapeHtml(String(sf.source || "?"))} ${sf.file ? `<span class="dim">${escapeHtml(sf.file)}</span>` : ""}<br><span class="dim">sha ${S.meta.audio_sha256.slice(0, 12)}…</span>${minorSeedData() ? `<br>minor candidates: ${minorSeedsShown().length} left of ${minorSeedData().candidates.length} (Shift+Q)` : ""}${susInfo()}${trackGrid() ? `<br>beat grid: ${trackGrid().bpm.toFixed(1)} BPM, ${trackGrid().source === "labels" ? "from your labels" : "automatic"} (G)` : ""}${sectionsOk() ? `<br><span class="sec">sections:</span> ${plural(S.sections.length, "marker")} · ${S.secReviewed ? '<b class="ok">reviewed</b>' : "not reviewed yet"}${seedData() ? ` · ${plural(seedsShown().length, "seed")} shown${seedData().labels_complete ? "" : ' <span class="dim">(from drum labels not reviewed yet)</span>'}` : ""}` : ""}`;
   const sel = selected();
   let si = sel.length ? `${sel.length} selected` : "none · Tab selects the next hit";
-  if (sel.length === 1) { const o = sel[0], s = snapTime(o.time, o.type); si = `<span class="${o.type[0]}">${o.type}</span> @ ${o.time.toFixed(4)} s<br>onset peak: ${s === null ? "none within ±25 ms" : fmtMs(s - o.time) + " (N snaps)"}`; }
+  if (sel.length === 1) { const o = sel[0], s = snapTime(o.time, o.type), mc = !o.minor && minorSeedAt(o); si = `<span class="${o.type[0]}">${o.minor ? "minor " : ""}${o.type}</span> @ ${o.time.toFixed(4)} s<br>onset peak: ${s === null ? "none within ±25 ms" : fmtMs(s - o.time) + " (N snaps)"}${mc ? `<br><span style="color:var(--minor-seed)">minor candidate: ${escapeHtml(minorWhy(mc))} (Q marks it)</span>` : ""}`; }
+  else if (sel.length > 1) { const m = sel.filter(o => o.minor).length; if (m) si += ` (${m} minor)`; }
   const sm = selectedSection();
   if (sm) { const bn = barNo(sm.time); si = `<span class="sec">section marker:</span> <b>${secName(sm.type)}</b> @ ${fmtTime(sm.time)}${bn === null ? "" : ` · bar ${bn}`}<br><span class="dim">pick its type on it · drag to move · X deletes</span>`; }
   if (S.region) si += `<br>region ${fmtTime(S.region[0])} – ${fmtTime(S.region[1])} (${((S.region[1] - S.region[0])).toFixed(3)} s)`;
@@ -2107,6 +2173,7 @@ document.addEventListener("keydown", (e) => {
     case "s": if (e.shiftKey) toggleChk("click-snare", "snare clicks"); else { const p = addPoint(); addOnset(p.t, "snare", p.how); } break;
     case "n": snapSelected(); break;
     case "c": toggleClass(); break;
+    case "q": if (e.shiftKey) nextMinorSeed(); else toggleMinor(); break;
     case "x": case "Delete": case "Backspace": deleteSelected(); break;
     case "ArrowLeft": case "ArrowRight": {
       const sgn = k === "ArrowLeft" ? -1 : 1;
@@ -2158,6 +2225,9 @@ $("btn-snap-all").onclick = () => { closeModal("settings"); snapAllButton(); };
 $("btn-break").onclick = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "p" }));
 $("btn-copy").onclick = (e) => { e.currentTarget.blur(); if (S.duration) copyPattern(); };
 $("btn-paste").onclick = (e) => { e.currentTarget.blur(); if (S.duration) pastePattern(); };
+$("btn-minor").onclick = (e) => { e.currentTarget.blur(); if (S.duration) toggleMinor(); };
+$("btn-minor-next").onclick = (e) => { e.currentTarget.blur(); if (S.duration) nextMinorSeed(); };
+$("show-minor-seeds").addEventListener("change", (e) => { e.target.blur(); drawAll(); updateInfo(); });
 $("btn-section").onclick = (e) => { e.currentTarget.blur(); if (S.duration) addSection(P.playing ? playPos() : S.cursor, false); };
 $("btn-sections-reviewed").onclick = (e) => { e.currentTarget.blur(); toggleSectionsReviewed(); };
 $("btn-seeds").onclick = (e) => { e.currentTarget.blur(); cvOv.focus(); useAllSeeds(); };
@@ -2172,7 +2242,7 @@ $("show-grid").addEventListener("change", (e) => { e.target.blur(); drawMain(); 
 $("show-expected").addEventListener("change", () => drawAll());
 // ---------------------------------------------------------------- settings, help, remembered prefs
 $("grid-div").addEventListener("change", (e) => { e.target.blur(); drawAll(); });  // keys go back to the lanes
-const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "grid-div", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks", "show-seeds"];
+const PREF_IDS = ["rate", "follow", "click-kick", "click-snare", "click-vol", "music-vol", "band", "grid-div", "snap-add", "snap-ref", "ref", "show-hats", "show-expected", "show-grid", "show-breaks", "show-seeds", "show-minor-seeds"];
 const PREF_KEY = "drumReviewer.prefs.v1", HELP_KEY = "drumReviewer.helpSeen.v1";
 function loadPrefs() {
   let p = {};

@@ -32,6 +32,8 @@ Files (paths relative to edm/):
                                         first and the hits their pattern expects (hints, read-only)
     section_seeds/<stem>.json           seed section markers (scripts/section_seeds.py): where sections
                                         might start, and the bar grid of the human labels (hints, read-only)
+    minor_seeds/<stem>.json             minor-hit candidates (scripts/minor_seeds.py): labelled hits well below
+                                        the level of the same drum's hits around them (hints, read-only)
     ../blinky_scoring/adtof_refine.py   the corpus's track_grid: the drawn grid of a reviewed track (drawn_grid)
 
 A track's shared state starts from its human file, else the first seeds.json source that has it.
@@ -77,6 +79,8 @@ GRID_CODE = Path("blinky_scoring") / "adtof_refine.py"
 GRID_FITS_CACHED = 64
 SECTION_SEEDS_DIR = "section_seeds"
 SEED_RULES = ("pattern", "kicks", "harmony")  # blinky-corpus blinky_scoring/section_seeds.py RULES
+MINOR_SEEDS_DIR = "minor_seeds"
+MINOR_WHY = ("quiet", "before_louder")  # blinky-corpus blinky_scoring/minor_seeds.py WHY
 SUSPECT_TIERS = ("high", "medium")  # the page shows these; "low" stays hidden
 DEFAULT_EDM = STATIC_DIR.parent.parent / "edm"  # a corpus clone; /edm in the image (unused there)
 MAX_POST_BYTES = 2 * 1024 * 1024  # a 1000-hit track is ~50 KB
@@ -161,6 +165,9 @@ class Corpus:
     def section_seeds_path(self, stem: str) -> Path:
         return self._inside(self.edm / SECTION_SEEDS_DIR / f"{stem}.json", self.edm / SECTION_SEEDS_DIR)
 
+    def minor_seeds_path(self, stem: str) -> Path:
+        return self._inside(self.edm / MINOR_SEEDS_DIR / f"{stem}.json", self.edm / MINOR_SEEDS_DIR)
+
     def _hint(self, kind: str, path: Path, public) -> dict[str, Any] | str | None:
         """A read-only hint file as the page uses it (public(doc)), None when there's none, or the reason
         it's unreadable. Cached until the file changes (the track list reads all 18)."""
@@ -188,6 +195,10 @@ class Corpus:
     def section_seeds(self, stem: str) -> dict[str, Any] | str | None:
         """The track's seed section markers (section_seeds_public), None, or why they're unreadable."""
         return self._hint("section_seeds", self.section_seeds_path(stem), section_seeds_public)
+
+    def minor_seeds(self, stem: str) -> dict[str, Any] | str | None:
+        """The track's minor-hit candidates (minor_seeds_public), None, or why they're unreadable."""
+        return self._hint("minor_seeds", self.minor_seeds_path(stem), minor_seeds_public)
 
     def stems(self) -> list[str]:
         return sorted(p.stem for p in self.edm.glob("*.mp3") if STEM_RE.match(p.stem))
@@ -431,6 +442,29 @@ def section_seeds_public(doc: Any) -> dict[str, Any]:
             "labels_complete": inputs.get("labels_complete") is True}
 
 
+def minor_seeds_public(doc: Any) -> dict[str, Any]:
+    """What the page needs from edm/minor_seeds/<stem>.json (blinky-corpus scripts/minor_seeds.py): the
+    candidates ({time, type, db, why}: labelled hits the page outlines as suggestions for the minor flag, never
+    state). Raises ValueError on a malformed file."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("candidates"), list):
+        raise ValueError("no candidates")
+    schema = doc.get("schema")
+    if not isinstance(schema, int) or schema < 1:
+        raise ValueError(f"bad schema {schema!r}")
+    out = []
+    for e in doc["candidates"]:
+        if not isinstance(e, dict) or e.get("type") not in LABEL_TYPES:
+            raise ValueError("a candidate is not a kick or snare")
+        why = e.get("why")
+        if not isinstance(why, list) or not why or any(w not in MINOR_WHY for w in why):
+            raise ValueError(f"a candidate's why {why!r:.60} is not a list of {', '.join(MINOR_WHY)}")
+        out.append({"time": round(_num(e.get("time"), "a candidate's time"), 4), "type": e["type"],
+                    "db": round(_num(e.get("db"), "a candidate's level"), 1), "why": list(why)})
+    out.sort(key=lambda e: e["time"])
+    inputs = doc.get("inputs") if isinstance(doc.get("inputs"), dict) else {}
+    return {"schema": schema, "candidates": out, "labels_complete": inputs.get("labels_complete") is True}
+
+
 GRID_WHY_LABELS = ("fitted to this track's reviewed kicks and snares when it opened (the grid its section seeds "
                    "and the studies count bars on); reopen the track to refit it after editing them")
 GRID_WHY_AUTO = "fitted to ADTOF's hits (the suspect map's grid)"
@@ -483,14 +517,15 @@ def track_summary(c: Corpus, stem: str, human_override: dict[str, Any] | None = 
     if human is not None:
         ons = human_onsets(human, hp.name)
         counts = {t: sum(1 for o in ons if o["type"] == t) for t in LABEL_TYPES}
+        minor = sum(1 for o in ons if o.get(labelcheck.MINOR_KEY) is True)
         label_source = "human"
         ranges = human.get("reviewed_ranges") or []
     elif seeds:
         counts = {t: len(seeds[0].labels[t]) for t in LABEL_TYPES}
-        label_source, ranges = seeds[0].seed.name, []
+        label_source, ranges, minor = seeds[0].seed.name, [], 0
     else:
         counts = {t: 0 for t in LABEL_TYPES}
-        label_source, ranges = "none", []
+        label_source, ranges, minor = "none", [], 0
 
     # Ranking hint: how much the two best seeds disagree, per class.
     disagreement = None
@@ -521,6 +556,7 @@ def track_summary(c: Corpus, stem: str, human_override: dict[str, Any] | None = 
         "sections": len(human[labelcheck.SECTIONS_KEY]) if human and isinstance(human.get(labelcheck.SECTIONS_KEY), list) else 0,
         "sections_reviewed": bool(human and human.get(labelcheck.SECTIONS_REVIEWED_KEY) is True),
         "section_seeds": len(sd["seeds"]) if isinstance(sd, dict) else None,
+        "minor": minor,
     }
 
 
@@ -570,7 +606,8 @@ def load_track(c: Corpus, stem: str, human_override: dict[str, Any] | None = Non
         out["seed"] = "human"
         out["started_from"] = doc.get("started_from")
         out["onsets"] = [
-            {"time": float(o["time"]), "type": o["type"]} for o in human_onsets(doc, hp.name)
+            {"time": float(o["time"]), "type": o["type"], **({"minor": True} if o.get(labelcheck.MINOR_KEY) is True else {})}
+            for o in human_onsets(doc, hp.name)
         ]
         out["reviewed_ranges"] = merge_ranges(doc.get("reviewed_ranges") or [])
         out["notes"] = [n for n in doc.get(labelcheck.NOTES_KEY) or [] if isinstance(n, dict)]
@@ -609,6 +646,10 @@ def load_track(c: Corpus, stem: str, human_override: dict[str, Any] | None = Non
     out["section_seeds"] = sd if isinstance(sd, dict) else None
     if isinstance(sd, str):
         out["warning"] = " ".join(filter(None, [out["warning"], f"The seed section markers are unreadable ({sd}): none shown."]))
+    ms = c.minor_seeds(stem)
+    out["minor_seeds"] = ms if isinstance(ms, dict) else None
+    if isinstance(ms, str):
+        out["warning"] = " ".join(filter(None, [out["warning"], f"The minor-hit candidates are unreadable ({ms}): none shown."]))
 
     return out
 

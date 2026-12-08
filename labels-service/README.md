@@ -10,7 +10,7 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
 ## How it works
 
 - **`state.py`: the shared labels.** Each track has one state: hits with stable ids, reviewed ranges, reviewer notes, section markers, and a revision number.
-  - The page sends edits as operations as they happen: `add`, `move`, `type` and `del` on hit ids, `review` on a time range (the page marks the whole track at once), `note_add`, `note_edit` and `note_del` on note ids, and `section_add`, `section_move`, `section_type`, `section_del` on marker ids plus `sections_reviewed`. It debounces them by 1 s and sends the difference between what it shows and what the server has.
+  - The page sends edits as operations as they happen: `add`, `move`, `type`, `minor` and `del` on hit ids, `review` on a time range (the page marks the whole track at once), `note_add`, `note_edit` and `note_del` on note ids, and `section_add`, `section_move`, `section_type`, `section_del` on marker ids plus `sections_reviewed`. It debounces them by 1 s and sends the difference between what it shows and what the server has.
   - The server applies operations in order, one revision each.
   - Every page pulls the operations it hasn't seen yet every 3 s and merges them in.
   - Two people never overwrite each other: they change different hits, and on the same hit the later edit wins.
@@ -41,6 +41,14 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
   - The map's expected hits (schema 2) are hollow markers. One click, or `A` on a region, adds them through the normal `add` op. Markers aren't state: they're never sent, saved or published.
   - The track list's *suspect left* is the share of the high and medium bars not yet reviewed (all of them until the track is marked reviewed), and it sorts tracks with work left.
   - A page and an API on different versions both work: without `suspect` the page shows no strip or markers, and an older page ignores the field.
+- **Minor hits (owner-decided 2026-12-08).** A hit can be marked *minor*: a real kick or snare that doesn't matter musically, like a ghost snare just before the backbeat, in the spirit of PASCAL VOC's "difficult" flag. Not detecting it is preferable, but detecting it isn't a false positive either.
+  - `Q` (or *Minor* in the toolbar) marks the selected hits minor, or takes the mark back when all of them already are. A minor hit keeps its drum and time and is drawn hollow and faded with a dotted stem; it's grabbed, moved, retyped and deleted like any other. The header counts them.
+  - The flag is a hit's third field in the state (`[time, type, minor]`; a state saved before it loads as not minor). It travels as `{"op": "minor", "id", "on"}`, and an `add` carries `"minor": true` when the added hit is minor (a paste, an undone delete), so copy and paste carry it and undo and redo cover it.
+  - It's published in the label file as `{"time", "type", "minor": true}` (present only when true: a track without minor hits writes its file as before). Two hits at one time and type (two pages adding one at once) publish as one, minor only if both are. blinky-corpus's scoring treats minor hits as don't-care: a detection on one is neither a hit nor a false positive, and missing one isn't a miss (`blinky_scoring.drum_scoring.match_dont_care`).
+- **Minor candidates (suggestions, never state).** A track's candidates, `edm/minor_seeds/<stem>.json` in the corpus (blinky-corpus `scripts/minor_seeds.py`), are read from the same checkout as the section seeds: labelled hits 6 dB or more below the level of the same drum's hits within 2 bars of them, measured from the audio in the drum's band.
+  - The page rings each candidate's label (the nearest label of its drum within 20 ms) with a dashed yellow-green circle while that label isn't minor; hovering it says how much quieter it is. *Next minor?* (`Shift+Q`) selects the next one after the cursor, so `Q` marks it. *Settings → show minor candidates* hides them.
+  - Nothing about them is sent, saved or published: only the owner's `Q` makes a hit minor.
+  - A page and an API on different versions both work: without `minor_seeds` the page shows no rings, and without `minor` on the onsets nothing is minor.
 - **Reviewer notes.** Each track's shared state also holds a list of notes: plain text plus an optional time range (`null` for the whole track), for patterns people notice while correcting, e.g. "snares under the filter sweep 1:20–1:45 all dropped".
   - The page's **Notes** panel (*Add note*, Edit, Delete) sends `note_add`, `note_edit` and `note_del`, autosaved and synced like every other edit. Anyone can edit or delete any note. Ranged notes are violet marks on the time ruler and the overview; clicking one in the list jumps there.
   - A note's range is the selected region. A region longer than the screen can be selected three ways:
@@ -83,8 +91,8 @@ Locally, every change is written straight to `edm/drums_human/<stem>.drums.json`
 | | |
 |---|---|
 | `GET /api/config` | hosted?, seed sources, version, publishing (`pulled`, `local` or `off`) |
-| `GET /api/tracks` | every track: source, counts, reviewed share, published / unpublished, `suspect_s` and `suspect_left` (null without a suspect map), `sections` (the marker count), `sections_reviewed` and `section_seeds` (the seed count, null without a seed file) |
-| `GET /api/track?stem=` | a track: audio, references, its shared labels (`rev`, `onsets` with ids, `reviewed_ranges`, `notes` with ids, `sections` with ids, `sections_reviewed`), `suspect` (`{schema, bars: [high and medium bars with their evidence], expected: [{time, type, p, at}], grid: {beat_s, origin_s, slots_per_bar, bpm, fit} | null, breaks: [{time, type, share}]}`, or null), `section_seeds` (`{schema, seeds: [{time, type, bar, why}], grid, labels_complete}`, or null), `grid` (the drawn grid: `{beat_s, origin_s, slots_per_bar, bpm, fit, source: "labels" \| "automatic", why}`, or null) |
+| `GET /api/tracks` | every track: source, counts, `minor` (the human file's minor hits), reviewed share, published / unpublished, `suspect_s` and `suspect_left` (null without a suspect map), `sections` (the marker count), `sections_reviewed` and `section_seeds` (the seed count, null without a seed file) |
+| `GET /api/track?stem=` | a track: audio, references, its shared labels (`rev`, `onsets` with ids and `minor: true` on minor hits, `reviewed_ranges`, `notes` with ids, `sections` with ids, `sections_reviewed`), `suspect` (`{schema, bars: [high and medium bars with their evidence], expected: [{time, type, p, at}], grid: {beat_s, origin_s, slots_per_bar, bpm, fit} | null, breaks: [{time, type, share}]}`, or null), `section_seeds` (`{schema, seeds: [{time, type, bar, why}], grid, labels_complete}`, or null), `minor_seeds` (`{schema, candidates: [{time, type, db, why}], labels_complete}`, or null), `grid` (the drawn grid: `{beat_s, origin_s, slots_per_bar, bpm, fit, source: "labels" \| "automatic", why}`, or null) |
 | `GET /api/ops?stem=&since=REV` | the operations after REV, or `{"reset": true}` (reload the track) |
 | `POST /api/ops?stem=` | `{"tab", "audio_sha256", "duration", "ops": [...]}` → `{"rev", "published", "unpublished"}` |
 | `GET /api/export` | for the corpus's labels-sync workflow: `{"ready", "tracks": {path: file text}, "held": {path: problems}}` |
@@ -100,4 +108,4 @@ Locally, every change is written straight to `edm/drums_human/<stem>.drums.json`
 - CI's **Labels service (container, end to end)** job:
   - builds the image and runs it in the production sandbox against a bare stand-in for the corpus;
   - `tests/e2e_hosted.py` checks that two pages see each other's edits, the export offers the result, and merging it (as `labels-sync.yml` does) shows up as published;
-  - `tests/browser_hosted.py` runs two Chromium pages on one track, from another origin.
+  - `tests/browser_hosted.py` runs two Chromium pages on one track, from another origin (minor hits included: `Q`, the hollow drawing, sync, copy and paste, undo, the candidates and the published flag).
