@@ -2,12 +2,11 @@ name: label attack offsets
 
 # Every drum label's offset from its attack, measured by the live reviewer page's own analysis and
 # snapTime (labels-service/attack_offsets.py) in headless Chromium. Read-only: the page's writes are
-# blocked. Run by hand; uploads the offsets, the report and the moves the owner's rule would make.
+# blocked. Run by hand; uploads the offsets, the report and the moves the owner's rule would make
+# (2026-12-08: over 10 ms and within 15 ms of the attack). Nothing here sends a move.
 
 on:
   workflow_dispatch:
-  push:
-    branches: [label-attack-offsets]
 
 permissions:
   contents: read
