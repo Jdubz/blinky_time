@@ -1425,16 +1425,16 @@ export const UNSTABLE_TIMING: TestPattern = {
 /**
  * Half-time ambiguity - tests hypothesis tracking of tempos that could be 60 or 120 BPM
  * Kicks only on beats 1 and 3 (of a 4/4 bar), creating ambiguity:
- * - Could be interpreted as 120 BPM (half note kicks)
- * - Could be interpreted as 60 BPM (quarter note kicks)
- * Tests that the tempo tracker with tempo prior resolves the ambiguity correctly.
+ * - Ground truth (`bpm` below, used for scoring): 120 BPM, the kicks on half notes
+ * - The alternative perceptual reading: 60 BPM, the kicks on quarter notes
+ * Tests that the tempo tracker with tempo prior resolves the ambiguity to 120 BPM.
  */
 export const HALF_TIME_AMBIGUITY: TestPattern = {
   id: 'half-time-ambiguity',
   name: 'Half-Time Ambiguity',
   description: 'Kicks on 1 and 3 only - could be 60 or 120 BPM (tests tempo prior disambiguation)',
   durationMs: 32000, // 32 seconds
-  bpm: 120, // Actual BPM (but could be interpreted as 60 BPM)
+  bpm: 120, // Ground truth; 60 BPM is the alternative reading, not the scored answer
   hits: (() => {
     const hits: GroundTruthHit[] = [];
     const bpm = 120;
@@ -2117,7 +2117,7 @@ function rejectionMeta(
     targetParams,
     expectedMetrics: {
       primary: 'precision',  // Rejection tests optimize for fewer false positives
-      secondary: ['f1', 'rejection_rate'],
+      secondary: ['f1'],
     },
     expectedBpm: pattern.bpm,
     enabled: true,

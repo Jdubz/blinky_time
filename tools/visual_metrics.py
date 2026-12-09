@@ -401,6 +401,11 @@ def main() -> int:
             print(render_table(p, analyses[p]))
             print()
 
+    # Bail if any port returned no samples (port issue / device dead): a capture failure
+    # (exit 1), checked before the gates so it never reads as a regression (exit 2).
+    if any(r.get("sample_count", 0) == 0 for r in analyses.values()):
+        return 1
+
     # Gate checks
     failed = []
     for p, r in analyses.items():
@@ -422,10 +427,6 @@ def main() -> int:
         for f in failed:
             print(f"  {f}", file=sys.stderr)
         return 2
-
-    # Bail if any port returned no samples (port issue / device dead)
-    if any(r.get("sample_count", 0) == 0 for r in analyses.values()):
-        return 1
 
     return 0
 

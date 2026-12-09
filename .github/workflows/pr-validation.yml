@@ -54,8 +54,9 @@ jobs:
           exit 0
         fi
         # --no-renames: a move lists both paths, so moving a file out of a watched tree still
-        # runs that tree's suite.
-        git diff --name-only --no-renames "$range" > changed.txt
+        # runs that tree's suite. core.quotePath=false: a non-ASCII path is listed literally,
+        # not quoted, so the anchored patterns below still match it.
+        git -c core.quotePath=false diff --name-only --no-renames "$range" > changed.txt
         echo "changed ($range):"; cat changed.txt
         # server: blinky-server (with its own host tools, hosttools/) and the test box scripts
         # its job also tests (not camera/, which has its own job), the device registry it lints

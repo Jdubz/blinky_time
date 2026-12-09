@@ -383,6 +383,27 @@ def staging_head(gh_: Gh) -> str:
     return str(gh_json(gh_, "api", f"repos/{GH_REPO}/branches/{BRANCH}")["commit"]["sha"])
 
 
+def built_by(gh_: Gh, build_run: dict[str, Any]) -> str | None:
+    """The commit a staging build run built. Not the run's own head_sha: a workflow_run
+    run's is the branch tip when it started, which is a later commit when staging moved on
+    while the validation that triggered it ran. The build is of the push validation on
+    staging that passed last before the build run was created (it starts on that
+    completion). None when there is none to see."""
+    vals = gh_json(
+        gh_,
+        "api",
+        f"repos/{GH_REPO}/actions/workflows/pr-validation.yml/runs"
+        f"?branch={BRANCH}&event=push&status=completed&per_page=30",
+    )
+    created = str(build_run.get("created_at") or "")
+    before = [
+        v
+        for v in vals.get("workflow_runs", [])
+        if v.get("conclusion") == "success" and str(v.get("updated_at") or "") <= created
+    ]
+    return str(max(before, key=lambda v: v["updated_at"])["head_sha"]) if before else None
+
+
 def build_state(gh_: Gh, sha: str) -> str:
     """'built' | 'failed' | 'pending' for sha's staging build."""
     name = f"staging-firmware-{sha}"
@@ -395,7 +416,11 @@ def build_state(gh_: Gh, sha: str) -> str:
         name_ = r.get("path", "").rsplit("/", 1)[-1]
         if r.get("status") != "completed":
             continue
-        if name_ == BUILD_WORKFLOW and r.get("conclusion") not in ("success", "skipped"):
+        if (
+            name_ == BUILD_WORKFLOW
+            and r.get("conclusion") not in ("success", "skipped")
+            and built_by(gh_, r) == sha
+        ):
             return "failed"
         if (
             name_ == "pr-validation.yml"

@@ -66,7 +66,7 @@ interface GroundTruthMarker {
   matched: boolean;
 }
 
-const MAX_DATA_POINTS = 150; // ~7.5 seconds at 20Hz
+const MAX_DATA_POINTS = 150; // samples, not time: ~7.5 s only while frames arrive at 20 Hz
 const SAMPLES_PER_SECOND = 20; // Approximate sample rate for timing calculations
 
 export function AudioVisualizer({

@@ -25,7 +25,6 @@ export class BlinkyServerSource implements Source {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollInFlight = false;
   private stopped = false;
-  private knownDeviceIds = new Set<string>();
 
   constructor(
     private readonly serverUrl: string,
@@ -90,14 +89,11 @@ export class BlinkyServerSource implements Source {
       }
 
       const devices: ServerDevice[] = await resp.json();
-      const currentIds = new Set<string>();
-
       for (const d of devices) {
         // Only register connected devices — disconnected ones can't be reached
         if (d.state !== 'connected') continue;
 
         const id = d.hardware_sn || d.id;
-        currentIds.add(id);
 
         const displayName = d.device_name || d.device_type || 'Unknown';
         const existing = this.registry.get(id);
@@ -117,8 +113,8 @@ export class BlinkyServerSource implements Source {
           if (changed) {
             this.registry.upsert(existing); // triggers notify for subscribers
           }
-        } else if (!this.knownDeviceIds.has(id)) {
-          // New device — create transport binding and register
+        } else {
+          // Not in the registry (new, or removed since) — bind a transport and register
           const transport = new ServerWebSocketTransport(this.serverUrl, d.id);
           const device = new Device(id, displayName, [{ source: this, transport }]);
           device.version = d.version;
@@ -130,8 +126,6 @@ export class BlinkyServerSource implements Source {
           });
         }
       }
-
-      this.knownDeviceIds = currentIds;
     } catch {
       // Server unreachable or non-JSON response — silently skip.
       // This is expected when running from Firebase (no local server).

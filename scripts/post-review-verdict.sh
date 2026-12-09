@@ -12,7 +12,8 @@
 #      schema, post NOTHING: the absence of a sha-stamped verdict is the signal.
 #   2. The first line is a stable contract: `## Claude review — <40-char sha>`.
 #
-# Usage (from the workflow):  PR=.. SHA=.. STRUCTURED=<json> scripts/post-review-verdict.sh
+# Usage (from the workflow, which runs the base branch's copy):  PR=.. SHA=.. STRUCTURED=<json> \
+#     scripts/post-review-verdict.sh
 # Env:
 #   PR, SHA, STRUCTURED   required
 #   DRY_RUN=1             print the comment body instead of posting (used by the tests)
@@ -41,7 +42,8 @@ jq -e . >/dev/null 2>&1 <<<"$STRUCTURED" || warn "Structured output for $SHA is 
 # a verdict for a review that produced malformed output.
 verdict=$(jq -r '.verdict // empty' <<<"$STRUCTURED")
 coverage=$(jq -r '.coverage // empty' <<<"$STRUCTURED")
-summary=$(jq -r '.summary // empty' <<<"$STRUCTURED")
+# A string only: `jq -r` would turn a number, boolean or object into nonempty text that passes below.
+summary=$(jq -r 'if (.summary | type) == "string" then .summary else "" end' <<<"$STRUCTURED")
 count=$(jq -r 'if (.issue_count | type) == "number" then .issue_count else "" end' <<<"$STRUCTURED")
 
 case "$verdict" in
@@ -55,7 +57,7 @@ case "$coverage" in
     full|partial) ;;
     *) warn "Structured output for $SHA has no valid 'coverage' (got: '${coverage:-<missing>}')." ;;
 esac
-[ -n "$summary" ] || warn "Structured output for $SHA has no 'summary'."
+[ -n "$summary" ] || warn "Structured output for $SHA has no string 'summary'."
 
 # `issue_count` is required by the schema for BOTH verdicts, so a payload without a numeric one
 # (missing, null, or a string such as "3") is malformed and gets no verdict, clean or not.
@@ -68,10 +70,11 @@ if [ "$verdict" = "no-issues" ] && jq -e '.issue_count != 0' >/dev/null <<<"$STR
 fi
 
 # Verify coverage against the real change list instead of trusting the model's
-# self-report: every non-deleted changed path must appear in files_reviewed.
+# self-report: every changed path, deletions included, must appear in files_reviewed (a rename
+# counts by its new path).
 missing=""
 if [ -n "${CHANGED_FILES:-}" ]; then
-    expected=$(printf '%s\n' "$CHANGED_FILES" | awk -F'\t' 'NF && $1 !~ /^D/ {print $NF}' | sort -u)
+    expected=$(printf '%s\n' "$CHANGED_FILES" | awk -F'\t' 'NF {print $NF}' | sort -u)
     # Normalise to repo-relative: the Read tool works in absolute paths, and
     # a model may report ./x or $GITHUB_WORKSPACE/x for a file it did read.
     reviewed=$(jq -r '(.files_reviewed // [])[]' <<<"$STRUCTURED" \

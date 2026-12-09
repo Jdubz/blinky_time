@@ -642,10 +642,12 @@ def resolve(repo: Repo, ref: str | None, wip: bool) -> str:
 
 
 def push_hint(repo: Repo, sha: str) -> str:
+    """How to push ``sha``: its branch when ``sha`` is that branch's tip, else the commit
+    itself (a --wip commit, or a ref other than the checked-out branch's tip)."""
     current = repo.branch()
     return (
         f"git push origin {current}"
-        if current
+        if current and repo.rev("HEAD") == sha
         else f"git push origin {sha}:refs/heads/dev/{sha[:8]}"
     )
 
@@ -729,12 +731,37 @@ def wait_build(svc: BoxBuilds, build_id: str, wait_s: float | None = None) -> di
         time.sleep(poll)
 
 
+def submitted_build(
+    repo: Repo, svc: BoxBuilds, rec: dict[str, Any], sha: str, bench: bool = False
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Wait for the build ``rec`` started; (the submission it came from, the done build). When
+    the build service stops answering mid-build, its build can't be read (BoxBuilds.get's
+    404): a pushed commit is built again on GitHub, as submit() sends one there when the
+    service is down from the start. GitHub doesn't build an unpushed commit, or a bench one."""
+    build_id = started(rec, sha)
+    try:
+        return rec, wait_build(svc, build_id)
+    except ServiceError as e:
+        if e.code != 404 or gh_sha(build_id) or svc.why is None:
+            raise  # an answer from the service, or GitHub's own build gone
+        if bench:
+            raise DevError(f"{e}: --ota-bench-key builds only on the build service") from e
+        if not repo.on_remote(sha):
+            raise DevError(
+                f"{e}, and GitHub builds only pushed commits: push the commit "
+                f"({push_hint(repo, sha)}), then run again"
+            ) from e
+        say(f"{e}: building {sha[:12]} again")
+        rec = svc.submit_sha(sha, bench)
+        return rec, wait_build(svc, started(rec, sha))
+
+
 def build(
     repo: Repo, svc: BoxBuilds, ref: str | None, wip: bool, bench: bool = False
 ) -> dict[str, Any]:
     sha = resolve(repo, ref, wip)
     rec = submit(repo, svc, sha, bench)
-    done = wait_build(svc, started(rec, sha))
+    _, done = submitted_build(repo, svc, rec, sha, bench)
     say(f"build {done['id']}: {done.get('version') or 'done (its version is in the artifact)'}")
     return done
 
@@ -1174,7 +1201,7 @@ def cmd_try(args: argparse.Namespace, server: Server, svc: BoxBuilds, repo: Repo
     devices = chips(server, args.device)
     st = ensure_dev(server, args.note or f"dev.py try {sha[:8]}", args.preempt)
     rec = submit(repo, svc, sha, args.ota_bench_key)
-    done = wait_build(svc, started(rec, sha))
+    rec, done = submitted_build(repo, svc, rec, sha, args.ota_bench_key)
     st = wait_dev(server, st)
     res = flash(server, str(done["id"]), devices)
     where = f", built on GitHub: {rec.get('why')}" if gh_sha(str(done["id"])) else ""

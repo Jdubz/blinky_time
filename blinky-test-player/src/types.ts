@@ -143,8 +143,7 @@ export type OptimizationMetric =
   | 'recall'
   | 'bpm_accuracy'
   | 'phase_stability'
-  | 'lock_time'
-  | 'rejection_rate';
+  | 'lock_time';
 
 /**
  * Extended metadata for patterns - enables auto-discovery and parameter targeting
