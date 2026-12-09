@@ -79,6 +79,8 @@ class GitHub:
         self.trees: dict[str, str] = {SHA: "tree-s", PR_HEAD: "tree-h"}
         self.calls: list[tuple[str, ...]] = []
         self.open_promotion: list[dict[str, Any]] = []
+        # Whether master already has SHA (a promotion merged after staging moved on).
+        self.on_master = False
         # Comments on PR #12: by default a clean review of its last commit.
         self.pr_comments: list[dict[str, Any]] = [verdict(PR_HEAD, "No issues found. Checked.")]
         self.fail_reviews = False
@@ -136,6 +138,7 @@ class GitHub:
                 {
                     "merge_base_commit": {"sha": "m" * 40},
                     "files": [{"filename": f} for f in self.changed],
+                    "ahead_by": 0 if self.on_master else 1,
                 }
             )
         if "/statuses?per_page=" in a:
@@ -425,6 +428,28 @@ def test_the_quality_suite_yields_to_a_ready_pr_head() -> None:
     srv.mode["waiting"] = []
     staging.run_once(g, srv)
     assert len(srv.quality) == 1
+
+
+def test_a_pass_on_a_head_master_already_has_promotes_nothing_and_does_not_crash() -> None:
+    """2026-12-09: promotion #427 merged after staging moved on, so master already had the new
+    head. Asking GitHub for a PR then failed ("No commits between master and staging") on every
+    pass, the unit crash-looped for 9 h and BlinkyBoxNotTesting fired. Nothing to promote is a
+    pass, and the quality suite still runs."""
+    g, srv = GitHub(), Server([HAT], {"status": "complete", "result": HW_GOOD})
+    g.on_master = True
+    staging.run_once(g, srv)
+    state = staging.run_once(g, srv)
+    assert state["reported"] == SHA and state["hw_passed"] == SHA
+    assert g.statuses[-1][0] == "success"
+    assert not [c for c in g.calls if c[:2] in (("pr", "create"), ("pr", "merge"))]
+
+
+def test_a_skipped_head_master_already_has_promotes_nothing() -> None:
+    g, srv = GitHub(changed=["docs/RELEASE_PROCESS.md"]), Server([HAT], {})
+    g.on_master = True
+    state = staging.run_once(g, srv)
+    assert state["reported"] == SHA and not srv.submitted
+    assert not [c for c in g.calls if c[:2] in (("pr", "create"), ("pr", "merge"))]
 
 
 def test_a_pass_on_a_superseded_head_is_reported_but_not_promoted() -> None:
