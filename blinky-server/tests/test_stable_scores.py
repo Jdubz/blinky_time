@@ -243,3 +243,20 @@ async def test_a_stable_release_run_never_counts_for_readiness_or_the_staging_ga
     assert lines(data)[0]["release"] == "b217"
     await fn("s" * 40, report())
     assert len(staging._calls) == 2  # type: ignore[attr-defined]
+
+
+def test_a_suite_scored_at_two_audio_paths_says_so() -> None:
+    """A suite resumed across a recalibration: its earlier tracks' scores (from before
+    ``platform`` was recorded) at one path, its later ones at another. Both are kept, so the
+    proposals never compare it with a suite scored at one path (#540 review)."""
+    r = report()
+    first = {"drums": {}, "audioStart": {"pathMs": 55.0}}  # before the field: no platform
+    later = {"drums": {}, "audioStart": {"pathMs": 34.0, "platform": "esp32s3"}}
+    r["validation"]["results"] = [
+        {"track": "a", "scores": {"S3CHIP": first}},
+        {"track": "b", "scores": {"S3CHIP": later}},
+    ]
+    rec = staging.score_record(r)
+    assert rec["audioPathMsByPlatform"] == {"esp32s3": [55.0, 34.0]}
+    clean = staging.score_record({**r, "validation": {"results": [r["validation"]["results"][1]]}})
+    assert clean["audioPathMsByPlatform"] == {"esp32s3": 34.0}

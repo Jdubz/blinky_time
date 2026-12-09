@@ -166,3 +166,14 @@ def test_the_deadline_stops_between_sessions(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(sr.RestoreError, match="deadline"):
         sr.ocd("init")
     assert ran == []  # no OpenOCD session started
+
+
+def test_no_session_starts_that_could_outrun_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session may take STEP_TIMEOUT_S: one started closer than that to the deadline would be
+    killed by the server mid-write, so it isn't started (#553 review)."""
+    monkeypatch.setattr(sr, "_deadline", sr.time.monotonic() + sr.STEP_TIMEOUT_S - 1)
+    ran: list[object] = []
+    monkeypatch.setattr(sr.subprocess, "run", lambda *a, **k: ran.append(a))
+    with pytest.raises(sr.RestoreError, match="deadline"):
+        sr.ocd("init")
+    assert ran == []

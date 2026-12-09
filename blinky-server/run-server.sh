@@ -6,8 +6,9 @@
 # Resets backoff after 60s of stable runtime.
 # Logs each restart with timestamp.
 
-# No set -e: the watchdog must survive server crashes.
-set -uo pipefail
+# set -e stops the watchdog on its own failures (cd, the log): the server's exit is captured
+# below (|| EXIT_CODE=$?), so a server crash never stops it.
+set -euo pipefail
 cd "$(dirname "$0")"
 
 VENV="./venv/bin/python"

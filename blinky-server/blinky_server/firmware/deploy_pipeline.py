@@ -60,6 +60,9 @@ LOOP_METRICS_SETTLE_S = 6.0
 RELEASE_DOWNLOAD_TIMEOUT_S = 300.0
 # deploy.sh: one json-info retry after a short pause (GATT teardown, connect race).
 JSON_INFO_RETRY_S = 2.0
+# A deploy resumed by a restart can reach a step before discovery has found its devices again:
+# within this long of the server's start, a step waits for them (as fleet_workflows.flash_one).
+RESTART_DEVICE_WAIT_S = 120.0
 
 
 class DeployError(Exception):
@@ -319,9 +322,23 @@ async def restore_and_save(fleet: Any) -> dict[str, Any]:
     return out
 
 
+async def _after_restart(ready: Callable[[], bool]) -> None:
+    """Within RESTART_DEVICE_WAIT_S of the server's start (durable.since_launch), wait until
+    ``ready()``: a resumed deploy's step can run before discovery has reconnected its devices.
+    Any other time, return at once: the step judges the devices as they are."""
+    while durable.since_launch() < RESTART_DEVICE_WAIT_S and not ready():
+        await asyncio.sleep(1)
+
+
 async def restore_and_save_on(fleet: Any, device_ids: list[str]) -> dict[str, Any]:
     """restore_runtime_settings, then save, on exactly ``device_ids``: a staging deploy
     (#349) touches no device but its targets. Judged per device by deploy.sh's rule."""
+    await _after_restart(
+        lambda: all(
+            (d := fleet.get_device(i)) is not None and d.state == DeviceState.CONNECTED
+            for i in device_ids
+        )
+    )
     out: dict[str, Any] = {}
     for command in ("restore_runtime_settings", "save"):
         results: dict[str, str] = {}
@@ -456,6 +473,17 @@ async def _release(tag: str | None, download_dir: Path) -> dict[str, Any]:
 
 @durable.step
 async def _staging_targets(fleet: Any, device_ids: list[str]) -> list[str]:
+    def found() -> bool:
+        # Every target known and flashable, and none just registered and not yet read (an
+        # ESP32-S3 is flashable before its json info, but require_test_devices needs its config).
+        try:
+            devices = resolve_targets(fleet, device_ids)
+        except DeployError:
+            return False
+        waiting = (DeviceState.DISCONNECTED, DeviceState.CONNECTING)
+        return all(d.state not in waiting or d.device_type for d in devices)
+
+    await _after_restart(found)
     devices = resolve_targets(fleet, device_ids)
     require_test_devices(fleet, devices)
     return [d.id for d in devices]

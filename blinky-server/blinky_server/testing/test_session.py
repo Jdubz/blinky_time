@@ -23,8 +23,13 @@ log = logging.getLogger(__name__)
 # side can be renamed without touching the other. Iteration order in Python
 # 3.7+ preserves insertion order, which keeps signal ordering stable in
 # downstream reports.
+#
+# Flatness is ``rflat``, the raw-magnitude (pre-compressor) flatness the other
+# signals here are taken from and the Python reference computes; the debug
+# block's ``flat`` is the compressed-magnitude one, kept there for old captures
+# (blinky-firmware SerialConsole.cpp, the stream's debug block).
 SIGNAL_KEYS: dict[str, str] = {
-    "flat": "flatness",
+    "rflat": "flatness",
     "rflux": "raw_flux",
     "cent": "centroid",
     "crest": "crest",
@@ -142,9 +147,9 @@ class TestSession:
             # Phase 2a: generic signal capture. A frame counts as "streaming
             # signals" if ALL configured keys are present — partial frames
             # (only some fields) would bias missing signals' means toward 0
-            # and corrupt per-signal gap comparisons. `flat` is the canonical
-            # marker since the firmware's debug block always emits all of
-            # flat+rflux+cent+crest+roll+hfc together (or none of them).
+            # and corrupt per-signal gap comparisons. The firmware's debug
+            # block always emits all of rflat+rflux+cent+crest+roll+hfc
+            # together (or none of them).
             if all(wire_key in m for wire_key in SIGNAL_KEYS):
                 values = {name: float(m[wire_key]) for wire_key, name in SIGNAL_KEYS.items()}
                 # Prefer firmware-emitted `ts` (b134+). Converting firmware
