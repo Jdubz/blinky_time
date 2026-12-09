@@ -427,9 +427,20 @@ def test_a_commit_without_submodules_checks_out_none(monkeypatch: pytest.MonkeyP
     assert deploy.init_submodules(Path("/slot"), SHA) == []
 
 
-def test_a_malformed_gitmodules_fails_the_preparation(tmp_path: Path) -> None:
+def test_a_malformed_gitmodules_fails_the_preparation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Against real git, which exits 1 for a malformed .gitmodules as for one without a
     match: a slot must not be prepared without its corpus."""
+    for k, v in {
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),  # no user config (signing, hooks)
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+    }.items():
+        monkeypatch.setenv(k, v)
     bad = _repo(tmp_path / "bad", {".gitmodules": '[submodule "corpus"\n\tpath = corpus\n'})
     with pytest.raises(RuntimeError, match="bad config"):
         deploy.init_submodules(tmp_path / "bad", bad)
