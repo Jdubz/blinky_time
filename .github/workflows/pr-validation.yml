@@ -647,6 +647,9 @@ jobs:
         for r in remote remote2; do
           git clone -q --bare --no-local corpus "$RUNNER_TEMP/$r.git"
           git -C "$RUNNER_TEMP/$r.git" update-ref refs/heads/main "$(git -C corpus rev-parse HEAD)"
+          # HEAD on main: a clone of the submodule's detached HEAD leaves the bare one detached at the pin whenever
+          # the corpus's main has moved past it, and a clone of the stand-in would then start behind its main.
+          git -C "$RUNNER_TEMP/$r.git" symbolic-ref HEAD refs/heads/main
           git -C "$RUNNER_TEMP/$r.git" config receive.shallowUpdate true
         done
         # Every corpus track is reviewed (blinky-corpus #61). The tests need unreviewed tracks: browser_hosted.py and
