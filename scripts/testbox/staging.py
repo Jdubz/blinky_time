@@ -519,7 +519,7 @@ def skip(gh_: Gh, state: dict[str, Any], sha: str, why: str) -> dict[str, Any]:
     post_status(gh_, sha, "success", why)
     log(f"{sha[:12]}: {why}")
     number = promote(gh_, sha, None, skipped=why)
-    log(f"{sha[:12]}: staging -> master PR #{number}, auto-merge on")
+    log(promoted_line(sha, number))
     state["reported"] = sha
     state.pop("waiting", None)
     save_state(state)
@@ -606,8 +606,22 @@ def review_verdicts(gh_: Gh, sha: str) -> str:
     return "\n".join([REVIEWS_HEADER, "", *lines]) + "\n"
 
 
-def promote(gh_: Gh, sha: str, report_url: str | None, skipped: str | None = None) -> str:
-    """Open the staging -> master PR if none is open; turn on its auto-merge (merge commit)."""
+def on_master(gh_: Gh, sha: str) -> bool:
+    """Whether master already has ``sha``: a promotion PR that merged after staging moved on
+    took the newer head with it. GitHub then refuses a new PR ("No commits between master and
+    staging"), so asking for one crash-looped the runner (2026-12-09). Unreadable: not on master."""
+    try:
+        cmp = gh_json(gh_, "api", f"repos/{GH_REPO}/compare/master...{sha}")
+    except (RuntimeError, ValueError):
+        return False
+    return isinstance(cmp, dict) and cmp.get("ahead_by") == 0
+
+
+def promote(gh_: Gh, sha: str, report_url: str | None, skipped: str | None = None) -> str | None:
+    """Open the staging -> master PR if none is open; turn on its auto-merge (merge commit).
+
+    None: master already has ``sha``, so there is nothing to promote.
+    """
     open_prs = gh_json(
         gh_,
         "pr",
@@ -641,6 +655,8 @@ def promote(gh_: Gh, sha: str, report_url: str | None, skipped: str | None = Non
     if open_prs:
         number = str(open_prs[0]["number"])
         gh_("pr", "comment", number, "--repo", GH_REPO, "--body", body)
+    elif on_master(gh_, sha):
+        return None
     else:
         url = gh_(
             "pr",
@@ -1069,7 +1085,13 @@ def passed(gh_: Gh, state: dict[str, Any], sha: str, url: str | None) -> None:
         log(f"{sha[:12]}: passed, but staging is now at {head[:12]}; not promoting")
         return
     number = promote(gh_, sha, url)
-    log(f"{sha[:12]}: staging -> master PR #{number}, auto-merge on")
+    log(promoted_line(sha, number))
+
+
+def promoted_line(sha: str, number: str | None) -> str:
+    if number is None:
+        return f"{sha[:12]}: already on master: nothing to promote"
+    return f"{sha[:12]}: staging -> master PR #{number}, auto-merge on"
 
 
 def tree_match(gh_: Gh, sha: str) -> tuple[tuple[int, str, str | None] | None, str]:
