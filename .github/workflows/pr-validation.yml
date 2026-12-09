@@ -446,8 +446,9 @@ jobs:
     env:
       # A recent blinky-firmware staging commit: the worker image bakes in its toolchains (every
       # build target's, the ESP32-S3's included), and it is the commit built end to end. Move it
-      # when a toolchain pin moves.
-      FIRMWARE_SHA: 7396fb70e068b124ef8ebd972ccbfa5c12e0dab4
+      # when a toolchain pin moves. At least blinky-firmware #415: its tracker-harness ASan tests link
+      # -no-pie, or they die at random (DEADLYSIGNAL) on the runners' mmap_rnd_bits=32.
+      FIRMWARE_SHA: 78d4526c3a6af725c5a393946320b36bd5cec43e
       BLINKY_BUILD_BIND: 127.0.0.1
       BLINKY_BUILD_PORT: "18080"
       BLINKY_BUILD_API_IMAGE: blinky-build-api:ci
@@ -456,13 +457,6 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v5
-
-    - name: ASLR entropy ASan can map (the tracker-harness check's AudioBus test)
-      # The hosted runners' kernels randomise mmap with 32 bits; the worker image's GCC AddressSanitizer
-      # predates that and dies at random at start-up (AddressSanitizer:DEADLYSIGNAL over and over, exit -11),
-      # failing this job on unchanged code. 28 bits is the long-standing default ASan handles; containers share
-      # the host kernel, so the worker inherits it.
-      run: sudo sysctl -w vm.mmap_rnd_bits=28
 
     - name: Setup Python
       uses: actions/setup-python@v5
