@@ -457,6 +457,13 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
+    - name: ASLR entropy ASan can map (the tracker-harness check's AudioBus test)
+      # The hosted runners' kernels randomise mmap with 32 bits; the worker image's GCC AddressSanitizer
+      # predates that and dies at random at start-up (AddressSanitizer:DEADLYSIGNAL over and over, exit -11),
+      # failing this job on unchanged code. 28 bits is the long-standing default ASan handles; containers share
+      # the host kernel, so the worker inherits it.
+      run: sudo sysctl -w vm.mmap_rnd_bits=28
+
     - name: Setup Python
       uses: actions/setup-python@v5
       with:
