@@ -57,7 +57,6 @@ Add only when this device needs a non-default value:
 | `initTimeoutMs` | `2000` | Never — universal |
 | `sampleRate` | `16000` | Never — universal (other valid: 8000/32000/44100/48000) |
 | `bufferSize` | `32` | Never — universal |
-| `buttonPin` | `0` (no button) | When a physical generator-cycle button is wired and wanted (big_bucket has one on D1, currently disabled). Must differ from `ledPin` / `ledPin2` |
 
 ### ledType constants
 
@@ -124,7 +123,7 @@ After an upload, wait at least 75 s of uptime before any reset, so `markStable()
 
 The firmware validates every stored configuration (`DeviceConfigLoader::validate`):
 - LED count must be 1-2048
-- `ledPin`, `ledPin2` and `buttonPin` must be 0-47 on nRF52840 (0-48 on ESP32-S3), and must all differ; a two-strand config needs an even LED count
+- `ledPin` and `ledPin2` must be 0-47 on nRF52840 (0-48 on ESP32-S3), and must differ; a two-strand config needs an even LED count
 - `ledType`'s R/G/B byte offsets must be in range and distinct
 - `orientation` 0-5, `layoutType` 0-2, `brightness` ≤ 255
 
