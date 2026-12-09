@@ -114,7 +114,10 @@ def merge_weighted_onsets(kick_times, snare_times, hihat_times, merge_tol=MERGE_
     """Merge onset times from different bands with priority weighting.
 
     When onsets from different bands overlap (within merge_tol seconds),
-    the highest-priority band wins:  kick > snare > hihat.
+    the higher weight wins. With the weights above (kick = snare > hihat),
+    a kick/snare overlap keeps whichever onset came first, so the type of
+    such a merged event is not a kick > snare priority. (Changing that
+    changes the labels: bump GENERATOR's version and the suite baseline.)
 
     This prevents double-counting when a kick triggers onsets in both
     the kick and snare bands (which is common due to spectral leakage).

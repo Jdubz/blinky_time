@@ -1269,9 +1269,9 @@ function findIssues() {
 
 // ---------------------------------------------------------------- editing (every change goes through edit())
 // The cursor and selection ride along, so undoing a paste puts the paste point back with the labels.
-function snapshot() { return { onsets: S.onsets.map(o => ({ ...o })), reviewed: S.reviewed.map(r => r.slice()), sections: S.sections.map(m => ({ ...m })), secReviewed: S.secReviewed, cursor: S.cursor, region: S.region ? S.region.slice() : null, anchor: S.regionAnchor }; }
+function snapshot() { return { onsets: S.onsets.map(o => ({ ...o })), reviewed: S.reviewed.map(r => r.slice()), sections: S.sections.map(m => ({ ...m })), secReviewed: S.secReviewed, cursor: S.cursor, region: S.region ? S.region.slice() : null, anchor: S.regionAnchor, lane: S.regionLane }; }
 function checkpoint() { S.undo.push(snapshot()); if (S.undo.length > 500) S.undo.shift(); S.redo = []; }
-function restore(st) { S.onsets = st.onsets.map(o => ({ ...o })); S.reviewed = st.reviewed.map(r => r.slice()); if (st.cursor !== undefined) { S.cursor = st.cursor; S.region = st.region ? st.region.slice() : null; S.regionAnchor = st.anchor ?? null; } const ids = new Set(S.onsets.map(o => o.id)); for (const id of [...S.sel]) if (!ids.has(id)) S.sel.delete(id);
+function restore(st) { S.onsets = st.onsets.map(o => ({ ...o })); S.reviewed = st.reviewed.map(r => r.slice()); if (st.cursor !== undefined) { S.cursor = st.cursor; S.region = st.region ? st.region.slice() : null; S.regionAnchor = st.anchor ?? null; S.regionLane = st.lane ?? null; } const ids = new Set(S.onsets.map(o => o.id)); for (const id of [...S.sel]) if (!ids.has(id)) S.sel.delete(id);
   S.sections = st.sections.map(m => ({ ...m })); S.secReviewed = st.secReviewed; if (!selectedSection()) S.secSel = null; }
 function edited() { sortOnsets(); sortSections(); scheduleSync(); drawAll(); updateInfo(); }
 function viewOnly() { if (!(S.meta && S.meta.error)) return false; toast("editing is off for this track: " + S.meta.error, 5000); return true; }
@@ -2012,7 +2012,9 @@ cvOv.addEventListener("mousedown", (e) => {
   const sp = evPos(e), sec = e.altKey ? null : hitSection(sp.x, laneAt(sp.y));
   // Where a double-click aims: the time under the pointer at its first press. The first click can move the
   // playhead, and while playing the view follows it, so by the second press other music is under the pointer.
-  if (e.detail <= 1) S.press = { x: sp.x, t: x2t(sp.x) };
+  // It also keeps the selection and cursor as they were: Shift's two clicks extend the selection on their way to
+  // a Shift+double-click, which puts them back.
+  if (e.detail <= 1) S.press = { x: sp.x, t: x2t(sp.x), region: S.region && S.region.slice(), anchor: S.regionAnchor, lane: S.regionLane, cursor: S.cursor };
   if (sec) {
     S.secSel = sec.id; S.sel.clear();
     S.drag = { kind: "section", x0: sp.x, m: sec, t0: sec.time, moved: false };
@@ -2102,9 +2104,11 @@ window.addEventListener("mouseup", (e) => {
   drawAll(); updateInfo();
 });
 cvOv.addEventListener("dblclick", (e) => {
-  const { x, y } = evPos(e), lane = laneAt(y), t = S.press && Math.abs(S.press.x - x) <= 4 ? S.press.t : x2t(x);
+  const { x, y } = evPos(e), lane = laneAt(y), p = S.press, t = p && Math.abs(p.x - x) <= 4 ? p.t : x2t(x);
+  const add = lane === "kick" || lane === "snare" || (lane === "sec" && !hitSection(x, lane));  // on a marker: it's selected
+  if (add && e.shiftKey && p) Object.assign(S, { region: p.region, regionAnchor: p.anchor, regionLane: p.lane, cursor: p.cursor });
   if (lane === "kick" || lane === "snare") addOnset(t, lane, e.shiftKey ? "exact" : "near");
-  else if (lane === "sec" && !hitSection(x, lane)) addSection(t, e.shiftKey);  // on a marker: it's selected
+  else if (add) addSection(t, e.shiftKey);
 });
 cvOv.addEventListener("mouseleave", () => { S.hover = null; S.hoverHit = null; S.hoverSec = null; drawOverlay(); });
 cvOv.addEventListener("wheel", (e) => {
@@ -2250,6 +2254,7 @@ const PREF_KEY = "drumReviewer.prefs.v1", HELP_KEY = "drumReviewer.helpSeen.v1";
 function loadPrefs() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PREF_KEY) || "{}") || {}; } catch (e) { p = {}; }
+  if (!("grid-div" in p) && p["snap-grid"] === false) p["grid-div"] = "off";  // the old snap checkbox, turned off
   // A value this page no longer offers (an older build's grid 1/4, say) is dropped: the default stands.
   for (const id of PREF_IDS) {
     if (!(id in p)) continue;

@@ -1,8 +1,10 @@
 #!/bin/bash
 # W192 Training Pipeline — prepare best possible data, then train once.
 #
-# This script runs inside tmux. Each step checks for existing output
-# before running (resumable). If any step fails, the pipeline stops.
+# This script runs inside tmux. Steps 1-3, 5 and 6 skip when their output
+# already exists (resumable); step 4 always rebuilds data/processed, moving
+# an existing one to data/processed_backup_<timestamp> first. If any step
+# fails, the pipeline stops.
 #
 # Usage:
 #   tmux new-session -d -s pipeline "cd ml-training && bash scripts/run_w192_pipeline.sh"

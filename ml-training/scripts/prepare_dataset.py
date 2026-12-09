@@ -785,7 +785,8 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
                  generate_teacher: bool = False,
                  teacher_soft_dir: Path | None = None,
                  noise_dir: Path | None = None,
-                 preloaded_audio: np.ndarray | None = None) -> list[dict]:
+                 preloaded_audio: np.ndarray | None = None,
+                 hybrid_names: list[str] | None = None) -> list[dict]:
     """Process one audio file into (features, targets) pairs.
 
     Audio loaded with librosa (resampling consistency), then moved to GPU
@@ -805,7 +806,12 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
       - "drums": Isolated percussion (teaches kick/snare mel patterns)
       - "no_vocals": drums+bass+other (simulates instrumental sections)
       - "drums_bass": Rhythmic foundation (kick+bass for onset detection)
+
+    hybrid_names: the hybrid features to append, as main() resolved them (it drops them when
+    delta or band flux wins); None resolves them from cfg.
     """
+    if hybrid_names is None:
+        hybrid_names = resolve_hybrid_features(cfg)
     sr = cfg["audio"]["sample_rate"]
     sigma = cfg["labels"]["sigma_frames"]
     frame_rate = cfg["audio"]["frame_rate"]
@@ -1179,8 +1185,7 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
             # feature names is resolved via `resolve_hybrid_features` — works
             # for both the legacy `use_hybrid: true` (→ [flatness, raw_flux])
             # and the new `hybrid_features: [flatness, raw_flux, crest, hfc]`
-            # config forms.
-            hybrid_names = resolve_hybrid_features(cfg)
+            # config forms; main() passes the list it settled on.
             if hybrid_names:
                 mel = append_hybrid_features(
                     mel_raw, audio=audio_np,
@@ -1229,12 +1234,11 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
                     conditioned_mel = apply_spectral_conditioning(mel_raw)
                     if cond_cached:
                         np.save(cond_cached, conditioned_mel)
-                hybrid_names_cond = resolve_hybrid_features(cfg)
-                if hybrid_names_cond:
+                if hybrid_names:
                     conditioned_mel = append_hybrid_features(
                         conditioned_mel, audio=audio_np,
                         mel_db_range=cfg["audio"].get("mel_db_range", 60.0),
-                        features=hybrid_names_cond)
+                        features=hybrid_names)
                 cond_result = {
                     "mel": conditioned_mel,
                     "target": targets,
@@ -1315,12 +1319,11 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
                                                 label_shift_frames=label_shift_frames,
                                                 early_neighbor_frames=early_neighbor_frames,
                                                 early_neighbor_weight=early_neighbor_weight)
-                    hybrid_names_stem = resolve_hybrid_features(cfg)
-                    if hybrid_names_stem:
+                    if hybrid_names:
                         mel = append_hybrid_features(
                             mel, audio=stem_np,
                             mel_db_range=cfg["audio"].get("mel_db_range", 60.0),
-                            features=hybrid_names_stem)
+                            features=hybrid_names)
                     stem_result = {
                         "mel": mel,
                         "target": targets,
@@ -1328,10 +1331,11 @@ def process_file(audio_path: Path, label_path: Path, cfg: dict,
                         "source": audio_path.stem,
                     }
                     if generate_teacher:
-                        if teacher_soft_dir is not None:
-                            stem_result["teacher"] = load_soft_teacher_labels(
-                                teacher_soft_dir, audio_path.stem, n_frames, frame_rate)
-                        else:
+                        soft = (load_soft_teacher_labels(teacher_soft_dir, audio_path.stem, n_frames, frame_rate)
+                                if teacher_soft_dir is not None else None)
+                        if soft is not None:
+                            stem_result["teacher"] = soft
+                        else:  # no soft labels asked for, or none for this track: Gaussians, as the main path
                             stem_result["teacher"] = make_teacher_targets(
                                 beat_times, n_frames, frame_rate,
                                 strengths=beat_strengths, sigma=1.5)
@@ -2003,7 +2007,8 @@ def main():
                                        generate_teacher=generate_teacher,
                                        teacher_soft_dir=teacher_soft_dir,
                                        noise_dir=noise_dir,
-                                       preloaded_audio=preloaded)
+                                       preloaded_audio=preloaded,
+                                       hybrid_names=hybrid_names)
                 file_elapsed = _time.time() - file_start
 
                 if file_elapsed > SLOW_THRESHOLD:
