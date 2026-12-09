@@ -446,8 +446,9 @@ jobs:
     env:
       # A recent blinky-firmware staging commit: the worker image bakes in its toolchains (every
       # build target's, the ESP32-S3's included), and it is the commit built end to end. Move it
-      # when a toolchain pin moves.
-      FIRMWARE_SHA: 7396fb70e068b124ef8ebd972ccbfa5c12e0dab4
+      # when a toolchain pin moves. At least blinky-firmware #415: its tracker-harness ASan tests link
+      # -no-pie, or they die at random (DEADLYSIGNAL) on the runners' mmap_rnd_bits=32.
+      FIRMWARE_SHA: 78d4526c3a6af725c5a393946320b36bd5cec43e
       BLINKY_BUILD_BIND: 127.0.0.1
       BLINKY_BUILD_PORT: "18080"
       BLINKY_BUILD_API_IMAGE: blinky-build-api:ci
@@ -647,6 +648,9 @@ jobs:
         for r in remote remote2; do
           git clone -q --bare --no-local corpus "$RUNNER_TEMP/$r.git"
           git -C "$RUNNER_TEMP/$r.git" update-ref refs/heads/main "$(git -C corpus rev-parse HEAD)"
+          # HEAD on main: a clone of the submodule's detached HEAD leaves the bare one detached at the pin whenever
+          # the corpus's main has moved past it, and a clone of the stand-in would then start behind its main.
+          git -C "$RUNNER_TEMP/$r.git" symbolic-ref HEAD refs/heads/main
           git -C "$RUNNER_TEMP/$r.git" config receive.shallowUpdate true
         done
         # Every corpus track is reviewed (blinky-corpus #61). The tests need unreviewed tracks: browser_hosted.py and
