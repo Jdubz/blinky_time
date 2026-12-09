@@ -79,7 +79,6 @@ FIRMWARE_DEFAULTS: dict[str, Any] = {
     "initTimeoutMs": 2000,
     "sampleRate": 16000,
     "bufferSize": 32,
-    "buttonPin": 0,
 }
 
 # The pending reboot per chip, so a reconnect doesn't queue a second one.
