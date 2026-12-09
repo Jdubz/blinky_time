@@ -208,7 +208,11 @@ async def staging(body: StagingSuiteRequest) -> dict[str, Any]:
         # The suite starts with a deploy: a flash, so a reset (a dev flash just before the box
         # went back to queue mode, or checks cancelled mid-flash, may be seconds old).
         routes_dev.require_reset_gap(devices)
-        return await _submit(staging_suite, body.model_dump())
+        # The resolved devices' full ids, not the request's (a unique prefix resolves too): the
+        # suite's alert ledger and per-device results match ids exactly.
+        return await _submit(
+            staging_suite, {**body.model_dump(), "device_ids": [d.id for d in devices]}
+        )
 
 
 @router.post("/hardware-checks", dependencies=[Depends(require_api_key)])
@@ -265,7 +269,7 @@ async def hardware_checks(body: HardwareChecksRequest) -> dict[str, Any]:
         routes_dev.require_reset_gap(devices)
         req: dict[str, Any] = {
             "sha": body.sha,
-            "device_ids": body.device_ids,
+            "device_ids": [d.id for d in devices],  # full ids, as the staging suite
             "source": source,
             "pr": body.pr,
             "runner": body.runner or ("pr" if body.source != "staging" else "staging"),

@@ -236,6 +236,37 @@ async def test_dedup_exclusion_set() -> None:
         await d.disconnect()
 
 
+async def test_dedup_exclusion_lifts_when_its_own_serial_counterpart_leaves() -> None:
+    """The exclusion of a deduped BLE id lifts once ITS serial device has left the fleet,
+    though other serial devices remain (#117 review); not while that device is only
+    disconnected."""
+    fleet = await _make_fleet_with_sn()
+    ble_info = {"version": "1.0.1", "sn": "AAAA1111", "device": {"configured": False}}
+    ble_device = Device(
+        device_id="BLE_DUP",
+        port="AA:BB:CC:DD:EE:FF",
+        platform="nrf52840",
+        transport=MockTransport(device_info=ble_info),  # type: ignore[arg-type]
+    )
+    await ble_device.connect()
+    fleet._devices[ble_device.id] = ble_device
+    await fleet._deduplicate_transports()
+    assert "BLE_DUP" in fleet._dedup_excluded
+
+    serial = fleet._devices["SERIAL_001"]
+    await serial.disconnect()
+    fleet._refresh_dedup_exclusions()
+    assert "BLE_DUP" in fleet._dedup_excluded  # only disconnected: it will be back
+
+    del fleet._devices["SERIAL_001"]  # removed (the reconnect limit, or by hand)
+    fleet._refresh_dedup_exclusions()
+    assert "BLE_DUP" not in fleet._dedup_excluded
+    assert "SERIAL_002" in fleet._devices  # another serial device stays
+
+    for d in fleet.get_all_devices():
+        await d.disconnect()
+
+
 async def test_dedup_exclusion_persists_when_serial_disconnected() -> None:
     """Exclusions should persist even when serial devices disconnect.
 

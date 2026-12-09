@@ -1131,3 +1131,22 @@ async def test_only_a_hardware_checks_job_is_cancelled_by_its_route(
     assert (await c.delete("/api/test/hardware-checks/suite-1")).status_code == 404
     assert (await c.delete("/api/test/hardware-checks/none")).status_code == 404
     assert cancelled == ["hw-1"]
+
+
+async def test_box_routes_submit_the_resolved_full_device_ids(
+    box: tuple[AsyncClient, FakeFleet], submitted: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A unique id prefix resolves to its device; the suite and the checks get its full id,
+    which the alert ledger matches exactly (#353 review)."""
+    c, fleet = box
+
+    def by_prefix(device_id: str) -> Any:
+        hits = [d for i, d in fleet.devices.items() if i.startswith(device_id)]
+        return hits[0] if len(hits) == 1 else None
+
+    monkeypatch.setattr(fleet, "get_device", by_prefix)
+    body = {"sha": SHA, "device_ids": ["gr"], "track_dir": "/tmp"}
+    assert (await c.post("/api/test/staging", json=body)).status_code == 200
+    body = {"sha": SHA, "device_ids": ["gr"], "source": "staging"}
+    assert (await c.post("/api/test/hardware-checks", json=body)).status_code == 200
+    assert [req["device_ids"] for _name, req in submitted] == [["grid"], ["grid"]]

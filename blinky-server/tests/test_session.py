@@ -185,12 +185,13 @@ def test_signal_frame_captured_when_all_keys_present() -> None:
     """All SIGNAL_KEYS wire fields present → one signal_frame with server names."""
     session = TestSession()
     session.start_recording()
-    m = _full_music_frame(flat=0.42, rflux=0.11, cent=20.0, crest=5.0, roll=30.0, hfc=7.5)
+    m = _full_music_frame(rflat=0.42, rflux=0.11, cent=20.0, crest=5.0, roll=30.0, hfc=7.5)
+    m["flat"] = 0.99  # the compressed-magnitude flatness: not the signal (#130 review)
     session.ingest("audio", {"a": {"l": 0.5}, "m": m})
     result = session.stop_recording()
     assert len(result.signal_frames) == 1
     frame = result.signal_frames[0]
-    # Wire-key → server-name translation (see SIGNAL_KEYS dict).
+    # Wire-key → server-name translation (see SIGNAL_KEYS dict): the raw flatness.
     assert frame.values["flatness"] == 0.42
     assert frame.values["raw_flux"] == 0.11
     assert frame.values["centroid"] == 20.0

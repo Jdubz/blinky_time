@@ -302,7 +302,6 @@ async def final_state(device_ids: list[str], version: str, start: dict[str, Any]
     gained the wall time that passed, a reset one restarted from zero; no firmware alert
     recorded since the flash; the onset-path timing if reported."""
     out: dict[str, Any] = {}
-    alerts = alerts_since(device_ids, start["alert_t"])
     for i in device_ids:
         info = await _info(i)
         loop = strict_rules.window(info, time.time(), "end")
@@ -311,10 +310,13 @@ async def final_state(device_ids: list[str], version: str, start: dict[str, Any]
         out[i] = {
             "version": {"pass": info.get("version") == version, "got": info.get("version")},
             "no_reboot": {"pass": ms >= want, "uptime_s": ms // 1000},
-            "alerts": {"pass": not alerts.get(i), "lines": alerts.get(i, [])[:30]},
             "timing": {k: info[k] for k in TIMING_FIELDS if k in info} or None,
             "loop": loop,
         }
+    # The ledger last, after the final reads: an alert that arrives during them still counts.
+    alerts = alerts_since(device_ids, start["alert_t"])
+    for i in device_ids:
+        out[i]["alerts"] = {"pass": not alerts.get(i), "lines": alerts.get(i, [])[:30]}
     return out
 
 
@@ -391,13 +393,19 @@ def score_record(report: dict[str, Any]) -> dict[str, Any]:
     track's drum, tempo and repetition scores per device with where its lag came from."""
     rows = []
     # The audio path each scored chip's drum scores were taken at, by its platform: each
-    # platform has its own calibration (audio_player.AUDIO_PATH_MS_BY_PLATFORM).
-    paths: dict[str, Any] = {}
+    # platform has its own calibration (audio_player.AUDIO_PATH_MS_BY_PLATFORM). Every track's
+    # path counts, a score from before ``platform`` was recorded too (by its chip's platform from
+    # its other scores): a suite resumed across a recalibration has more than one, kept as a
+    # list, so setup_key never takes it for a suite scored at one path.
+    dev_paths: dict[str, list[Any]] = {}
+    dev_platform: dict[str, str] = {}
     for r in (report.get("validation") or {}).get("results") or []:
         for dev, s in (r.get("scores") or {}).items():
             start = s.get("audioStart") or {}
             if start.get("platform"):
-                paths[str(start["platform"])] = start.get("pathMs")
+                dev_platform[dev] = str(start["platform"])
+            if "pathMs" in start:
+                dev_paths.setdefault(dev, []).append(start["pathMs"])
             drums = s.get("drums") or {}
             tempo = s.get("tempo") or {}
             rep = s.get("repetition") or {}
@@ -414,6 +422,13 @@ def score_record(report: dict[str, Any]) -> dict[str, Any]:
                     "repCoverage": rep.get("coverage"),
                 }
             )
+    by_platform: dict[str, list[Any]] = {}
+    for dev, platform in dev_platform.items():
+        by_platform.setdefault(platform, []).extend(dev_paths.get(dev, [None]))
+    paths: dict[str, Any] = {}
+    for platform, values in by_platform.items():
+        distinct = list(dict.fromkeys(values))
+        paths[platform] = distinct[0] if len(distinct) == 1 else distinct
     rec: dict[str, Any] = {
         "sha": report.get("sha"),
         "build": report.get("build"),

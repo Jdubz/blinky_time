@@ -153,24 +153,36 @@ def repo_slug():
 # [blinky_time: factored out of download_staging for download_dev: one artifact lookup, the
 # same run checks, for both workflows.]
 def _artifact_run(name, workflow, event, what):
-    """The run that uploaded the newest live artifact ``name``, refused unless it is a
-    successful ``workflow`` run, triggered by ``event``, in this repository. Its id."""
+    """The run that uploaded the newest live artifact ``name`` whose run is a successful
+    ``workflow`` run, triggered by ``event``, in this repository. Its id. [blinky_time: every
+    live artifact of the name is tried, newest first, so a newer one from another run (a fork
+    PR's) can't shadow a good one; with none good, the newest's refusal.]"""
     slug = repo_slug()
     arts = json.loads(gh("api", f"repos/{slug}/actions/artifacts?name={name}&per_page=20"))
     live = [a for a in arts.get("artifacts", []) if not a.get("expired")]
     if not live:
         raise ReleaseError(f"no {what} (artifact {name}): has {Path(workflow).name} run for it?")
-    art = max(live, key=lambda a: a["created_at"])
-    run_id = (art.get("workflow_run") or {}).get("id")
-    run = json.loads(gh("api", f"repos/{slug}/actions/runs/{run_id}"))
+    refusals = []
+    for art in sorted(live, key=lambda a: a["created_at"], reverse=True):
+        run_id = (art.get("workflow_run") or {}).get("id")
+        run = json.loads(gh("api", f"repos/{slug}/actions/runs/{run_id}"))
+        refusal = _run_refusal(name, run_id, run, workflow, event, slug)
+        if refusal is None:
+            return run_id
+        refusals.append(refusal)
+    raise ReleaseError(refusals[0])
+
+
+def _run_refusal(name, run_id, run, workflow, event, slug):
+    """Why run ``run_id`` can't be the build of artifact ``name``, or None if it can."""
     if run.get("path") != workflow or run.get("event") != event:
-        raise ReleaseError(f"{name} was not built by {workflow} (run {run_id}: "
-                           f"{run.get('path')}, {run.get('event')})")
+        return (f"{name} was not built by {workflow} (run {run_id}: "
+                f"{run.get('path')}, {run.get('event')})")
     if (run.get("repository") or {}).get("full_name") != slug:
-        raise ReleaseError(f"{name}: run {run_id} is from another repository")
+        return f"{name}: run {run_id} is from another repository"
     if run.get("conclusion") != "success":
-        raise ReleaseError(f"{name}: build run {run_id} concluded {run.get('conclusion')}")
-    return run_id
+        return f"{name}: build run {run_id} concluded {run.get('conclusion')}"
+    return None
 
 
 def _download_artifact(run_id, name, sha, out_dir):
