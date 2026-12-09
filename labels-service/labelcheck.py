@@ -14,7 +14,8 @@ A change to human label files passes if every changed file:
 1. is added or modified (never deleted or renamed);
 2. matches the schema (keys, types, sorted 4-decimal onsets, merged ranges, the audio's sha256, the
    manifest duration, the optional reviewer notes: plain text, capped, no control characters, and the
-   optional section markers: sorted 4-decimal times, a known type or null, capped).
+   optional section markers: sorted 4-decimal times, a known type or null, capped, and the optional
+   per-onset "minor": true).
 
 The human review is trusted: nothing compares a file's hits with the seed or the file it replaces
 (the seeds can be far off, so a correct review may delete most of their hits or empty a class).
@@ -72,6 +73,11 @@ SECTIONS_KEY = "sections"
 SECTIONS_REVIEWED_KEY = "sections_reviewed"
 SECTION_TYPES = ("intro", "build", "drop", "breakdown", "outro", "other")
 MAX_SECTIONS = 200
+# Minor hits (optional per-onset key "minor"): a real kick or snare the owner marked musically unimportant (a
+# ghost snare, say), in the spirit of PASCAL VOC's "difficult" flag. It keeps its type and time; scoring
+# leaves it out of the truth and doesn't count a detection on it either way (blinky_scoring.drum_scoring).
+# Present only as true: {"time", "type", "minor": true}; absent means false.
+MINOR_KEY = "minor"
 
 DEFAULT_SEEDS_FILE = Path(__file__).resolve().parent / "seeds.json"
 
@@ -385,8 +391,11 @@ def check_schema(doc: Any, stem: str, audio_sha256: str, mdur: float | None) -> 
         return p + ["onsets must be a list"]
     prev: tuple[float, str] | None = None
     for o in onsets:
-        if not isinstance(o, dict) or set(o) != {"time", "type"}:
-            p.append(f"malformed onset {o!r} (exactly time and type)")
+        if not isinstance(o, dict) or set(o) - {MINOR_KEY} != {"time", "type"}:
+            p.append(f"malformed onset {repr(o)[:80]} (exactly time and type, optionally minor)")
+            break
+        if MINOR_KEY in o and o[MINOR_KEY] is not True:
+            p.append(f"an onset's minor must be true (or left out), got {repr(o[MINOR_KEY])[:20]}")
             break
         t, ty = o["time"], o["type"]
         if ty not in LABEL_TYPES:

@@ -72,6 +72,9 @@ def main() -> None:
                     body.pop("sections", None)
                     body.pop("sections_reviewed", None)
                     body.pop("section_seeds", None)
+                    body.pop("minor_seeds", None)
+                    for o in body.get("onsets", []):
+                        o.pop("minor", None)
                     for t in body.get("tracks", []):
                         t.pop("suspect_s", None)
                         t.pop("suspect_left", None)
@@ -272,6 +275,79 @@ def main() -> None:
         check(a.evaluate(snap) == s0, "and Ctrl+Z takes both one-drum pastes back")
         a.evaluate("S.region = null; S.regionLane = null; S.sel.clear(); drawAll()")
 
+        # Minor hits (the owner's flag: real, but don't-care in scoring). Q on the selected hits marks them minor
+        # (drawn hollow), B sees it, copy and paste carry it, undo takes it back and redo puts it back. Two stay
+        # minor for the export check at the end.
+        minors = "(() => S.onsets.filter(o => o.minor).map(o => o.type + '@' + (Math.round(o.time * 1e4) / 1e4).toFixed(4)).sort().join('|'))()"
+        check(a.evaluate(minors) == "", "no hit is minor to start with")
+        in_bar = f"S.onsets.filter(o => o.time >= {a0 - half} && o.time < {a0 + bar - half})"
+        pair = a.evaluate(f"{in_bar}.slice(0, 2).map(o => o.id)")
+        other = a.evaluate(f"({in_bar}.find((o, i) => i >= 2) || {{}}).id || null")
+        check(len(pair) == 2 and other is not None, f"the bar at {a0:.3f} s has hits to mark: {pair}, {other}")
+        a.evaluate(f"setView({a0 - 0.5 * beat}, {bar + beat}); S.sel = new Set({json.dumps(pair)}); drawAll()")
+        a.focus("#overlay")
+        a.keyboard.press("q")
+        check(a.evaluate(f"{json.dumps(pair)}.every(id => S.onsets.find(o => o.id === id).minor === true)")
+              and a.evaluate(f"!S.onsets.find(o => o.id === {json.dumps(other)}).minor"), "Q marks the selected hits minor, only them")
+        check("2 minor" in a.inner_text("#counts"), "the header counts them")
+        a.evaluate("S.sel.clear(); drawAll()")
+        # Drawn hollow: inside the head of a minor hit is the lane's dark background; inside an ordinary one, its colour.
+        head = """(id) => { const o = S.onsets.find(x => x.id === id), L = LANE[o.type];
+            const d = cvMain.getContext('2d').getImageData(Math.round((t2x(o.time) + 0.5 + 2) * DPR), Math.round((L.y + 14) * DPR), 1, 1).data;
+            return d[0] + d[1] + d[2]; }"""
+        lum_minor, lum_plain = a.evaluate(f"({head})({json.dumps(pair[0])})"), a.evaluate(f"({head})({json.dumps(other)})")
+        check(lum_minor < 120 < lum_plain, f"a minor hit is drawn hollow, an ordinary one filled ({lum_minor} vs {lum_plain})")
+        hx = a.evaluate(f"t2x(S.onsets.find(o => o.id === {json.dumps(pair[0])}).time)")
+        hty = a.evaluate(f"S.onsets.find(o => o.id === {json.dumps(pair[0])}).type")
+        a.mouse.click(box["x"] + hx, box["y"] + a.evaluate(f"LANE[{json.dumps(hty)}].y + 16"))
+        check(a.evaluate(f"S.sel.size === 1 && S.sel.has({json.dumps(pair[0])})"), "a minor hit is still clicked and selected like any other")
+        a.evaluate("S.sel.clear(); drawAll()")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        m1 = a.evaluate(minors)
+        b.wait_for_function(f"{minors} === {json.dumps(m1)}", timeout=15000)
+        check(True, f"B sees the two minor hits within seconds ({m1})")
+        # Copy the bar and paste it behind itself: the pasted copies of the minor hits are minor.
+        a.evaluate(f"S.region = [{a0 + 0.1 * beat}, {a0 + bar - 0.1 * beat}]; S.regionLane = null; S.sel.clear(); drawAll()")
+        a.keyboard.press("Control+c")
+        check("2 minor" in a.evaluate("clipText(S.clip)"), f"the copy holds the minor hits: {a.evaluate('clipText(S.clip)')}")
+        a.keyboard.press("Control+v")
+        pasted = a.evaluate(f"S.onsets.filter(o => o.time >= {a0 + bar - half} && o.time < {a0 + 2 * bar - half} && o.minor).length")
+        check(pasted == 2, f"Ctrl+V pastes them minor ({pasted} minor in the pasted bar)")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        m2 = a.evaluate(minors)
+        b.wait_for_function(f"{minors} === {json.dumps(m2)}", timeout=15000)
+        check(True, "and B sees the pasted minor hits")
+        a.keyboard.press("Control+z")
+        check(a.evaluate(minors) == m1, "Ctrl+Z takes the paste back")
+        a.evaluate(f"S.sel = new Set({json.dumps(pair)}); drawAll()")
+        a.keyboard.press("q")
+        check(a.evaluate(minors) == "", "Q on hits that are all minor takes the mark back")
+        a.keyboard.press("Control+z")
+        check(a.evaluate(minors) == m1, "Ctrl+Z puts it back")
+        a.keyboard.press("Control+Shift+z")
+        check(a.evaluate(minors) == "", "Ctrl+Shift+Z takes it off again")
+        a.keyboard.press("Control+z")
+        a.evaluate("S.region = null; S.sel.clear(); drawAll()")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        b.wait_for_function(f"{minors} === {json.dumps(m1)}", timeout=15000)
+        check(a.evaluate(snap) == s0, "the hits are as they were before, two of them minor, and B agrees")
+        # Minor candidates (the corpus's edm/minor_seeds/): a ring on the label; Shift+Q selects the next one.
+        if a.evaluate("!!minorSeedData()"):
+            n_c = a.evaluate("minorSeedsShown().length")
+            if n_c:
+                a.evaluate("S.cursor = 0")
+                a.keyboard.press("Shift+Q")
+                check(a.evaluate("S.sel.size === 1 && !!minorSeedAt(selected()[0])"), f"Shift+Q selects a minor candidate ({n_c} shown)")
+                a.keyboard.press("q")
+                check(a.evaluate("minorSeedsShown().length") == n_c - 1, "Q marks it minor and its ring goes")
+                a.keyboard.press("Control+z")
+                check(a.evaluate("minorSeedsShown().length") == n_c, "Ctrl+Z brings it back")
+                a.evaluate("S.sel.clear(); drawAll()")
+            print(f"     ({n_c} minor candidates on this track)", flush=True)
+        # The header's counts grew ("2 minor"), and it stays one row: the lanes haven't moved.
+        y0, box = box["y"], a.locator("#overlay").bounding_box()
+        check(box["y"] == y0, f"the lanes stay put when the header's counts grow ({box['y']} vs {y0})")
+
         # The grid menu: a finer grid or triplets move where a hit snaps, and Shift+double-click places a hit
         # exactly where it's clicked (the odd kick off the grid). Attack snap off, so the grid alone decides.
         a.evaluate("document.getElementById('snap-add').checked = false")
@@ -313,6 +389,10 @@ def main() -> None:
             a.mouse.down()
             a.mouse.move(box["x"] + a.evaluate(f"t2x({t1})"), ry, steps=8)
             a.mouse.up()
+            if a.evaluate("S.region") is None:  # say what took the press, to tell a moved page from a broken drag
+                print("     ruler drag made no region; under the press:", a.evaluate(
+                    f"(() => {{ const e = document.elementFromPoint({box['x'] + a.evaluate(f't2x({t0})')}, {ry}); "
+                    "return e && (e.id || e.tagName); })()"), a.evaluate("S.secSel"), flush=True)
             return a.evaluate("S.region")
 
         def span_text() -> str:
@@ -748,6 +828,8 @@ def main() -> None:
         check(c.locator("#btn-note-add").is_disabled() and "updated reviewer server" in c.inner_text("#notes-hint")
               and c.evaluate("S.notes.length") == 0, "old API: the notes panel is off and says why")
         check(c.evaluate("S.sections.length === 0 && S.secReviewed === false"), "old API: the page ignores the section operations it pulls")
+        a.wait_for_function("!syncPending()", timeout=15000)
+        minor_final = sorted((o["type"], round(o["time"], 4)) for o in a.evaluate("S.onsets.filter(o => o.minor)"))
         browser.close()
 
     deadline = time.monotonic() + 60
@@ -765,6 +847,9 @@ def main() -> None:
                     {"text": "snares under the filter sweep all dropped", "range": [10.0, 12.0]}],
           "and the notes: the remaining ranged one and the whole-track one from Mark track reviewed")
     check(doc.get("complete") is True, "the published file is complete: the whole track is reviewed")
+    got_minor = sorted((o["type"], o["time"]) for o in doc["onsets"] if o.get("minor") is True)
+    check(len(minor_final) >= 2 and got_minor == minor_final and all(o.get("minor", True) is True for o in doc["onsets"]),
+          f"and the minor hits, as \"minor\": true: {got_minor}")
     check(doc.get("sections_reviewed") is True and [(m["time"], m["type"]) for m in doc.get("sections") or []] == final_secs,
           f"and the section markers, reviewed: {doc.get('sections')}")
     check(not errors, "no page errors" + ("" if not errors else ": " + " | ".join(errors[:5])))

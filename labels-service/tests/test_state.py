@@ -375,3 +375,73 @@ def test_a_state_from_before_sections_loads(tmp_path):
     assert v["sections"] == [] and v["sections_reviewed"] is False and "sections" not in s2.doc("a")
     s2.apply("a", [{"op": "section_add", "id": "s-1", "time": 1.0, "type": "intro"}], "tab-aaaa", SHA, DUR, DUR)
     assert s2.doc("a")["sections"] == [{"time": 1.0, "type": "intro"}]
+
+
+# --- minor hits (the owner's "minor": true; blinky-corpus drum_scoring treats them as don't-care) -----------
+
+
+def test_minor_operations(store, edm):
+    """The minor op flags a hit; move and retype keep the flag; an add can carry it (a paste, an undone delete)."""
+    rev = apply(store, {"op": "minor", "id": "h2", "on": True}, {"op": "move", "id": "h2", "time": 1.375},
+                {"op": "add", "id": "p-1", "time": 3.0, "type": "snare", "minor": True},
+                {"op": "add", "id": "p-2", "time": 4.0, "type": "kick", "minor": False},
+                {"op": "minor", "id": "h1", "on": False})  # already not minor: no revision
+    assert rev == 4
+    v = store.view("a")
+    assert [(o["id"], o["time"], o["type"], o.get("minor")) for o in v["onsets"]] == [
+        ("h1", 1.0, "kick", None), ("h2", 1.375, "snare", True), ("h3", 2.0, "kick", None),
+        ("p-1", 3.0, "snare", True), ("p-2", 4.0, "kick", None)]
+    assert store.since("a", 0)["ops"][0][2] == {"op": "minor", "id": "h2", "on": True}
+    assert store.since("a", 0)["ops"][3][2] == {"op": "add", "id": "p-2", "time": 4.0, "type": "kick"}  # false: left out
+    apply(store, {"op": "type", "id": "h2", "type": "kick"}, {"op": "minor", "id": "p-1", "on": False})
+    v = store.view("a")
+    assert [(o["id"], o.get("minor")) for o in v["onsets"] if o.get("minor")] == [("h2", True)]
+    apply(store, {"op": "review", "a": 0, "b": DUR, "on": True})
+    doc = json.loads(store.text("a"))
+    assert {"time": 1.375, "type": "kick", "minor": True} in doc["onsets"]
+    assert sum(1 for o in doc["onsets"] if "minor" in o) == 1
+    sha_a = labelcheck.file_sha256(edm / "a.mp3")
+    assert labelcheck.check_schema({**doc, "audio_sha256": sha_a}, "a", sha_a, DUR) == []
+    assert '"type": "kick", "minor": true}' in store.text("a")
+
+
+@pytest.mark.parametrize("op", [{"op": "minor", "id": "h1"}, {"op": "minor", "id": "h1", "on": 1},
+                                {"op": "minor", "id": "bad id", "on": True},
+                                {"op": "add", "id": "n1", "time": 1.0, "type": "kick", "minor": "yes"}])
+def test_bad_minor_operations_are_refused(store, op):
+    with pytest.raises(state.OpError):
+        apply(store, op)
+
+
+def test_a_track_without_minor_hits_writes_the_file_as_before(store):
+    apply(store, {"op": "minor", "id": "h1", "on": True}, {"op": "minor", "id": "h1", "on": False})
+    assert "minor" not in store.text("a")
+
+
+def test_two_hits_at_one_time_publish_minor_only_if_both_are(store):
+    apply(store, {"op": "add", "id": "n1", "time": 1.0, "type": "kick", "minor": True})  # beside h1, not minor
+    assert json.loads(store.text("a"))["onsets"][0] == {"time": 1.0, "type": "kick"}
+    apply(store, {"op": "minor", "id": "h1", "on": True})
+    assert json.loads(store.text("a"))["onsets"][0] == {"time": 1.0, "type": "kick", "minor": True}
+
+
+def test_minor_hits_from_the_human_file_and_a_reset(tmp_path):
+    s = state.TrackStore(tmp_path / "t", lambda stem: {**init(), "onsets": [
+        {"time": 1.0, "type": "kick"}, {"time": 1.4, "type": "snare", "minor": True}]})
+    assert [(o["time"], o.get("minor")) for o in s.view("a")["onsets"]] == [(1.0, None), (1.4, True)]
+    s.reset("a", {**init(), "onsets": [{"time": 2.0, "type": "snare", "minor": True}]})
+    assert s.view("a")["onsets"][0]["minor"] is True
+
+
+def test_a_state_from_before_minor_hits_loads(tmp_path):
+    s = state.TrackStore(tmp_path / "t", lambda stem: init())
+    s.view("a")
+    s._save(s._load("a"))
+    raw = json.loads((tmp_path / "t" / "a.json").read_text())
+    raw["hits"] = {k: v[:2] for k, v in raw["hits"].items()}  # [time, type], as saved before
+    (tmp_path / "t" / "a.json").write_text(json.dumps(raw))
+    s2 = state.TrackStore(tmp_path / "t", lambda stem: init())
+    assert all("minor" not in o for o in s2.view("a")["onsets"])
+    s2.apply("a", [{"op": "minor", "id": "h2", "on": True}, {"op": "move", "id": "h1", "time": 1.1}],
+             "tab-aaaa", SHA, DUR, DUR)
+    assert [o.get("minor") for o in s2.view("a")["onsets"]] == [None, True, None]

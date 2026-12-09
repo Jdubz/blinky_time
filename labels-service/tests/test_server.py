@@ -534,3 +534,69 @@ def test_import_doc_refuses_other_audio(edm, tmp_path):
     # local mode: an import is written like any edit
     assert json.loads((edm / "drums_human" / "b.drums.json").read_text())["onsets"] == [
         {"time": 2.0, "type": "snare"}]
+
+
+# --- minor hits and their candidates ---------------------------------------------------------------------
+
+
+def test_minor_hits_start_from_the_human_file_and_round_trip(web, edm):
+    """A human file's "minor": true hits come back minor (the page draws them so), the track list counts them,
+    a minor op writes the flag, and the file is byte for byte what it was after flagging and unflagging."""
+    hp = write_json(edm / "drums_human" / "c.drums.json", {
+        "schema": 1, "track": "c", "audio_sha256": sha(edm / "c.mp3"), "duration": DUR,
+        "started_from": {"source": "drums_adtof"}, "reviewed_ranges": [], "complete": False,
+        "onsets": [{"time": 3.875, "type": "snare", "minor": True}, {"time": 4.0, "type": "kick"}],
+        "updated": "2026-12-08T00:00:00+00:00"})
+    t = web.req("GET", "/api/track?stem=c")[2]
+    assert [(o["time"], o.get("minor")) for o in t["onsets"]] == [(3.875, True), (4.0, None)] and not t["edited"]
+    assert {x["stem"]: x for x in web.req("GET", "/api/tracks")[2]["tracks"]}["c"]["minor"] == 1
+    kick = t["onsets"][1]["id"]
+    web.ops("c", [{"op": "minor", "id": kick, "on": True}])
+    doc = json.loads(hp.read_text())
+    assert doc["onsets"] == [{"time": 3.875, "type": "snare", "minor": True}, {"time": 4.0, "type": "kick", "minor": True}]
+    pulled = web.req("GET", f"/api/ops?stem=c&since={t['rev']}")[2]
+    assert [op for _, _, op in pulled["ops"]] == [{"op": "minor", "id": kick, "on": True}]
+    st, _, b = web.ops("c", [{"op": "minor", "id": kick, "on": "yes"}])
+    assert st == 400
+
+
+def _minor_seeds():
+    """Minor-hit candidates as blinky-corpus scripts/minor_seeds.py writes them."""
+    return {"schema": 1, "track": "a", "purpose": "suggestions, never truth", "generator": "scripts/minor_seeds.py",
+            "inputs": {"labels": "edm/drums_human/a.drums.json", "labels_fingerprint": "0" * 64,
+                       "labels_complete": True, "audio_sha256": "0" * 64},
+            "params": {}, "beat_s": 0.5, "levels": {},
+            "candidates": [{"time": 5.0, "type": "snare", "db": -7.04, "why": ["quiet"]},
+                           {"time": 2.5, "type": "kick", "db": -9.2, "why": ["quiet", "before_louder"]}]}
+
+
+def test_track_with_minor_seeds(web, edm):
+    """The page gets the candidates (sorted); they're hints: nothing of them reaches the state or the file."""
+    write_json(edm / "minor_seeds" / "a.json", _minor_seeds())
+    t = web.req("GET", "/api/track?stem=a")[2]
+    assert t["minor_seeds"] == {"schema": 1, "labels_complete": True, "candidates": [
+        {"time": 2.5, "type": "kick", "db": -9.2, "why": ["quiet", "before_louder"]},
+        {"time": 5.0, "type": "snare", "db": -7.0, "why": ["quiet"]}]}
+    assert all("minor" not in o for o in t["onsets"])
+    web.ops("a", [{"op": "review", "a": 0, "b": 1, "on": True}])  # any edit writes the file
+    assert "minor" not in (edm / "drums_human" / "a.drums.json").read_text()
+    assert web.req("GET", "/api/track?stem=b")[2]["minor_seeds"] is None
+
+
+@pytest.mark.parametrize("bad", [
+    {"candidates": "x"},
+    {"candidates": [{"time": 1.0, "type": "hihat", "db": -7.0, "why": ["quiet"]}]},
+    {"candidates": [{"time": 1.0, "type": "kick", "db": -7.0, "why": []}]},
+    {"candidates": [{"time": 1.0, "type": "kick", "db": -7.0, "why": ["vibes"]}]},
+    {"candidates": [{"time": 1.0, "type": "kick", "db": "x", "why": ["quiet"]}]},
+    {"schema": 0},
+])
+def test_malformed_minor_seeds_raise(bad):
+    with pytest.raises(ValueError):
+        srv.minor_seeds_public({**_minor_seeds(), **bad})
+
+
+def test_unreadable_minor_seeds_are_said_not_fatal(web, edm):
+    write_json(edm / "minor_seeds" / "a.json", {**_minor_seeds(), "candidates": "x"})
+    st, _, t = web.req("GET", "/api/track?stem=a")
+    assert st == 200 and t["minor_seeds"] is None and "minor-hit candidates are unreadable" in t["warning"]

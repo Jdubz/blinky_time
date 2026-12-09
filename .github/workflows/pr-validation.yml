@@ -649,6 +649,17 @@ jobs:
           git -C "$RUNNER_TEMP/$r.git" update-ref refs/heads/main "$(git -C corpus rev-parse HEAD)"
           git -C "$RUNNER_TEMP/$r.git" config receive.shallowUpdate true
         done
+        # Every corpus track is reviewed (blinky-corpus #61). The tests need unreviewed tracks: browser_hosted.py and
+        # e2e_hosted.py review one from scratch, as a track without a human file is (seeded from ADTOF, its pattern
+        # breaks and expected hits on show), and browser_grid.py needs another one unreviewed. The stand-in drops two.
+        for r in remote remote2; do
+          w="$RUNNER_TEMP/work-$r"
+          git clone -q -b main "$RUNNER_TEMP/$r.git" "$w"
+          git -C "$w" rm -q edm/drums_human/breakbeat-background.drums.json edm/drums_human/breakbeat-drive.drums.json
+          git -C "$w" -c user.name=ci -c user.email=ci@example.invalid commit -qm "stand-in: two tracks to review from scratch"
+          git -C "$w" push -q origin HEAD:main
+          rm -rf "$w"
+        done
         chmod -R a+rwX "$RUNNER_TEMP/remote.git"
         printf '[safe]\n\tdirectory = *\n' > "$RUNNER_TEMP/gitconfig"
     - name: Run the container
