@@ -1221,11 +1221,12 @@ def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
             if not (isinstance(v, int | float) and math.isfinite(v) and lo <= v <= hi):
                 bad.append((k, v))
     late = {k: _groove_late_all(ctx, k) for k in keys}
-    measured = {
-        k: round(sum(1 for v in vs if v is not None) / len(vs), 2) if vs else 0.0
-        for k, vs in late.items()
+    shares = {
+        k: sum(1 for v in vs if v is not None) / len(vs) if vs else 0.0 for k, vs in late.items()
     }
-    unmeasured = [k for k, m in measured.items() if m < RS_MEASURED]
+    # Judged unrounded (499 of 1000 lines is under the half, though it shows as 0.50).
+    unmeasured = [k for k, m in shares.items() if m < RS_MEASURED]
+    measured = {k: round(m, 2) for k, m in shares.items()}
     lp = _median([float(v) for v in late["lp"] if v is not None])
     beat_f = 60 * FRAME_HZ / stimulus.BPM
     lp_ok = lp is not None and any(

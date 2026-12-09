@@ -401,6 +401,13 @@ def test_a_platforms_own_audio_path_splits_only_the_lines_it_differs_in() -> Non
     cand["audioPathMs"] = 55.0
     cand["audioPathMsByPlatform"] = {"nrf52840": 55.0, "esp32s3": 35.0}
     assert make_plan([cand, old, shared, own]).base == [own]
+    # A suite resumed across a recalibration keeps both of its ESP32-S3's paths (blinky-server
+    # staging.score_record): it compares with neither one-path setup.
+    mixed = line(STABLE_SHA, 0.5, run="s4", release="b217")
+    mixed["audioPathMs"] = 55.0
+    mixed["audioPathMsByPlatform"] = {"nrf52840": 55.0, "esp32s3": [55.0, 35.0]}
+    assert proposals.setup_key(mixed) not in {proposals.setup_key(x) for x in (old, own)}
+    assert make_plan([cand, mixed]).base == []
 
 
 def test_without_repeat_runs_the_stable_is_run_again_for_the_noise_up_to_a_cap() -> None:

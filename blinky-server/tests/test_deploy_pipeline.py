@@ -708,3 +708,41 @@ async def test_a_signed_releases_s3_ota_pair_is_stored_with_its_image(
     assert result["status"] == "ok", result
     s3 = images.for_platform(Path(result["steps"]["store"]["firmware_path"]), "esp32s3")
     assert s3 is not None and images.ota_pair(s3.path) == (app, b"M" * 152)
+
+
+async def test_a_resumed_deploy_waits_for_discovery_before_settings_and_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Just after a restart a resumed deploy's settings and target steps wait (bounded) for
+    discovery to find and connect the targets, instead of failing them as gone (#353 review);
+    at any other time they judge the devices at once, as before."""
+    import asyncio
+    import time
+
+    from blinky_server.work import durable
+
+    fleet = FakeFleet([])
+    esp = FakeDevice("esp", state=DeviceState.DISCONNECTED, platform="esp32s3")
+    esp.device_type = None  # registered by discovery, json info not read yet
+
+    async def discovery() -> None:
+        await asyncio.sleep(0.3)
+        fleet.devices["porkpie_hat"] = FakeDevice("porkpie_hat")
+        fleet.devices["esp"] = esp
+        await asyncio.sleep(0.3)
+        esp.state, esp.device_type = DeviceState.CONNECTED, "testbox_esp32"
+
+    monkeypatch.setattr(durable, "_launched_at", time.monotonic())  # the server just started
+    found = asyncio.get_running_loop().create_task(discovery())
+    ids = await dp._staging_targets.__wrapped__(fleet, ["porkpie_hat", "esp"])  # type: ignore[attr-defined]
+    assert ids == ["porkpie_hat", "esp"]
+    await found
+    out = await dp.restore_and_save_on(fleet, ["porkpie_hat"])
+    assert out["save"] == {"porkpie_hat": "OK"}
+
+    # Long after the start: no wait, a device that isn't there fails at once.
+    monkeypatch.setattr(durable, "_launched_at", time.monotonic() - dp.RESTART_DEVICE_WAIT_S)
+    t0 = time.monotonic()
+    with pytest.raises(DeployError, match="did not land"):
+        await dp.restore_and_save_on(fleet, ["gone"])
+    assert time.monotonic() - t0 < 1.0

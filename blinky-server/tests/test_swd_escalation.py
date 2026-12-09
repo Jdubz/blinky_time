@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -346,3 +347,110 @@ async def test_swd_gives_up_after_repeated_failures(
     monkeypatch.setattr(box, "flash_device", fake_flash)
     await box._auto_recover_swd_devices()
     assert called == []
+
+
+# --- the write impl: failures before the probe, and cancellation ---------------------------
+
+
+async def _run_swd_impl(tmp_path: Path, app_hex: str, *, cancel_when: Path | None = None) -> Any:
+    """The SWD write impl, as the orchestrator runs it; with ``cancel_when``, cancelled once
+    that file exists (the tool has started what it starts)."""
+    import asyncio
+
+    from blinky_server.firmware import _guard
+    from blinky_server.firmware import swd_restore as sr
+    from blinky_server.firmware.flash_job import FlashJob, FlashJobState
+
+    job = FlashJob(device_id=CHIP, firmware_path=Path(app_hex))
+    job.transition(FlashJobState.SELECTING_TRANSPORT)
+    job.transition(FlashJobState.WRITING)
+    token = _guard.enter_orchestrator_context()
+    try:
+        task = asyncio.ensure_future(
+            sr._swd_restore_impl_for_job(
+                job, expect_serial=CHIP, app_hex=app_hex, kit_dir=tmp_path, work_dir=tmp_path
+            )
+        )
+        if cancel_when is not None:
+            for _ in range(100):
+                if cancel_when.exists() or task.done():
+                    break
+                await asyncio.sleep(0.1)
+            await asyncio.sleep(0.2)  # the tool's first line read
+            task.cancel()
+        try:
+            ok = await task
+        except asyncio.CancelledError:
+            ok = None
+    finally:
+        _guard.reset_orchestrator_context(token)
+    return ok, job
+
+
+@pytest.mark.asyncio
+async def test_an_swd_failure_before_the_tool_runs_leaves_the_budget_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No tool, no app hex, or a tool that can't be started: the probe was never touched, so the
+    job carries SWD_PROBE_UNTOUCHED and doesn't spend the chip's 6 h SWD budget (#553 review)."""
+    from blinky_server.firmware import swd_restore as sr
+
+    app = tmp_path / "app.hex"
+    app.write_text(":00000001FF\n")
+    monkeypatch.setattr(sr, "_tool", lambda name: None)
+    ok, job = await _run_swd_impl(tmp_path, str(app))
+    assert ok is False and sr.SWD_PROBE_UNTOUCHED in job.anomalies
+
+    monkeypatch.setattr(sr, "_tool", lambda name: tmp_path / "swd_restore.py")
+    ok, job = await _run_swd_impl(tmp_path, str(tmp_path / "missing.hex"))
+    assert ok is False and sr.SWD_PROBE_UNTOUCHED in job.anomalies
+
+    async def cannot_start(*a: object, **k: object) -> None:
+        raise OSError("exec format error")
+
+    monkeypatch.setattr(sr.asyncio, "create_subprocess_exec", cannot_start)
+    ok, job = await _run_swd_impl(tmp_path, str(app))
+    assert ok is False and sr.SWD_PROBE_UNTOUCHED in job.anomalies
+    assert "could not start" in (job.error or "")
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_swd_job_kills_the_tool_and_what_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelled mid-run, the job kills the tool's process group (OpenOCD with it) before it
+    lets go of the chip (#547 review)."""
+    import asyncio
+    import os
+
+    from blinky_server.firmware import swd_restore as sr
+
+    pid_file = tmp_path / "child.pid"
+    tool = tmp_path / "swd_restore.py"
+    tool.write_text(
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen(['sleep', '60'])\n"  # OpenOCD's stand-in
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "print('[PASS] the probe reaches X', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(sr, "_tool", lambda name: tool)
+    app = tmp_path / "app.hex"
+    app.write_text(":00000001FF\n")
+    ok, _job = await _run_swd_impl(tmp_path, str(app), cancel_when=pid_file)
+    assert ok is None  # the cancellation went through
+    child = int(pid_file.read_text())
+
+    def gone(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        stat = Path(f"/proc/{pid}/stat")
+        return stat.exists() and stat.read_text().split(")")[-1].split()[0] == "Z"
+
+    for _ in range(20):
+        if gone(child):
+            break
+        await asyncio.sleep(0.1)
+    assert gone(child)

@@ -167,7 +167,6 @@ async def asserts(device_ids: list[str], start: dict[str, Any]) -> dict[str, Any
     """No reboot since ``start`` (staging.uptimes) and no firmware alert since the run began;
     the version each chip reports."""
     out: dict[str, Any] = {}
-    alerts = alerts_since(device_ids, start["alert_t"])
     for i in device_ids:
         got = await staging._info(i)
         ms = int(got.get("millis", 0))
@@ -175,8 +174,11 @@ async def asserts(device_ids: list[str], start: dict[str, Any]) -> dict[str, Any
         out[i] = {
             "version": got.get("version"),
             "no_reboot": {"pass": ms >= want, "uptime_s": ms // 1000},
-            "alerts": {"pass": not alerts.get(i), "lines": alerts.get(i, [])[:30]},
         }
+    # The ledger after the reads, as staging.final_state: an alert during them still counts.
+    alerts = alerts_since(device_ids, start["alert_t"])
+    for i in device_ids:
+        out[i]["alerts"] = {"pass": not alerts.get(i), "lines": alerts.get(i, [])[:30]}
     return out
 
 

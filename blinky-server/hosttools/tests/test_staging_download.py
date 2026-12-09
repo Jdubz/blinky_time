@@ -168,3 +168,31 @@ def test_a_tampered_or_incomplete_dev_package_is_refused(tmp_path: Path) -> None
         fr.verify_dev_package(tmp_path / "empty", SHA)
     with pytest.raises(fr.ReleaseError, match="full commit sha"):
         fr.verify_dev_package(d, SHA[:12])
+
+
+# [blinky_time: a newer artifact of the same name from a run that isn't trusted (a fork PR's)
+# doesn't shadow the good one: the newest whose run passes the checks is taken.]
+def test_a_newer_artifact_from_an_untrusted_run_does_not_shadow_a_good_one(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    arts = [{"expired": False, "created_at": "2026-11-05T00:00:00Z", "workflow_run": {"id": 10}},
+            {"expired": False, "created_at": "2026-11-04T00:00:00Z", "workflow_run": {"id": 9}}]
+    good = fake_gh(tmp_path, dev=True, artifacts=arts)
+    fork = {"path": ".github/workflows/pr.yml", "event": "pull_request", "conclusion": "success",
+            "repository": {"full_name": "someone/fork"}}
+    downloaded: list[str] = []
+
+    def gh(*args: str, capture: bool = True) -> str:
+        if args[0] == "api" and "actions/runs/10" in args[1]:
+            return json.dumps(fork)
+        if args[:2] == ("run", "download"):
+            downloaded.append(args[2])
+        return good(*args, capture=capture)
+
+    monkeypatch.setattr(fr, "gh", gh)
+    r = fr.download_dev(SHA, tmp_path)
+    assert downloaded == ["9"] and r["sha"] == SHA
+    # Only the untrusted one: refused, with its reason.
+    monkeypatch.setattr(fr, "gh", lambda *a, **k: json.dumps({"artifacts": arts[:1]})
+                        if "actions/artifacts" in a[1] else gh(*a, **k))
+    with pytest.raises(fr.ReleaseError, match="not built by"):
+        fr.download_dev(SHA, tmp_path)
