@@ -465,7 +465,7 @@ def correct_track_downbeats(
         "method": "madmom_grid_phase_vote" if use_madmom_grid else "grid_phase_vote",
         "meter": meter,
         "phase": best_phase,
-        "margin": round(margin, 3),
+        "margin": round(margin, 3) if margin is not None else None,  # None: unanimous
         "confidence": confidence,
         "total_votes": round(total_votes, 2),
         "phase_scores": meta["phase_scores"],
@@ -592,7 +592,7 @@ def process_all(
 
     corrected_count = stats.get("corrected", 0)
     if corrected_count > 0:
-        finite_margins = [m for m in margin_values if np.isfinite(m)]
+        finite_margins = [m for m in margin_values if m is not None and np.isfinite(m)]  # None: unanimous
         print(f"\nCorrected tracks ({corrected_count}):")
         if finite_margins:
             print(f"  Margin (finite): mean={np.mean(finite_margins):.2f}, "

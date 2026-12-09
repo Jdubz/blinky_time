@@ -205,10 +205,21 @@ def transfer_pytorch_weights(tf_model: keras.Model, pt_state_dict: dict,
         tf_model.get_layer(conv_name).set_weights([tf_w, pt_b])
 
     # Output conv
+    _transfer_output_conv(tf_model, pt_state_dict)
+
+
+def _transfer_output_conv(tf_model: keras.Model, pt_state_dict: dict):
+    """Copy output_conv, refusing a checkpoint whose output channels differ from the model's
+    (the TF builders here make 1 channel: an older 2-channel beat/downbeat checkpoint can't export)."""
     pt_w = pt_state_dict["output_conv.weight"].numpy()
     pt_b = pt_state_dict["output_conv.bias"].numpy()
     tf_w = np.transpose(pt_w, (2, 1, 0))
-    tf_model.get_layer("output_conv").set_weights([tf_w, pt_b])
+    tf_layer = tf_model.get_layer("output_conv")
+    want = tf_layer.get_weights()[0].shape[-1]
+    if pt_w.shape[0] != want:
+        raise ValueError(f"output_conv: the checkpoint has {pt_w.shape[0]} output channel(s), the TF model "
+                         f"{want}; multi-channel (downbeat) checkpoints are not supported here")
+    tf_layer.set_weights([tf_w, pt_b])
 
 
 def _fuse_bn_into_conv(pt_w, pt_b, gamma, beta, mean, var, bn_eps=1e-5):
@@ -321,10 +332,7 @@ def _transfer_ds_tcn_weights(tf_model: keras.Model, pt_state_dict: dict,
         tf_model.get_layer(f"pw_conv{block_idx}").set_weights([tf_pw_w, pw_b])
 
     # --- Output conv ---
-    pt_w = pt_state_dict["output_conv.weight"].numpy()
-    pt_b = pt_state_dict["output_conv.bias"].numpy()
-    tf_w = np.transpose(pt_w, (2, 1, 0))
-    tf_model.get_layer("output_conv").set_weights([tf_w, pt_b])
+    _transfer_output_conv(tf_model, pt_state_dict)
 
 
 def build_tf_frame_conv1d(n_mels: int, channels: list[int],

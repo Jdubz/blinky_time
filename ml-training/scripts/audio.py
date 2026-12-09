@@ -168,7 +168,7 @@ def firmware_mel_spectrogram_torch(audio: "torch.Tensor", cfg: dict,
                                    window: "torch.Tensor") -> np.ndarray:
     """Compute mel spectrogram matching firmware (GPU-accelerated torch).
 
-    Chunks long audio to avoid CUDA OOM on tracks >3 minutes.
+    Chunks audio longer than 480,000 samples (30 s at 16 kHz) to avoid CUDA OOM.
 
     Args:
         audio: (samples,) tensor on GPU/CPU
@@ -624,8 +624,10 @@ def append_hybrid_features(
     Input shape: (n_frames, n_mels)
     Output shape: (n_frames, n_mels + len(features))
 
-    Raises ValueError if `audio` is None (previous mel-fallback path
-    was never accurate and has been removed for v28+).
+    If `audio` is None or shorter than `n_fft`, the hybrid columns are
+    zero-filled (with a warning) so shapes still match; those values do
+    not match device behavior (the old mel-derived fallback was removed
+    for v28+). Raises ValueError for an unknown feature name.
     """
     if features is None:
         features = ["flatness", "raw_flux"]
