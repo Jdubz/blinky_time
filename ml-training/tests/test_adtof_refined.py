@@ -94,15 +94,18 @@ def _job_env(tmp: Path, n: int) -> dict[str, str]:
             "SPARK_CHECKPOINT_DIR": str(tmp / "ckpt"), "SPARK_JOB_ID": "test"}
 
 
-def _stub_labels(monkeypatch, calls: list[str]):
+def _stub_labels(monkeypatch, calls: list[str], methods: dict[str, str] | None = None):
+    """methods: a clip's refinement method by its staged name ("skipped": a silent clip, method v2)."""
     act = stored_act()
     refine = A.refine_module()
 
     def fake(path, stem=None):
         calls.append(path.stem)
         r = refine.refine(act)
-        doc = {"onsets": [], "snare_count": len(r["labels"]["snare"]), "kick_count": 0, "skipped": False,
+        m = (methods or {}).get(path.stem, "v2")
+        doc = {"onsets": [], "snare_count": len(r["labels"]["snare"]), "kick_count": 0, "skipped": m == "skipped",
                "refinement": {"gated": r["gated"], "grid": r["grid"], "v0_snare_count": len(r["v0_snare"]),
+                              "method": "v2" if m == "skipped" else m,
                               "changes": r["changes"], "flags": r["flags"], "changed_share": r["changed_share"]},
                "stock_parity": {c: [5, 5, 5] for c in ("kick", "snare", "hihat")}}
         return doc, act, None
@@ -113,20 +116,23 @@ def _stub_labels(monkeypatch, calls: list[str]):
 def test_the_job_labels_every_clip_publishes_and_records_provenance(tmp_path, monkeypatch):
     import adtof_corpus_job as J
     calls: list[str] = []
-    _stub_labels(monkeypatch, calls)
-    for k, v in _job_env(tmp_path, 3).items():
+    _stub_labels(monkeypatch, calls, {"0000": "v2", "0001": "teacher", "0002": "stock", "0003": "skipped"})
+    for k, v in _job_env(tmp_path, 4).items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(J, "_stop", False)
     assert J.main(["--prefix=audio=00"]) == 0
     out = tmp_path / "out"
-    assert sorted(p.name for p in out.glob("*.kick_weighted.json")) == [f"00{i:04d}.kick_weighted.json" for i in range(3)]
-    assert len(list(out.glob("*.act.npz"))) == 3
+    assert sorted(p.name for p in out.glob("*.kick_weighted.json")) == [f"00{i:04d}.kick_weighted.json" for i in range(4)]
+    assert len(list(out.glob("*.act.npz"))) == 4
     z = np.load(out / "000000.act.npz")
     assert z["act"].dtype == np.float16 and int(z["fps"][0]) == 100
     prov = json.loads((out / "PROVENANCE.json").read_text())
     assert prov["generator"]["version"] == 3 and prov["generator"]["refine"]["adapt"]["module"] == "blinky_scoring.adtof_adapt"
-    assert prov["summary"]["clips"] == 3 and prov["summary"]["stock_parity_matched_port_copy"]["snare"] == [15, 15, 15]
-    assert calls == ["0000", "0001", "0002"]  # refined_labels sees the staged files
+    # the skipped (silent) clip counts as a clip, and in neither the methods nor the parity
+    assert prov["summary"]["clips"] == 4 and prov["summary"]["skipped_silent"] == 1
+    assert prov["summary"]["method"] == {"v2": 1, "teacher": 1, "stock": 1}
+    assert prov["summary"]["stock_parity_matched_port_copy"]["snare"] == [15, 15, 15]
+    assert calls == ["0000", "0001", "0002", "0003"]  # refined_labels sees the staged files
 
 
 def test_sigterm_exits_42_after_the_clip_in_hand_and_the_rerun_resumes(tmp_path, monkeypatch):

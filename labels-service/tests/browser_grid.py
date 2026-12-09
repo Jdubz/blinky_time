@@ -445,9 +445,17 @@ def snap_behaviour(args) -> None:
         check(abs(sel_time() - under(cx)) < 1e-9 and abs(sel_time() - (t + 3 * st)) > 0.005,
               f"20 px from the nearest line it lands where clicked, off the grid: {sel_time()} vs {under(cx)}")
         cx = px(t + 6 * st) + 3
+        rg = a.evaluate("S.region = [S.view.start + 0.1, S.view.start + 0.3]; S.regionAnchor = S.region[0]; S.regionLane = 'kick'; S.region")
         dbl(cx, shift=True)
         check(abs(sel_time() - under(cx)) < 1e-9 and abs(sel_time() - (t + 6 * st)) > 1e-4,
               f"Shift+double-click 3 px from a line: exactly where clicked: {sel_time()} vs {under(cx)}")
+        # Its two Shift+clicks don't extend the selection: it and its drum stand, before the add (undo) and after.
+        now = a.evaluate("[S.region, S.regionLane, S.undo[S.undo.length - 1].region, S.undo[S.undo.length - 1].lane]")
+        check(now == [rg, "kick", rg, "kick"], f"Shift+double-click leaves the selection as it was: {now} vs {rg}")
+        # Undo puts the selection's drum back with the selection (copy and paste follow it).
+        lane = a.evaluate("S.regionLane = 'snare'; undo(); S.regionLane")
+        a.evaluate("redo(); S.region = null; S.regionLane = null; S.regionAnchor = null")
+        check(lane == "kick", f"undo restores the selection's drum with the selection: {lane}")
         a.evaluate(f"setView({t} - 10, 30)")  # zoomed out the 16ths are under 10 px apart: every click snaps
         cx = px(t + 9.5 * st)
         dbl(cx)
@@ -550,6 +558,9 @@ def snap_behaviour(args) -> None:
             a.wait_for_timeout(200)
             check(a.evaluate(f"S.sections.some(m => Math.abs(m.time - {tb}) < 2e-4)"),
                   f"a section marker double-clicked 0.3 bar past a bar line lands on it, on the 1/32 grid too: {a.evaluate('S.sections.map(m => m.time)')}")
+        # A reviewer who had turned the old snap checkbox off keeps the grid off.
+        a.evaluate(f"localStorage.setItem({PREF_KEY!r}, JSON.stringify({{'snap-grid': false}})); loadPrefs()")
+        check(a.evaluate("document.getElementById('grid-div').value") == "off", "a saved snap-grid off becomes grid off")
         a.select_option("#grid-div", "16")
         a.wait_for_function("!syncPending()", timeout=15000)
         browser.close()
