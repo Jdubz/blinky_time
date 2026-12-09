@@ -39,9 +39,10 @@ _PROBE_RE = re.compile(r"\[PASS\] the probe reaches")
 _PROGRAMMED_RE = re.compile(r"\[PASS\] programmed and verified")
 _RESET_RE = re.compile(r"\[PASS\] reset into the app")
 # The tool's whole run: identity, backup (1 MB over SWD at 1 MHz), erase, program + verify (~1 MB),
-# reset. 3 min 44 s on the box (2026-12-01). The tool stops itself at SWD_TOOL_DEADLINE_S; the
-# server kills its process group (OpenOCD with it) at SWD_RESTORE_TIMEOUT_S. With the kit download
-# and verify's 5 min, the job's worst case stays under the drain's 20 min.
+# reset. 3 min 44 s on the box (2026-12-01). The tool starts no OpenOCD session that could run past
+# SWD_TOOL_DEADLINE_S; the server kills its process group (OpenOCD with it) at
+# SWD_RESTORE_TIMEOUT_S. With the kit download and verify's 5 min, the job's worst case stays under
+# the drain's 20 min.
 SWD_TOOL_DEADLINE_S = 540
 SWD_RESTORE_TIMEOUT_S = 600.0
 KIT_DOWNLOAD_TIMEOUT_S = 120.0
@@ -122,12 +123,16 @@ async def _swd_restore_impl_for_job(
     assert job.state is FlashJobState.WRITING, (
         f"_swd_restore_impl_for_job expected WRITING, got {job.state.value}"
     )
+    # A failure before the tool runs never reaches the probe: SWD_PROBE_UNTOUCHED, so it
+    # doesn't spend the chip's SWD budget (device/manager.py).
     tool = _tool("swd_restore.py")
     if tool is None:
         job.set_error("hosttools/swd_restore.py not found")
+        job.add_anomaly(SWD_PROBE_UNTOUCHED)
         return False
     if not os.path.isfile(app_hex):
         job.set_error(f"app hex not found: {app_hex}")
+        job.add_anomaly(SWD_PROBE_UNTOUCHED)
         return False
     cmd = [
         sys.executable,
@@ -145,13 +150,18 @@ async def _swd_restore_impl_for_job(
         str(SWD_TOOL_DEADLINE_S),
     ]
     log.info("_swd_restore_impl_for_job %s: launching %s", job.job_id, " ".join(cmd))
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        cwd=str(tool.parent),
-        start_new_session=True,  # a kill takes OpenOCD with it, freeing the probe
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            cwd=str(tool.parent),
+            start_new_session=True,  # a kill takes OpenOCD with it, freeing the probe
+        )
+    except OSError as e:
+        job.set_error(f"could not start hosttools/swd_restore.py: {e}")
+        job.add_anomaly(SWD_PROBE_UNTOUCHED)
+        return False
     reached = programmed = reset = False
     captured: list[str] = []
 
@@ -184,6 +194,14 @@ async def _swd_restore_impl_for_job(
             programmed,
         )
         _kill_group(proc)
+    except asyncio.CancelledError:
+        # The job cancelled (its cap, a shutdown): the tool must not go on erasing or
+        # programming after the orchestrator lets go of the chip's port and the probe.
+        log.warning("_swd_restore_impl_for_job %s: cancelled; killing the tool", job.job_id)
+        _kill_group(proc)
+        with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+            await asyncio.wait_for(proc.wait(), timeout=10)
+        raise
     with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(proc.wait(), timeout=10)
     if programmed and reset:

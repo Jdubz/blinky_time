@@ -195,8 +195,7 @@ class DeviceProtocol:
                 # record with no data arriving (#394 review).
                 if was_streaming and not (is_stream_enable or is_stream_disable):
                     try:
-                        await self._raw_send(f"stream {self._streaming_mode}")
-                        self._streaming = True
+                        await self._resume_stream()
                     except Exception as e:
                         log.warning("stream not restored after %r failed: %s", command, e)
                 raise
@@ -211,10 +210,27 @@ class DeviceProtocol:
                 self._streaming = False
             elif was_streaming:
                 # Restore the SAME streaming mode, not always "stream on"
-                await self._raw_send(f"stream {self._streaming_mode}")
-                self._streaming = True
+                await self._resume_stream()
 
             return response, sent_at, line_times
+
+    async def _resume_stream(self) -> None:
+        """Restart the paused stream and collect its "OK" inside the command lock: a resume
+        sent and left would have its late "OK" taken for the next command's pause
+        acknowledgement, and that command's reply would carry stream lines and the real one.
+        Without an acknowledgement in time the stream still counts as on: the next command
+        pauses it first."""
+        try:
+            await self._send_and_collect(
+                f"stream {self._streaming_mode}", timeout=self._cmd_timeout, ack=True
+            )
+        except TimeoutError:
+            log.warning(
+                "stream %s resume not acknowledged on %s",
+                self._streaming_mode,
+                self._transport.address,
+            )
+        self._streaming = True
 
     async def get_info(self) -> dict[str, Any]:
         """Get device info as parsed JSON."""

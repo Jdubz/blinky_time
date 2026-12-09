@@ -214,6 +214,9 @@ class FleetManager:
         # serial device. Prevents the thrashing loop where a deduped device is
         # immediately rediscovered and reconnected on every cycle.
         self._dedup_excluded: set[str] = set()
+        # Each dedup exclusion's serial counterpart (excluded id -> the serial device's id): the
+        # exclusion lifts once that device has left the fleet (_refresh_dedup_exclusions).
+        self._dedup_counterpart: dict[str, str] = {}
         # DFU recovery state (per-device tracking for auto-retry).
         self._recovery_firmware_path: str | None = None
         # Whitelist of device IDs eligible for auto-recovery. Empty = nothing
@@ -2207,6 +2210,7 @@ class FleetManager:
             # are re-discovered by USB serial number regardless)
             if device.transport.transport_type == "ble":
                 self._dedup_excluded.add(device_id)
+                self._dedup_counterpart.pop(device_id, None)
         self._device_discovery.pop(device_id, None)
         self._reconnect_failures.pop(device_id, None)
         self._reconnect_blackout.pop(device_id, None)
@@ -2658,7 +2662,7 @@ class FleetManager:
             identity_map.setdefault(identity, []).append(entry)
 
         # Find duplicates and remove wireless ones
-        to_remove: list[str] = []
+        to_remove: list[tuple[str, str]] = []  # (wireless id, its serial counterpart's id)
         for identity, entries in identity_map.items():
             if len(entries) <= 1:
                 continue
@@ -2718,9 +2722,9 @@ class FleetManager:
                         did[:12],
                         ttype,
                     )
-                    to_remove.append(did)
+                    to_remove.append((did, serial_did))
 
-        for did in to_remove:
+        for did, serial_did in to_remove:
             removed_dev = self._devices.get(did)
             if removed_dev:
                 await removed_dev.disconnect()
@@ -2728,6 +2732,7 @@ class FleetManager:
                 # This prevents the thrashing loop where a deduped BLE device
                 # is immediately rediscovered and reconnected every cycle.
                 self._dedup_excluded.add(did)
+                self._dedup_counterpart[did] = serial_did
                 del self._devices[did]
                 self._device_discovery.pop(did, None)
 
@@ -2931,24 +2936,36 @@ class FleetManager:
         causing a thrashing loop where BLE devices were rediscovered, connected,
         deduped, and disconnected every discovery cycle.
 
-        Now only clears exclusions when the serial device no longer exists in
-        self._devices at all — meaning it was removed (failure limit exceeded
-        or manually released), not just temporarily disconnected during flash.
+        A dedup exclusion lifts once its own serial counterpart
+        (``_dedup_counterpart``) no longer exists in self._devices at all —
+        it was removed (failure limit exceeded or manually released), not
+        just temporarily disconnected during flash — whatever other serial
+        devices remain. An exclusion with no counterpart (remove_device)
+        lifts only when no serial device is left.
         """
         if not self._dedup_excluded:
             return
-        # Only clear exclusions if NO serial devices exist at all.
+        for did, serial_did in list(self._dedup_counterpart.items()):
+            if serial_did not in self._devices:
+                log.info(
+                    "Serial counterpart %s left the fleet: %s may be discovered again",
+                    serial_did[:12],
+                    did[:12],
+                )
+                self._dedup_excluded.discard(did)
+                del self._dedup_counterpart[did]
         # Individual serial disconnects (e.g., during flash) should NOT
         # clear exclusions — the serial device will reconnect.
         has_any_serial = any(
             d.transport and d.transport.transport_type == "serial" for d in self._devices.values()
         )
-        if not has_any_serial:
+        if self._dedup_excluded and not has_any_serial:
             log.info(
                 "No serial devices in fleet — clearing %d dedup exclusions",
                 len(self._dedup_excluded),
             )
             self._dedup_excluded.clear()
+            self._dedup_counterpart.clear()
 
     async def _reconnect_disconnected(self) -> None:
         """Try to reconnect any devices in error/disconnected state.

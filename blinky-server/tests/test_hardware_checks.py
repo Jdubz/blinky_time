@@ -1005,3 +1005,19 @@ async def test_the_record_keeps_each_chips_counters_at_the_audio_start_and_the_e
     monkeypatch.setattr(hc, "_connected", none_connected)
     got = await hc.serial_end.__wrapped__(["grid"])  # type: ignore[attr-defined]
     assert got == {"grid": {"error": "RuntimeError: no connected devices"}}
+
+
+def test_rhythm_signals_judge_the_measured_share_unrounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """499 of 1000 late lines measured is under RS_MEASURED (50 %), though it rounds to 0.50
+    (#564 review)."""
+    real = hc._groove_late_all
+
+    def late(ctx: dict[str, Any], key: str) -> list[Any]:
+        vs = real(ctx, key)
+        if key != "rp":
+            return vs
+        v = next(x for x in vs if x is not None)
+        return [v] * 499 + [None] * 501
+
+    monkeypatch.setattr(hc, "_groove_late_all", late)
+    assert _verdicts(hw_synth.response())["rhythm signals"] == hc.NO
