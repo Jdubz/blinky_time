@@ -203,8 +203,8 @@ export const TIMING_TEST: TestPattern = {
  * Sparse pattern - transients at irregular intervals
  * Tests detection with varying gaps
  */
-export const SIMULTANEOUS_TEST: TestPattern = {
-  id: 'simultaneous',
+export const SPARSE_PATTERN: TestPattern = {
+  id: 'sparse',
   name: 'Sparse Pattern',
   description: 'Transients at irregular intervals - tests detection with varying gaps',
   durationMs: 8000,
@@ -233,5 +233,5 @@ export const TEST_PATTERNS: TestPattern[] = [
   HIGH_BURST,
   MIXED_PATTERN,
   TIMING_TEST,
-  SIMULTANEOUS_TEST,
+  SPARSE_PATTERN,
 ];

@@ -98,7 +98,8 @@ jobs:
             CHANGED FILES (git name-status against the merge base):
             ${{ steps.diff.outputs.files }}
 
-            THE DIFF. Every entry above that is not a deletion (D) must be read. Read the
+            THE DIFF. Every entry above must be read, deletions (D) included: removed code
+            can drop a recovery path or leave references to a missing file. Read the
             diff ONE FILE AT A TIME with
               `git diff ${{ steps.diff.outputs.base }} HEAD -- <path>`
             (not whole directories: large outputs get diverted to a file). If a tool
@@ -110,8 +111,8 @@ jobs:
             Run ONE plain command per Bash call. Pipes, `&&`, `;` and `$(...)` do not match
             the allowlist and are DENIED.
 
-            COVERAGE. Read the diff of EVERY non-deleted entry: docs, config, tests and
-            scripts included. There is NO time or turn budget — do not stop early, do not
+            COVERAGE. Read the diff of EVERY entry, deletions included: docs, config, tests and
+            scripts too. There is NO time or turn budget — do not stop early, do not
             sample, and never cite "time" as a reason to skip. List every path whose diff
             you actually read in `files_reviewed`, as repo-relative paths exactly as the
             CHANGED FILES list prints them; the workflow checks that list against
@@ -138,16 +139,25 @@ jobs:
 
       # Posts ONLY a verdict actually received; malformed output is refused, never
       # papered over. Recovery for a crashed run: `gh run rerun <id>`.
+      #
+      # The validator runs from the base branch, not the checked-out PR head: a PR that
+      # changes it must not have its own review validated by its own copy, and a branch
+      # that predates a change to it still gets the current one. (This workflow file
+      # itself still runs as the PR has it, as pull_request workflows do, so an edit to
+      # this file is reviewed like any other change.)
       - name: Post the review verdict
         if: always()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.base_ref }}
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ steps.rev.outputs.sha }}
           STRUCTURED: ${{ steps.claude-review.outputs.structured_output }}
           CHANGED_FILES: ${{ steps.diff.outputs.files }}
-        run: bash scripts/post-review-verdict.sh
+        run: |
+          git show "origin/$BASE_REF:scripts/post-review-verdict.sh" > "$RUNNER_TEMP/post-review-verdict.sh"
+          bash "$RUNNER_TEMP/post-review-verdict.sh"
 
       # The review is advisory (continue-on-error above), EXCEPT for authentication. An expired Claude
       # token silently disabled every review from ~2026-11-07 to 2026-12-01 while this job stayed green:

@@ -54,6 +54,8 @@ class GitHub:
         master_parents: list[str] | None = None,
     ) -> None:
         self.artifact, self.runs = artifact, runs or []
+        # Push validations on staging, newest first: what each build run was triggered by.
+        self.validations: list[dict[str, Any]] = []
         # What staging changed since master, and the firmware's path list at the head
         # (no_path_list: the file isn't there). By default a firmware change, so the suite runs.
         self.changed = ["blinky-things/audio/AudioTracker.cpp"] if changed is None else changed
@@ -145,6 +147,8 @@ class GitHub:
             return json.dumps({"parents": [{"sha": p} for p in self.master_parents]})
         if f"actions/runs?head_sha={SHA}" in a:
             return json.dumps({"workflow_runs": self.runs})
+        if "actions/workflows/pr-validation.yml/runs?branch=staging&event=push" in a:
+            return json.dumps({"workflow_runs": self.validations})
         if f"statuses/{SHA}" in a:
             st = dict(x.split("=", 1) for x in args if "=" in x and not x.startswith("repos"))
             if st["context"] == staging.QUALITY_CONTEXT:
@@ -538,14 +542,27 @@ def test_an_unbuilt_head_waits_and_a_failed_build_fails() -> None:
     staging.run_once(g, srv)
     staging.run_once(g, srv)
     assert g.statuses == [("pending", "waiting for the staging build")] and not srv.submitted
+    # A failed build run listed under the head: the build of an earlier commit, whose
+    # validation passed after the head was pushed (a workflow_run's head_sha is the tip).
     g.runs = [
         {
             "path": ".github/workflows/staging-build.yml",
             "status": "completed",
             "conclusion": "failure",
             "event": "workflow_run",
+            "created_at": "2026-12-08T10:05:01Z",
         }
     ]
+    g.validations = [
+        {"head_sha": "a" * 40, "conclusion": "success", "updated_at": "2026-12-08T10:05:00Z"},
+        {"head_sha": SHA, "conclusion": "success", "updated_at": "2026-12-08T10:04:00Z"},
+        {"head_sha": "b" * 40, "conclusion": "failure", "updated_at": "2026-12-08T10:05:00Z"},
+    ]
+    state = staging.run_once(g, srv)
+    assert g.statuses == [("pending", "waiting for the staging build")] and not srv.submitted
+    assert "reported" not in state
+    # The head's own build failed: the run started on the head's validation.
+    g.runs[0]["created_at"] = "2026-12-08T10:04:02Z"
     state = staging.run_once(g, srv)
     assert g.statuses[-1][0] == "failure" and state["reported"] == SHA and not srv.submitted
 

@@ -129,3 +129,80 @@ def test_seek_comes_from_the_track_manifest(tmp_path: Path) -> None:
     assert bg.seek_of("b", tmp_path) == 0.0  # listed without a seek: from the start
     assert bg.seek_of("c", tmp_path) == 0.0  # unlisted
     assert bg.seek_of("a", tmp_path / "missing") == 0.0  # no manifest
+
+
+def test_requested_chips_are_waited_for_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    states = iter([{"a": "connected", "b": "connecting"}, {"a": "connected", "b": "connected"}])
+
+    def api(method: str, path: str) -> list[dict[str, str]]:
+        calls.append(path)
+        return [{"id": i, "state": st} for i, st in next(states).items()]
+
+    waited: list[list[str]] = []
+    monkeypatch.setattr(bg.camera_review, "api", api)
+    monkeypatch.setattr(bg, "wait_connected", waited.append)
+    devs = bg.target_devices(["a", "b"])
+    assert waited == [["a", "b"]]
+    assert [d["id"] for d in devs] == ["a", "b"]
+    # an id the server doesn't know fails, rather than recording fewer chips
+    states = iter([{"a": "connected"}])
+    with pytest.raises(SystemExit, match="no such chips"):
+        bg.target_devices(["a", "b"])
+    # with none requested: the connected chips
+    states = iter([{"a": "connected", "b": "connecting"}])
+    assert [d["id"] for d in bg.target_devices(None)] == ["a"]
+
+
+def test_a_failed_tap_fails_the_run() -> None:
+    ok = json.dumps({"lines": {"a": 9}, "error": None})
+    assert bg.tap_result(0, ["noise", ok], "t off") == ok
+    dropped = json.dumps({"lines": {"a": 3}, "error": "the server closed the stream of a"})
+    with pytest.raises(SystemExit, match="closed the stream"):
+        bg.tap_result(1, [dropped], "t off")
+    with pytest.raises(SystemExit, match="exit -9"):
+        bg.tap_result(-9, [], "t off")
+
+
+def test_a_resumed_run_must_have_the_same_seek(tmp_path: Path) -> None:
+    d = tmp_path / "t" / "off"
+    assert not bg.recorded(d, 3.0)  # nothing there yet
+    d.mkdir(parents=True)
+    (d / "tap.json").write_text("{}")
+    (d / "summary.json").write_text("{}")
+    with pytest.raises(SystemExit, match="recorded at seek None"):
+        bg.recorded(d, 3.0)  # completed without its seek
+    (d / "run.json").write_text(json.dumps({"seek_s": 0.0}))
+    assert bg.recorded(d, 0.0)
+    with pytest.raises(SystemExit, match=r"manifest now says 3\.0"):
+        bg.recorded(d, 3.0)
+
+
+def test_beats_after_the_music_are_not_judged() -> None:
+    raw = {"signal_frames": [{"t": 1.0}, {"t": 59.9}], "transients": [{"t": 59.5}]}
+    assert bg.played_until(raw, 90.0) == 59.9  # the track ran out before the run did
+    assert bg.played_until(raw, 30.0) == 30.0  # the run stopped the track
+    with pytest.raises(SystemExit):
+        bg.played_until({"signal_frames": [], "transients": []}, 30.0)
+
+
+def test_capture_validity() -> None:
+    period_ns = 1e9 / 67.5
+    ts = (np.arange(200) * period_ns).astype(np.int64)
+    ft = ts / 1e9
+    summ = {"control_errors": 0, "settings": {"frame_us": period_ns / 1e3}}
+    assert bg.capture_invalid(ts, ft, summ, 0.0, 3.0) is None
+    gap = np.delete(ts, [50, 51])
+    assert "dropped" in bg.capture_invalid(gap, gap / 1e9, summ, 0.0, 3.0)
+    # a drop outside the judged window doesn't count
+    assert bg.capture_invalid(gap, gap / 1e9, summ, 1.0, 3.0) is None
+    assert "controls" in bg.capture_invalid(ts, ft, {**summ, "control_errors": 2}, 0.0, 3.0)
+
+
+def test_regions_need_open_and_closed_beats() -> None:
+    rs = np.array([[5.0, 1.0], [6.0, 1.0], [0.0, 1.0]])
+    top = bg.pick_regions(rs, np.array([True, True, False]))
+    assert list(top) == [0, 1]
+    assert bg.pick_regions(rs, np.array([True, True, True])) is None
+    assert bg.pick_regions(rs, np.array([False, False, False])) is None
+    assert bg.pick_regions(np.full((3, 2), np.nan), np.array([True, False, True])) is None

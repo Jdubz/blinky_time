@@ -254,9 +254,14 @@ def gate(sha: str, fetch: Fetch, now: float) -> tuple[str, str]:
     verdict = checks_verdict(runs, REQUIRED_ON_MASTER, age, "master")
     if verdict[0] != "deploy":
         return verdict
+    # The hardware report is the staging head's: it vouches for master only if the merge
+    # produced exactly that tree (no master-only change, no conflict resolved in the merge).
+    # Otherwise the merge is gated like any PR, on its review.
     if (
         pr["head"].get("ref") == STAGING
         and (pr["head"].get("repo") or {}).get("full_name") == GH_REPO
+        and fetch(f"repos/{GH_REPO}/commits/{head}")["commit"]["tree"]["sha"]
+        == commit["commit"]["tree"]["sha"]
     ):
         statuses = fetch(f"repos/{GH_REPO}/commits/{head}/statuses?per_page=100")
         verdict = hardware_verdict(statuses, head, where)
@@ -467,14 +472,17 @@ def point_at(slot: Path) -> None:
 
 def init_submodules(slot: Path, sha: str) -> list[str]:
     """Check out the SUBMODULES that ``sha`` declares (none before blinky_time#357), at the
-    commits it pins. Returns the paths checked out."""
-    try:
-        listed = run(
-            "git", "config", "--blob", f"{sha}:.gitmodules", "--get-regexp", "path", cwd=slot
-        )
-    except RuntimeError:
-        return []  # no .gitmodules at that commit, or no entries
-    paths = [line.split()[1] for line in listed.splitlines() if len(line.split()) == 2]
+    commits it pins. Returns the paths checked out. A .gitmodules git can't parse raises, so
+    the slot isn't prepared without its corpus."""
+    if not run("git", "ls-tree", "--name-only", sha, "--", ".gitmodules", cwd=slot).strip():
+        return []  # no .gitmodules at that commit
+    # --list, not --get-regexp: that exits 1 for no match and a malformed file alike.
+    listed = run("git", "config", "--blob", f"{sha}:.gitmodules", "--list", cwd=slot)
+    paths = [
+        value
+        for key, _, value in (line.partition("=") for line in listed.splitlines())
+        if key.startswith("submodule.") and key.endswith(".path")
+    ]
     want = [p for p in SUBMODULES if p in paths]  # a firmware/ entry is skipped, not an error
     if want:
         run("git", "submodule", "sync", "--quiet", "--", *want, cwd=slot)

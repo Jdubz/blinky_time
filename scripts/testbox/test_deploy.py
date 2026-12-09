@@ -57,7 +57,7 @@ def gh(
             pr = {"number": 7, "merged_at": "x" if merged else None, "base": {"ref": "master"}}
             return [{**pr, "merge_commit_sha": SHA, "head": {"sha": HEAD}}]
         if path.endswith(f"commits/{SHA}"):
-            return {"commit": {"committer": {"date": date}}}
+            return {"commit": {"committer": {"date": date}, "tree": {"sha": "tree-m"}}}
         if f"{SHA}/check-runs" in path:
             return {"check_runs": master}
         if f"{HEAD}/check-runs" in path:
@@ -73,14 +73,19 @@ def test_green_ci_and_a_clean_review_deploy() -> None:
     assert deploy.gate(SHA, gh(), NOW)[0] == "deploy"
 
 
-def staging_gh(statuses: list[dict[str, Any]], repo: str = deploy.GH_REPO) -> Any:
-    """A staging -> master merge: no review comments at all, a hardware status instead."""
+def staging_gh(
+    statuses: list[dict[str, Any]], repo: str = deploy.GH_REPO, head_tree: str = "tree-m"
+) -> Any:
+    """A staging -> master merge: no review comments at all, a hardware status instead. The
+    merge has the staging head's tree unless ``head_tree`` says otherwise."""
     base = gh(comments=[])
 
     def fetch(path: str) -> Any:
         if path.endswith(f"{SHA}/pulls"):
             (pr,) = base(path)
             return [{**pr, "head": {"sha": HEAD, "ref": "staging", "repo": {"full_name": repo}}}]
+        if path.endswith(f"commits/{HEAD}"):
+            return {"commit": {"tree": {"sha": head_tree}}}
         if f"{HEAD}/statuses" in path:
             return statuses
         return base(path)
@@ -109,6 +114,13 @@ def test_a_staging_merge_is_gated_on_its_hardware_report(
 ) -> None:
     got = deploy.gate(SHA, staging_gh(statuses, repo), NOW)
     assert got[0] == want and why in got[1], got
+
+
+def test_a_staging_merge_with_another_tree_needs_a_review() -> None:
+    """The hardware report vouches for the staging head's tree only: a merge that changed it
+    (a master-only change, a resolved conflict) is gated on a review like any PR."""
+    got = deploy.gate(SHA, staging_gh([hw("success")], head_tree="tree-h"), NOW)
+    assert got[0] == "reject" and "no review verdict" in got[1], got
 
 
 ISSUES = "Found 2 issue(s) — see the inline comments."
@@ -386,10 +398,13 @@ def test_a_slot_checks_out_the_server_submodules_only(monkeypatch: pytest.Monkey
 
     def fake_run(*cmd: str, **kw: Any) -> str:
         calls.append(cmd)
+        if cmd[:2] == ("git", "ls-tree"):
+            return ".gitmodules\n"
         if cmd[:3] == ("git", "config", "--blob"):
             return (
-                "submodule.bootloader/src.path bootloader/src\n"
-                "submodule.firmware.path firmware\nsubmodule.corpus.path corpus\n"
+                "submodule.bootloader/src.path=bootloader/src\n"
+                "submodule.bootloader/src.url=https://example.invalid/b\n"
+                "submodule.firmware.path=firmware\nsubmodule.corpus.path=corpus\n"
             )
         return ""
 
@@ -404,12 +419,36 @@ def test_a_slot_checks_out_the_server_submodules_only(monkeypatch: pytest.Monkey
 
 def test_a_commit_without_submodules_checks_out_none(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(*cmd: str, **kw: Any) -> str:
-        if cmd[:3] == ("git", "config", "--blob"):
-            raise RuntimeError("no .gitmodules")
+        if cmd[:2] == ("git", "ls-tree"):
+            return ""  # no .gitmodules at that commit
         raise AssertionError(cmd)
 
     monkeypatch.setattr(deploy, "run", fake_run)
     assert deploy.init_submodules(Path("/slot"), SHA) == []
+
+
+def test_a_malformed_gitmodules_fails_the_preparation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Against real git, which exits 1 for a malformed .gitmodules as for one without a
+    match: a slot must not be prepared without its corpus."""
+    for k, v in {
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),  # no user config (signing, hooks)
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+    }.items():
+        monkeypatch.setenv(k, v)
+    bad = _repo(tmp_path / "bad", {".gitmodules": '[submodule "corpus"\n\tpath = corpus\n'})
+    with pytest.raises(RuntimeError, match="bad config"):
+        deploy.init_submodules(tmp_path / "bad", bad)
+    # well formed without a corpus entry, and no .gitmodules at all: nothing to check out
+    other = _repo(tmp_path / "other", {".gitmodules": '[submodule "x"]\n\turl = u\n'})
+    assert deploy.init_submodules(tmp_path / "other", other) == []
+    none = _repo(tmp_path / "none", {"README": "x"})
+    assert deploy.init_submodules(tmp_path / "none", none) == []
 
 
 def _git(cwd: Path, *args: str) -> str:

@@ -25,10 +25,12 @@ jobs:
     - uses: actions/checkout@v5
 
     - name: Corpus submodule
+      env:
+        CORPUS_REF: ${{ inputs.corpus_ref }}  # through the environment: data, never shell source
       run: |
         git submodule update --init --depth 1 corpus
-        if [ -n "${{ inputs.corpus_ref }}" ]; then
-          git -C corpus fetch --depth 1 origin "${{ inputs.corpus_ref }}"
+        if [ -n "$CORPUS_REF" ]; then
+          git -C corpus fetch --depth 1 origin "$CORPUS_REF"
           git -C corpus checkout --detach FETCH_HEAD
         fi
         echo "corpus at $(git -C corpus rev-parse HEAD)"

@@ -110,6 +110,21 @@ describe('BlinkyServerSource', () => {
       expect(registry.list()).toHaveLength(1);
     });
 
+    it('re-registers a device removed from the registry while still connected', async () => {
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve([makeServerDevice()]),
+      });
+
+      const source = new BlinkyServerSource(SERVER_URL, registry, 60_000);
+      await source.poll();
+      registry.remove('ABCD1234');
+      await source.poll();
+
+      expect(registry.list()).toHaveLength(1);
+      expect(registry.list()[0].id).toBe('ABCD1234');
+    });
+
     it('handles server unreachable gracefully', async () => {
       fetchMock.mockRejectedValue(new Error('Network error'));
 

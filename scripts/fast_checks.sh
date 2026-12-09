@@ -28,8 +28,9 @@ GREEN=$'\033[0;32m'
 YELLOW=$'\033[1;33m'
 NC=$'\033[0m'
 
+# The pin in a tree's blinky-server/pyproject.toml (default: the working tree).
 ruff_pin() {
-    sed -n 's/^[[:space:]]*"ruff==\([0-9.]*\)".*/\1/p' blinky-server/pyproject.toml | head -1
+    sed -n 's/^[[:space:]]*"ruff==\([0-9.]*\)".*/\1/p' "${1:-.}/blinky-server/pyproject.toml" | head -1
 }
 
 MODE="${1:-}"
@@ -85,7 +86,7 @@ pick() {
 RUFF=""
 find_ruff() {
     local want c
-    want="$(ruff_pin)"
+    want="$(ruff_pin "$SRC")"  # the checked tree's pin, as CI would install for it
     [ -n "$want" ] || { fail "no \"ruff==X\" pin in blinky-server/pyproject.toml"; return 1; }
     for c in "${RUFF_BIN:-}" "$HOME/.cache/blinky-tools/ruff-$want/ruff" \
         "$ROOT/blinky-server/venv/bin/ruff" "$(command -v ruff 2>/dev/null || true)"; do

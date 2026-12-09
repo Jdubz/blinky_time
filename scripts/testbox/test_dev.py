@@ -1008,6 +1008,43 @@ def test_a_pushed_commit_with_the_service_down_builds_on_github(
     assert dev.wait_build(bb, f"gh-{sha}")["state"] == "done"
 
 
+def test_the_service_dropping_mid_build_rebuilds_a_pushed_commit_on_github(repo: Any) -> None:
+    svc, fake = FakeBuildService(), FakeGh()
+    bb = dev.BoxBuilds(svc, dev.GitHubBuilds(fake, lambda s: None))  # type: ignore[arg-type]
+    sha = repo.rev("origin/staging")
+    rec = dev.submit(repo, bb, sha)
+    assert rec["id"] == "b1"  # accepted by the service ...
+    svc.submit = dev.Unreachable("timed out")  # ... which then stops answering
+    fake.runs.append(gh_run(100, sha, status="queued"))
+    fake.finish()
+    rec, done = dev.submitted_build(repo, bb, rec, sha)
+    assert done["id"] == f"gh-{sha}" and done["state"] == "done"
+    assert rec["why"] == "build service unreachable"
+
+
+@pytest.mark.parametrize(
+    "bench,pushed,why", [(True, True, "ota-bench-key"), (False, False, "push")]
+)
+def test_the_service_dropping_mid_build_keeps_githubs_limits(
+    repo: Any, bench: bool, pushed: bool, why: str
+) -> None:
+    svc, fake = FakeBuildService(), FakeGh()
+    bb = dev.BoxBuilds(svc, dev.GitHubBuilds(fake, lambda s: None))  # type: ignore[arg-type]
+    sha = repo.rev("origin/staging" if pushed else "HEAD")
+    rec = dev.submit(repo, bb, sha, bench)
+    svc.submit = dev.Unreachable("timed out")
+    with pytest.raises(dev.DevError, match=why):
+        dev.submitted_build(repo, bb, rec, sha, bench)
+    assert fake.dispatched == []
+
+
+def test_the_push_hint_pushes_the_commit_unless_it_is_the_branch_tip(repo: Any) -> None:
+    head = repo.rev("HEAD")
+    assert dev.push_hint(repo, head) == "git push origin feature"
+    older = repo.rev("HEAD~1")
+    assert dev.push_hint(repo, older) == f"git push origin {older}:refs/heads/dev/{older[:8]}"
+
+
 def test_flash_sends_a_github_build_by_its_sha() -> None:
     box = Box("dev")
     assert dev.flash(box, f"gh-{SHA}", [DEV])["status"] == "ok"

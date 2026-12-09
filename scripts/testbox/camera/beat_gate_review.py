@@ -32,12 +32,14 @@ import signal
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
+import camera_analysis as ca
 import camera_review
 
 HERE = Path(__file__).parent
@@ -101,16 +103,48 @@ def wait_connected(ids: list[str], seconds: float = 300) -> None:
     raise SystemExit(f"chips not connected after {seconds:.0f} s: {state}")
 
 
-def record(args: argparse.Namespace) -> Path:
-    devices = [d for d in camera_review.api("GET", "/devices") if d.get("state") == "connected"]
-    if args.device:
-        devices = [d for d in devices if d["id"] in args.device]
+def target_devices(requested: list[str] | None) -> list[dict[str, Any]]:
+    """The chips to record: every requested one (an unknown id fails; one the server is
+    reconnecting is waited for, not dropped), or with none requested, every connected chip."""
+    devices = camera_review.api("GET", "/devices")
+    if requested:
+        unknown = sorted(set(requested) - {d["id"] for d in devices})
+        if unknown:
+            raise SystemExit(f"no such chips on the server: {unknown}")
+        wait_connected(list(requested))
+        devices = [d for d in camera_review.api("GET", "/devices") if d["id"] in requested]
+    else:
+        devices = [d for d in devices if d.get("state") == "connected"]
     if not devices:
         raise SystemExit("no connected chips")
+    return devices
+
+
+def recorded(d: Path, seek: float) -> bool:
+    """Whether the run in ``d`` was completed by an earlier, interrupted session, at this
+    seek. A completed run recorded at another seek, or without one, is refused: its labels
+    would be read from the wrong section of the track."""
+    if not ((d / "tap.json").exists() and (d / "summary.json").exists()):
+        return False
+    run = d / "run.json"
+    got = json.loads(run.read_text()).get("seek_s") if run.exists() else None
+    if got is None or float(got) != seek:
+        raise SystemExit(
+            f"{d} was recorded at seek {got} s, the manifest now says {seek} s: "
+            "record into a new --out"
+        )
+    return True
+
+
+def record(args: argparse.Namespace) -> Path:
+    devices = target_devices(args.device)
     out = args.out or (
         Path.home() / ".local/share/blinky-camera/beat-gate" / time.strftime("%Y%m%d-%H%M%S")
     )
     out.mkdir(parents=True, exist_ok=True)
+    seeks = {t: seek_of(t, Path(args.track_dir)) for t in args.track}
+    # Before meta.json is rewritten: a resumed session reuses only runs at today's seeks.
+    done = {(t, m) for t in args.track for m in MODES if recorded(out / t / m, seeks[t])}
     regions, owned = combined_map(devices, out)
     (out / "meta.json").write_text(
         json.dumps(
@@ -118,7 +152,7 @@ def record(args: argparse.Namespace) -> Path:
                 "devices": [{k: d.get(k) for k in ("id", "platform", "version")} for d in devices],
                 "regions": {k: [v.start, v.stop] for k, v in owned.items()},
                 "tracks": args.track,
-                "seek_s": {t: seek_of(t, Path(args.track_dir)) for t in args.track},
+                "seek_s": seeks,
                 "duration_ms": args.duration_ms,
             },
             indent=1,
@@ -141,13 +175,13 @@ def record(args: argparse.Namespace) -> Path:
             # Alternate the order so a slow drift over the session doesn't favour one setting.
             for mode in ("off", "on") if i % 2 == 0 else ("on", "off"):
                 d = out / track / mode
-                if (d / "tap.json").exists() and (d / "summary.json").exists():
+                if (track, mode) in done:
                     continue  # recorded by an earlier, interrupted session
                 d.mkdir(parents=True, exist_ok=True)
                 ns.track = [track]
                 for attempt in (1, 2):
                     try:
-                        record_one(ns, d, mode, track)
+                        record_one(ns, d, mode, track, seeks[track])
                         break
                     except SystemExit as e:
                         if attempt == 2:
@@ -158,7 +192,18 @@ def record(args: argparse.Namespace) -> Path:
     return out
 
 
-def record_one(ns: argparse.Namespace, d: Path, mode: str, track: str) -> None:
+def tap_result(returncode: int | None, tail: list[str], what: str) -> str:
+    """The stream tap's final line, or SystemExit (so the run is retried) when the tap failed:
+    a socket the server dropped mid-run ends it early, leaving the stream short."""
+    last = json.loads(tail[-1]) if tail else {}
+    if returncode != 0 or not tail or last.get("error"):
+        raise SystemExit(
+            f"stream tap failed ({what}, exit {returncode}): {last.get('error') or 'no result'}"
+        )
+    return tail[-1]
+
+
+def record_one(ns: argparse.Namespace, d: Path, mode: str, track: str, seek: float) -> None:
     wait_connected(ns.device)
     tap = subprocess.Popen(
         [str(SERVER_PY), str(HERE / "stream_tap.py"), str(d / "stream.jsonl"), *ns.device],
@@ -173,9 +218,11 @@ def record_one(ns: argparse.Namespace, d: Path, mode: str, track: str) -> None:
     finally:
         tap.send_signal(signal.SIGTERM)
         tail = (tap.communicate(timeout=30)[0] or "").strip().splitlines()
-    (d / "tap.json").write_text(tail[-1] if tail else "{}")
+    result = tap_result(tap.returncode, tail, f"{track} {mode}")
+    (d / "run.json").write_text(json.dumps({"seek_s": seek}))
+    (d / "tap.json").write_text(result)
     (d / "summary.json").write_text(json.dumps(summary))
-    print(f"{track} {mode}: {summary.get('timing')} tap {tail[-1] if tail else '?'}", flush=True)
+    print(f"{track} {mode}: {summary.get('timing')} tap {result}", flush=True)
 
 
 # ---------------------------------------------------------------------------------- analysis
@@ -318,6 +365,47 @@ def curve(
     return grid, (np.mean(rows, axis=0) if rows else np.full(len(grid), np.nan))
 
 
+def played_until(raw: dict[str, Any], duration_s: float) -> float:
+    """The end of the music on the run clock (s): the run's duration, or earlier where the
+    recording stopped, which is when the player returned (a track shorter than the run). The
+    stream goes on through the clock sync after the music, so later beats are not judged."""
+    ends = [x[-1]["t"] for x in (raw["signal_frames"], raw["transients"]) if x]
+    if not ends:
+        raise SystemExit("the raw capture recorded nothing")
+    return min(duration_s, max(ends))
+
+
+def capture_invalid(
+    ts_ns: np.ndarray, ft: np.ndarray, summary: dict[str, Any], lo: float, hi: float
+) -> str | None:
+    """Why the capture can't be scored between ``lo`` and ``hi`` (host epoch s), or None:
+    frames off the locked exposure or gain (the luminance scale moved), or dropped frames or an
+    off frame period there (``camera_analysis.frame_timing``; interpolation would bridge a
+    gap)."""
+    if summary.get("control_errors"):
+        return f"{summary['control_errors']} frames off the locked camera controls"
+    w = (ft >= lo) & (ft <= hi)
+    try:
+        ca.frame_timing(ts_ns[w], summary["settings"]["frame_us"] * 1e3)
+    except ca.Invalid as e:
+        return str(e)
+    return None
+
+
+def pick_regions(rs: np.ndarray, live: np.ndarray) -> np.ndarray | None:
+    """The ``TOP_REGIONS`` regions whose rise most separates open-gate beats from closed ones,
+    or None when the run has no such contrast (no open or no closed beats, or no rise
+    measured): any choice then would be arbitrary."""
+    if not live.any() or live.all():
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # a region with no rise: NaN, below
+        score = np.nanmean(rs[live], axis=0) - np.nanmean(rs[~live], axis=0)
+    if not np.isfinite(score).any():
+        return None
+    return np.argsort(-np.nan_to_num(score, nan=-np.inf))[:TOP_REGIONS]
+
+
 def half_rise_lag(grid: np.ndarray, c: np.ndarray) -> float | None:
     """When the mean rise first reaches half its peak after the beat (s)."""
     post = grid >= 0
@@ -378,7 +466,10 @@ def analyze(out: Path, track_dir: Path) -> dict[str, Any]:
         cam: dict[str, Any] = {"follow": [], "lags": {}}
         for track in meta["tracks"]:
             hits, ranges = labels(track, track_dir)
-            seek = float((meta.get("seek_s") or {}).get(track, seek_of(track, track_dir)))
+            recorded_seek = meta.get("seek_s") or {}
+            seek = float(
+                recorded_seek[track] if track in recorded_seek else seek_of(track, track_dir)
+            )
             runs = {}
             for mode in MODES:
                 r = load_run(out / track / mode, did)
@@ -386,8 +477,11 @@ def analyze(out: Path, track_dir: Path) -> dict[str, Any]:
                 bt, bi = beat_times(fr["t"], fr["ph"])
                 g = gates(fr)
                 lab = bt - r["lag_s"] + seek
-                keep = (bt >= WARMUP_S) & np.array(
-                    [any(a <= x <= b for a, b in ranges) for x in lab]
+                end = played_until(r["raw"], meta["duration_ms"] / 1000.0)
+                keep = (
+                    (bt >= WARMUP_S)
+                    & (bt <= end)
+                    & np.array([any(a <= x <= b for a, b in ranges) for x in lab], bool)
                 )
                 keep &= on_hit(lab, hits, SECTION_S)
                 off_s = phase_offset(lab[keep], hits)
@@ -423,27 +517,47 @@ def analyze(out: Path, track_dir: Path) -> dict[str, Any]:
 
             # Camera: does the grid follow the rule that is on? Regions picked on the other run.
             caps = {m: np.load(out / track / m / "capture.npz") for m in MODES}
+            lum_by, invalid = {}, {}
+            for m in MODES:
+                c = caps[m]
+                ids = c["region_ids"]
+                sel = (ids >= lo) & (ids < hi)
+                summ = json.loads((out / track / m / "summary.json").read_text())
+                ft = camera_review.frame_epoch_s(c["ts_ns"], summ)
+                lum_by[m] = (
+                    c["rgb"][:, sel].sum(axis=2).astype(np.float64),
+                    ft,
+                    ids[sel],
+                    c["saturated"][:, sel],
+                )
+                ev = runs[m]["r"]["raw"]["audio_start_epoch_ms"] / 1000.0 + runs[m]["bt"]
+                ev = ev[runs[m]["keep"]]
+                invalid[m] = (
+                    capture_invalid(c["ts_ns"], ft, summ, ev.min() - PRE_S, ev.max() + POST_S)
+                    if len(ev)
+                    else "no judged beats"
+                )
             for mode, other in (("off", "on"), ("on", "off")):
-                lum_by = {}
-                for m in (mode, other):
-                    c = caps[m]
-                    ids = c["region_ids"]
-                    sel = (ids >= lo) & (ids < hi)
-                    summ = json.loads((out / track / m / "summary.json").read_text())
-                    ft = camera_review.frame_epoch_s(c["ts_ns"], summ)
-                    lum_by[m] = (c["rgb"][:, sel].sum(axis=2).astype(np.float64), ft, ids[sel])
-                # pick on the other run, with the rule live there
-                x = runs[other]
-                lum, ft, ids = lum_by[other]
-                ev = x["r"]["raw"]["audio_start_epoch_ms"] / 1000.0 + x["bt"][x["keep"]]
-                live = x["g"][other][x["bi"]][x["keep"]] > THRESHOLDS["water"]
-                rs = responses(lum, ft, ev)
-                score = np.nanmean(rs[live], axis=0) - np.nanmean(rs[~live], axis=0)
-                top = np.argsort(-np.nan_to_num(score, nan=-1e9))[:TOP_REGIONS]
+                why = invalid[other] or invalid[mode]
+                top = None
+                if why is None:
+                    # pick on the other run, with the rule live there
+                    x = runs[other]
+                    lum, ft, ids, _ = lum_by[other]
+                    ev = x["r"]["raw"]["audio_start_epoch_ms"] / 1000.0 + x["bt"][x["keep"]]
+                    live = x["g"][other][x["bi"]][x["keep"]] > THRESHOLDS["water"]
+                    top = pick_regions(responses(lum, ft, ev), live)
+                    if top is None:
+                        why = f"the {other} run has no open/closed contrast to pick regions on"
+                if top is None:
+                    cam["follow"].append({"track": track, "run": mode, "unavailable": why})
+                    cam["lags"].setdefault(mode, []).append(None)
+                    continue
                 # judge on this run
                 x = runs[mode]
-                lum, ft, _ = lum_by[mode]
+                lum, ft, _, sat = lum_by[mode]
                 ev = x["r"]["raw"]["audio_start_epoch_ms"] / 1000.0 + x["bt"][x["keep"]]
+                w = (ft >= ev.min() - PRE_S) & (ft <= ev.max() + POST_S)
                 g_live = x["g"][mode][x["bi"]][x["keep"]] > THRESHOLDS["water"]
                 g_other = x["g"][other][x["bi"]][x["keep"]] > THRESHOLDS["water"]
                 rise = np.nanmean(responses(lum[:, top], ft, ev), axis=1)
@@ -458,6 +572,8 @@ def analyze(out: Path, track_dir: Path) -> dict[str, Any]:
                         "track": track,
                         "run": mode,
                         "regions": [int(i) for i in ids[top]],
+                        # judged frames with clipped pixels in the chosen regions (a flatter rise)
+                        "frames_saturated": int((sat[w][:, top] > 0).any(axis=1).sum()),
                         **{
                             k: {
                                 "n": int(v.sum()),
