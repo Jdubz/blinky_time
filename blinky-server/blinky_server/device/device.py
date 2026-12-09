@@ -3,6 +3,7 @@ import collections
 import contextlib
 import json
 import logging
+import re
 import time as _time
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
@@ -31,8 +32,17 @@ def alerts_path() -> Path:
     return data_dir() / "firmware-alerts.jsonl"
 
 
+# A record's wall time, as _on_alert writes it first: found in a record cut short too.
+_ALERT_T_RE = re.compile(r'"t":\s*(\d+(?:\.\d*)?)')
+
+
 def alerts_since(device_ids: list[str], t0: float) -> dict[str, list[str]]:
-    """The alert lines recorded for ``device_ids`` at or after wall time ``t0``."""
+    """The alert lines recorded for ``device_ids`` at or after wall time ``t0``.
+
+    A line that doesn't parse (an append cut off by a crash, which the next append then joins)
+    may hide an alert of any device: unless every record time it still shows is before ``t0``,
+    it counts as an alert for each of ``device_ids``, so a check never passes on lost evidence.
+    """
     out: dict[str, list[str]] = {}
     p = alerts_path()
     if not p.exists():
@@ -41,6 +51,12 @@ def alerts_since(device_ids: list[str], t0: float) -> dict[str, list[str]]:
         try:
             rec = json.loads(raw)
         except json.JSONDecodeError:
+            times = [float(m) for m in _ALERT_T_RE.findall(raw)]
+            if not raw.strip() or (times and max(times) < t0):
+                continue
+            log.error("[FALLBACK] unreadable firmware alert record in %s: %r", p, raw[:200])
+            for i in device_ids:
+                out.setdefault(i, []).append(f"unreadable alert record: {raw[:200]}")
             continue
         if rec.get("device") in device_ids and float(rec.get("t", 0)) >= t0:
             out.setdefault(rec["device"], []).append(str(rec.get("line")))
@@ -327,7 +343,10 @@ class Device:
         if self._test_session is not None and self._test_session.recording:
             self._test_session.ingest(msg["type"], data)
 
-        # Fan out to all subscribers, drop if queue full
+        # Fan out to all subscribers. One whose queue is full has fallen behind and is dropped,
+        # its stream ended with the end-of-stream marker (None, in place of its oldest message)
+        # as on a disconnect: a websocket then closes, rather than going silent while its
+        # client counts the gap as a quiet stream.
         dead = []
         for q in self._stream_subscribers:
             try:
@@ -336,6 +355,10 @@ class Device:
                 dead.append(q)
         for q in dead:
             self._stream_subscribers.discard(q)
+            log.warning("[%s] stream subscriber fell behind: dropped", self.id[:8])
+            with contextlib.suppress(asyncio.QueueEmpty):
+                q.get_nowait()
+            q.put_nowait(None)
 
     def _on_raw_line(self, line: str) -> None:
         """Handle non-streaming, non-response lines (log output)."""

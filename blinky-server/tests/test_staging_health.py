@@ -51,3 +51,27 @@ async def test_health_reads_from_the_start_and_every_window_counts(
     calm = [{**w, "max_frame_ms": 30} if w["max_frame_ms"] == 1118 else w for w in ws]
     calm_frame = {r["rule"]: r for r in strict_rules.evaluate(calm)}["frame_time"]
     assert calm_frame["worst"] == 113 and calm_frame["status"] == strict_rules.FAILED
+
+
+async def test_final_state_counts_an_alert_that_arrives_during_its_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The alert ledger is read after the final json info reads, not before them: an [ASSERT]
+    that arrives while they run is in the verdict (#353 review)."""
+    import json
+
+    from blinky_server.device.device import alerts_path
+
+    final_state = staging.final_state.__wrapped__  # type: ignore[attr-defined]
+    start = {"t": time.time(), "ms": {"chip": 0}, "alert_t": time.time() - 1}
+
+    async def info(device_id: str) -> dict[str, Any]:
+        line = {"t": time.time(), "device": device_id, "line": "[ASSERT] late"}
+        with alerts_path().open("a") as f:
+            f.write(json.dumps(line) + "\n")
+        return {"millis": 10_000_000, "version": "b1"}
+
+    monkeypatch.setattr(staging, "_info", info)
+    out = await final_state(["chip"], "b1", start)
+    assert out["chip"]["alerts"] == {"pass": False, "lines": ["[ASSERT] late"]}
+    assert out["chip"]["version"]["pass"] and out["chip"]["no_reboot"]["pass"]

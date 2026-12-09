@@ -70,7 +70,8 @@ STEP_TIMEOUT_S = 120  # one OpenOCD session; the longest, program + verify of ~1
 # not XDG_RUNTIME_DIR, which the server's service has none of and a login shell does.
 LOCK_PATH = Path("/tmp/blinky-swd-probe.lock")
 # The whole restore's deadline (--deadline-s): the server kills the tool a little after it, so the
-# tool stops between OpenOCD sessions on its own rather than mid-write.
+# tool stops between OpenOCD sessions on its own rather than mid-write: it starts no session that
+# could run past it (STEP_TIMEOUT_S).
 _deadline = float("inf")
 KIT_SCHEMA = 1
 
@@ -98,8 +99,11 @@ def ocd(*cmds: str, examine: bool = True) -> str:
     args += ["-c", "shutdown"]
     out = ""
     for attempt in range(1, TRIES + 1):
-        if time.monotonic() > _deadline:
-            raise RestoreError("the restore's deadline passed: stopping between OpenOCD sessions")
+        if time.monotonic() + STEP_TIMEOUT_S > _deadline:
+            raise RestoreError(
+                "the restore's deadline is too near for another OpenOCD session: stopping between "
+                "sessions"
+            )
         try:
             r = subprocess.run(args, capture_output=True, text=True, timeout=STEP_TIMEOUT_S)
         except subprocess.TimeoutExpired:
@@ -267,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--app", required=True, type=Path, help="the app hex (a stable release's)")
     ap.add_argument("--work", required=True, type=Path, help="work directory (image, backup)")
     ap.add_argument("--no-backup", action="store_true")
-    ap.add_argument("--deadline-s", type=float, default=0, help="stop between OpenOCD sessions after this long (0: none)")
+    ap.add_argument("--deadline-s", type=float, default=0, help="start no OpenOCD session that could run past this long (0: no deadline)")
     args = ap.parse_args(argv)
     global _deadline
     _deadline = time.monotonic() + args.deadline_s if args.deadline_s > 0 else float("inf")

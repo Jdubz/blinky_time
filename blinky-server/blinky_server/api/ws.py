@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -30,12 +31,18 @@ async def device_stream(ws: WebSocket, device_id: str) -> None:
     recv_task = asyncio.create_task(_recv_loop(ws, device))
 
     try:
-        _done, pending = await asyncio.wait(
+        done, pending = await asyncio.wait(
             [send_task, recv_task],
             return_when=asyncio.FIRST_COMPLETED,
         )
         for task in pending:
             task.cancel()
+        if send_task in done:
+            # The server ended the stream: the device went away, or this client fell behind
+            # and was dropped (Device._route_stream_line). Close the socket so the client
+            # knows, rather than leaving it open and silent.
+            with contextlib.suppress(Exception):
+                await ws.close(code=1011, reason="stream ended: device gone or client behind")
     except Exception:
         pass
     finally:

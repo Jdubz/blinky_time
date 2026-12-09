@@ -333,3 +333,35 @@ async def test_a_timed_command_reports_when_the_reply_line_arrived(
     # The line arrived ~10 ms after sending (mock latency); the call returned a gap later.
     assert line_times[0] - sent_at < 0.05
     assert t1 - line_times[0] >= 0.09
+
+
+class LateReplyTransport(MockTransport):
+    """A transport whose write returns before the reply arrives (BLE): each reply comes a
+    while after its command, the pause's acknowledgement later than the others."""
+
+    DELAY_S = 0.05
+    PAUSE_DELAY_S = 0.1
+
+    async def write_line(self, line: str) -> None:
+        if not self._connected:
+            raise ConnectionError("Not connected")
+        self._sent_commands.append(line)
+        response = self._generate_response(line)
+        if response is not None:
+            delay = self.PAUSE_DELAY_S if line == "stream off" else self.DELAY_S
+            asyncio.get_running_loop().call_later(delay, self._emit_line, response)
+
+
+async def test_a_late_resume_ack_is_not_taken_for_the_next_commands_pause() -> None:
+    """The stream's resume after a command is acknowledged before the lock is released: its
+    late "OK" must not end the next command's pause, or that command's reply carries the
+    real pause acknowledgement (#355 review)."""
+    t = LateReplyTransport()
+    await t.connect()
+    p = DeviceProtocol(t)  # type: ignore[arg-type]
+    await p.start_stream("fast")
+    assert "Water" in await p.send_command("gen water", timeout=2.0)
+    resp = await p.send_command("set basespawnchance 0.8", timeout=2.0)
+    assert resp == "OK basespawnchance = 0.8"
+    assert p.streaming
+    assert t.sent_commands[-3:] == ["stream off", "set basespawnchance 0.8", "stream fast"]
