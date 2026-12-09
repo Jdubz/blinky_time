@@ -67,6 +67,9 @@ def read_hex(path):
         if not line.startswith(":"):
             sys.exit(f"{path}:{n}: not Intel HEX")
         raw = bytes.fromhex(line[1:])
+        # [blinky_time: from blinky-firmware#420] a short record would read its checksum as data
+        if len(raw) < 5 or len(raw) != raw[0] + 5:
+            sys.exit(f"{path}:{n}: record length does not match its byte count")
         if sum(raw) & 0xFF:
             sys.exit(f"{path}:{n}: checksum error")
         addr, rtype, payload = (
@@ -76,6 +79,8 @@ def read_hex(path):
         )  # [blinky_time: lint]
         if rtype == 0:
             for i, b in enumerate(payload):
+                if base + addr + i in mem:  # [blinky_time: from blinky-firmware#420]
+                    sys.exit(f"{path}:{n}: address {base + addr + i:#x} written twice")
                 mem[base + addr + i] = b
         elif rtype == 1:
             break
