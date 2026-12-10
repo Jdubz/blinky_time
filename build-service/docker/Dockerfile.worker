@@ -10,7 +10,7 @@
 # QEMU, the nRF52840 SVD, the S140 hex) come from its GHCR image, by digest: /opt/offchip, which
 # blinky_build/worker.py hands to the commit's tests/offchip/gate.py after each build. A new tools
 # image reaches the worker by a PR that moves this digest.
-ARG OFFCHIP_IMAGE=ghcr.io/jdubz/blinky-offchip@sha256:@OFFCHIP_DIGEST@
+ARG OFFCHIP_IMAGE=ghcr.io/jdubz/blinky-offchip:7c0165d2224767d2aafa31461999d0793ab946b3@sha256:2368daa29b93119f1e774881cd10c084a8e89876b2dbd41b1e11c4380f0fdde4
 FROM ${OFFCHIP_IMAGE} AS offchip
 
 FROM python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1
