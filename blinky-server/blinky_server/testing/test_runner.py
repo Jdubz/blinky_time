@@ -17,7 +17,7 @@ from blinky_scoring.types import TestData
 
 from ..device.protocol import json_object_from
 from .audio_player import PlaybackResult, play_audio
-from .test_session import TestSession
+from .test_session import SessionData, TestSession
 
 if TYPE_CHECKING:
     from ..device.device import Device
@@ -341,12 +341,13 @@ def _apply_settle_filter(test_data: TestData, settle_ms: float) -> TestData:
     if settle_ms <= 0:
         return test_data
     cutoff = test_data.start_time + settle_ms
-    return TestData(
+    return SessionData(
         duration=test_data.duration,
         start_time=test_data.start_time,
         transients=[t for t in test_data.transients if t.timestamp_ms >= cutoff],
         music_states=[s for s in test_data.music_states if s.timestamp_ms >= cutoff],
         signal_frames=[f for f in test_data.signal_frames if f.timestamp_ms >= cutoff],
+        music_stream=[(t, m) for t, m in getattr(test_data, "music_stream", []) if t >= cutoff],
     )
 
 
@@ -371,6 +372,13 @@ def _serialize_raw_capture(
     detections on its own clock. ``audio_dac_start_epoch_ms`` is when the first sample reached
     the DAC (measured, audio_player.py; None when it wasn't), and ``audio_start`` the whole
     measurement (``PlaybackResult.audio_start``: the lag the run was scored at, or why not).
+
+    ``music`` is every music-stream "m" object (SessionData.music_stream) from audio start on, in
+    columns: ``t`` (s from audio start, as every other ``t`` here) and ``fields``, one list per
+    key any object carried, aligned with ``t`` (None where an object lacked the key), values as
+    the firmware sent them. The firmware's ``ts`` is one of them, so a scorer can work on the
+    chip's own clock (``clock`` converts it). Columns, not objects: the key names once, about
+    half the size.
     """
     frames_out = []
     for f in test_data.signal_frames:
@@ -403,6 +411,22 @@ def _serialize_raw_capture(
         "clock": clock,
         "signal_frames": frames_out,
         "transients": transients_out,
+        "music": music_columns(getattr(test_data, "music_stream", []), audio_start_time_ms),
+    }
+
+
+def music_columns(
+    stream: list[tuple[float, dict[str, Any]]], audio_start_time_ms: float
+) -> dict[str, Any]:
+    """The music-stream objects from audio start on as columns (``_serialize_raw_capture``'s
+    ``music``): ``t`` in s from audio start, ``fields`` one list per key, None where absent."""
+    rows = [(t, m) for t, m in stream if t >= audio_start_time_ms]
+    keys: dict[str, None] = {}
+    for _, m in rows:
+        keys.update(dict.fromkeys(m))
+    return {
+        "t": [round((t - audio_start_time_ms) / 1000.0, 4) for t, _ in rows],
+        "fields": {k: [m.get(k) for _, m in rows] for k in keys},
     }
 
 

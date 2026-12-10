@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from blinky_scoring.types import MusicState, SignalFrame, TestData, TransientEvent
@@ -38,6 +39,19 @@ SIGNAL_KEYS: dict[str, str] = {
 }
 
 
+@dataclass
+class SessionData(TestData):
+    """A session's TestData plus every music-stream "m" object the firmware sent, whole, each with
+    its time in the coordinates of ``music_states`` (firmware ``ts`` + the clock offset when both
+    are there, else the server's receive time; epoch ms). blinky-corpus's MusicState keeps a few
+    fields; this keeps the rest (the coupled-rhythm signals: the pattern lock's ``plk``/``plc``/
+    ``pln``/``plm``, ``lp``, ``lsup``, ``agr``, ``tq``, ...), so a measurement that needs a field
+    no scorer reads yet gets it from the raw capture (test_runner._serialize_raw_capture) without
+    another hand-picked list here. The firmware's own ``ts`` stays inside each object."""
+
+    music_stream: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
+
+
 class TestSession:
     """Records streaming data from a device during a test.
 
@@ -52,6 +66,7 @@ class TestSession:
         self._transients: list[TransientEvent] = []
         self._music_states: list[MusicState] = []
         self._signal_frames: list[SignalFrame] = []
+        self._music_stream: list[tuple[float, dict[str, Any]]] = []
         self._clock_offset: float | None = None  # server_epoch_ms - firmware_millis
 
     @property
@@ -73,17 +88,19 @@ class TestSession:
         self._transients.clear()
         self._music_states.clear()
         self._signal_frames.clear()
+        self._music_stream.clear()
 
-    def stop_recording(self) -> TestData:
+    def stop_recording(self) -> SessionData:
         """Stop recording and return a frozen snapshot."""
         self._recording = False
         duration = time.time() * 1000 - self._start_time
-        return TestData(
+        return SessionData(
             duration=duration,
             start_time=self._start_time,
             transients=list(self._transients),
             music_states=list(self._music_states),
             signal_frames=list(self._signal_frames),
+            music_stream=list(self._music_stream),
         )
 
     def ingest(self, msg_type: str, data: dict[str, Any]) -> None:
@@ -144,6 +161,9 @@ class TestSession:
                     nn_agreement=m.get("nna", None),  # flux/NN fold agreement (debug)
                 )
             )
+            # The whole object as sent (SessionData.music_stream): the parsed dict is kept, not
+            # copied, so this costs a reference per frame.
+            self._music_stream.append((music_ts_ms, m))
             # Phase 2a: generic signal capture. A frame counts as "streaming
             # signals" if ALL configured keys are present — partial frames
             # (only some fields) would bias missing signals' means toward 0
