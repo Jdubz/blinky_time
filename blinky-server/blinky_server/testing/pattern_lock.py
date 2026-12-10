@@ -516,7 +516,7 @@ async def _unit(
             "error": f"plVariant {v['got']} after set plvariant {unit['variant']}: "
             f"does {version} carry the pattern lock signal (blinky-firmware#443)?"
         }
-    return {"version": version, "result": result, "variant_retries": v["retries"]}
+    return {"version": version, "result": result, "variant_retries": v.get("retries", {})}
 
 
 @durable.workflow("test.pattern-lock")
