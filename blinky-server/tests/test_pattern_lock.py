@@ -152,6 +152,48 @@ async def test_its_deploy_tells_the_runners_the_box_is_busy(
     assert await routes_firmware._deploy_active() is True
 
 
+class _VariantChip:
+    """A chip whose ``set plvariant`` is lost ``lose`` times before one takes."""
+
+    def __init__(self, ident: str, variant: int, lose: int) -> None:
+        self.id, self.variant, self.lose, self.sent = ident, variant, lose, []
+        self.protocol = self
+
+    async def send_command(self, cmd: str) -> str:
+        self.sent.append(cmd)
+        if cmd.startswith("set plvariant"):
+            if self.lose > 0:
+                self.lose -= 1
+            else:
+                self.variant = int(cmd.split()[2])
+            return "OK"
+        return json.dumps({"version": "b1", "plVariant": self.variant})
+
+
+@pytest.mark.parametrize(("lose", "ok"), [(0, True), (1, True), (2, False)])
+async def test_a_lost_variant_is_set_again_and_reported(
+    monkeypatch: pytest.MonkeyPatch, lose: int, ok: bool
+) -> None:
+    """A chip not on the variant at the first read is sent it again (VARIANT_TRIES reads in
+    all); the retries are reported, and a chip still off after them fails the unit."""
+    a = _VariantChip("AAAAAAAAAAAAAAAA", 3, 0)  # the session's set took
+    b = _VariantChip("BBBBBBBBBBBBBBBB", 0, lose)  # it didn't
+
+    async def connected(ids: list[str]) -> list[Any]:
+        return [a, b]
+
+    monkeypatch.setattr(pattern_lock, "_connected", connected)
+    monkeypatch.setattr(pattern_lock.asyncio, "sleep", _no_sleep)
+    v = await pattern_lock.variant.__wrapped__(["x", "y"], 3)
+    assert v["ok"] is ok and v["got"]["AAAAAAAAAAAA"] == 3
+    assert "AAAAAAAAAAAA" not in v["retries"] and a.sent == ["json info"]
+    assert v["retries"]["BBBBBBBBBBBB"] == [0] * min(lose + 1, pattern_lock.VARIANT_TRIES - 1)
+
+
+async def _no_sleep(s: float) -> None:
+    return None
+
+
 # -- what it publishes ---------------------------------------------------------------------------
 
 
