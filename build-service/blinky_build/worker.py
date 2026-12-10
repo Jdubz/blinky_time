@@ -531,16 +531,19 @@ class Worker:
             report = json.loads((work / "gate.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             report = None
-            if rc_status != "error":
-                rc_status = "error"  # a verdict without its report is no verdict
-        if report:
+        steps = report.get("steps") if isinstance(report, dict) else None
+        if not isinstance(steps, list):
+            rc_status = "error"  # a verdict without a readable report is no verdict
+        else:
             shutil.copyfile(work / "gate.json", keep / "gate.json")
-            for s in report.get("steps", []):
-                if s.get("status") in ("fail", "error"):
+            for s in steps:
+                if isinstance(s, dict) and s.get("status") in ("fail", "error"):
                     failed.append({"name": str(s.get("name"))[:200],
                                    "detail": str(s.get("detail", ""))[-GATE_DETAIL_CHARS:]})
-        for p in list(work.glob("*.log")) + list(work.glob("vchip/*.log")):
+        for p in work.glob("*.log"):
             shutil.copyfile(p, keep / p.name)
+        for p in work.glob("vchip/*.log"):  # their own names: never over a top-level log
+            shutil.copyfile(p, keep / f"vchip-{p.name}")
         lines = [f"=== off-chip gate: {rc_status} in {secs}s"]
         lines += [f"    {f['name']}: {(f['detail'].splitlines() or [''])[0]}" for f in failed]
         logf.write("\n".join(lines) + "\n")

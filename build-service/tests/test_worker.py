@@ -219,6 +219,9 @@ out = Path(a[a.index("--out") + 1]); out.mkdir(parents=True)
 (out / "frames.bin").write_bytes(b"x" * 1000)
 if Path("GATE_SETUP").exists():
     sys.exit(2)
+if Path("GATE_GARBLED").exists():
+    (out / "gate.json").write_text('["not", "a", "report"]')
+    sys.exit(3)
 fail = Path("GATE_FAIL").exists()
 steps = [{"name": "vchip asan edge-silence bucket", "status": "fail" if fail else "pass",
           "detail": "exit 3:\\n[VCHIP] FAIL render_budget at 1234 ms" if fail else ""},
@@ -305,3 +308,14 @@ def test_gate_verdict_is_typed_on_the_way_out(service):
     assert g["status"] == "fail" and g["seconds"] is None
     assert g["failed"] == [{"name": "1", "detail": "d" * 2000}]
     assert JobStore._gate_result({"state": "building", "gate": {"status": "pass"}}) is None
+
+
+def test_gate_with_a_garbled_report_is_an_error(client, service, remote, worker_env):
+    remote.commit_file("tests/offchip/gate.py", GATE_PY, "gate")
+    new = remote.commit_file("GATE_GARBLED", "1\n", "garbled report")
+    remote.push()
+    w = worker_env()
+    _, b = client.post_sha(new)
+    w.run_once()
+    view = client.req("GET", f"/v1/builds/{b['id']}")[1]
+    assert view["state"] == "done" and view["gate"]["status"] == "error", view
