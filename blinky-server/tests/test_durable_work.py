@@ -309,6 +309,9 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
             }
         if workflow == "pattern-lock":  # each unit once, published; the job id differs
             assert res["status"] == "ok" and res["scoring"].get("dispatched"), res
+            # every unit's raw captures are its own files (the variants of one run don't share)
+            raw = [r for u in res["units"] for r in u["raw"]]
+            assert raw and len(set(raw)) == len(raw), raw
             res = {
                 "version": res["version"],
                 "units": [

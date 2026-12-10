@@ -259,12 +259,12 @@ def _platforms(device_ids: list[str]) -> dict[str, str]:
     """Chip id -> its public name: its platform, numbered when two share one."""
     fleet = _fleet()
     plats = [str(getattr(fleet.get_device(i), "platform", None) or "chip") for i in device_ids]
-    out = {}
+    out: dict[str, str] = {}
     for i, p in zip(device_ids, plats, strict=True):
         out[i] = (
             p
             if plats.count(p) == 1
-            else f"{p}-{sum(1 for x in out.values() if x.startswith(p)) + 1}"
+            else f"{p}-{len([x for x in out.values() if x.startswith(p)]) + 1}"
         )
     return out
 
@@ -343,7 +343,8 @@ def bundle(
             "score": (result.get("scores") or {}).get(short),
         }
     out["audio_start"] = result.get("audio_start")
-    return scrub(out, names)
+    scrubbed: dict[str, Any] = scrub(out, names)
+    return scrubbed
 
 
 @durable.step
@@ -439,8 +440,11 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
             ):
                 v = await variant(devices, unit["variant"])
                 if v["ok"]:
+                    # Run number n, the unit's (its asset's NNN): the raw capture's file name
+                    # (test-raw/<job>/<track>-<n>-<chip>.json) is then the unit's own, where
+                    # unit["run"] repeats across the variants and each would replace the last.
                     result = await validation_run(
-                        devices, track, unit["run"], track["duration_ms"], 0.0, True
+                        devices, track, n, track["duration_ms"], 0.0, True
                     )
             await restore(devices)
             if not v["ok"]:
@@ -450,7 +454,11 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
                     f"does {version} carry the pattern lock signal (blinky-firmware#443)?",
                     "units": done,
                 }
-        entry: dict[str, Any] = {**unit, "played": result is not None}
+        entry: dict[str, Any] = {
+            **unit,
+            "played": result is not None,
+            "raw": sorted(((result or {}).get("raw_capture_path") or {}).values()),
+        }
         if req.get("publish", True):
             entry["publish"] = await publish(job_id, n, _meta(req, p, unit, version), result)
         done.append(entry)
