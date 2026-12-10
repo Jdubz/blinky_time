@@ -448,8 +448,9 @@ jobs:
       # A recent blinky-firmware staging commit: the worker image bakes in its toolchains (every
       # build target's, the ESP32-S3's included), and it is the commit built end to end. Move it
       # when a toolchain pin moves. At least blinky-firmware #415: its tracker-harness ASan tests link
-      # -no-pie, or they die at random (DEADLYSIGNAL) on the runners' mmap_rnd_bits=32.
-      FIRMWARE_SHA: 78d4526c3a6af725c5a393946320b36bd5cec43e
+      # -no-pie, or they die at random (DEADLYSIGNAL) on the runners' mmap_rnd_bits=32. At least
+      # blinky-firmware #446: it has tests/offchip/gate.py, which the e2e requires to pass.
+      FIRMWARE_SHA: e536ba21da8eb12e4e1caeefd008bcd67717ca51
       BLINKY_BUILD_BIND: 127.0.0.1
       BLINKY_BUILD_PORT: "18080"
       BLINKY_BUILD_API_IMAGE: blinky-build-api:ci
