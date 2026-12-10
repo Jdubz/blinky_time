@@ -249,20 +249,49 @@ async def firmware(sha: str, device_ids: list[str], want: str | None) -> dict[st
     return {"version": res["version"], "deployed": True}
 
 
+VARIANT_TRIES = 3
+
+
 @durable.step
 async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
-    """Every chip's ``plVariant`` from ``json info``: {chip: variant or None} and ``ok``."""
+    """Every chip's ``plVariant`` from ``json info``: {chip: variant or None}, ``ok``, and
+    ``retries``: the chips that weren't on ``want`` at the first read, with what they reported.
+    Those are sent ``set plvariant`` again and read back, up to VARIANT_TRIES reads in all
+    (job 76da756e2f9d: the S3 once read 0 after the session's set, on its 36th unit of 144,
+    and the whole job stopped there)."""
     from ..device.protocol import json_object_from
 
-    got: dict[str, Any] = {}
-    for d in await _connected(device_ids):
+    async def read(d: Any) -> Any:
         try:
             info, _ = json_object_from(await d.protocol.send_command("json info"), "version")
-            got[d.id[:12]] = info.get("plVariant")
+            return info.get("plVariant")
         except (ValueError, TimeoutError, ConnectionError) as e:
             log.warning("pattern lock: json info on %s failed: %s", d.id[:12], e)
-            got[d.id[:12]] = None
-    return {"got": got, "ok": bool(got) and all(v == want for v in got.values())}
+            return None
+
+    devices = await _connected(device_ids)
+    got: dict[str, Any] = {d.id[:12]: await read(d) for d in devices}
+    retries: dict[str, list[Any]] = {}
+    for d in devices:
+        short = d.id[:12]
+        for _ in range(VARIANT_TRIES - 1):
+            if got[short] == want:
+                break
+            retries.setdefault(short, []).append(got[short])
+            log.warning(
+                "pattern lock: %s reports plVariant %s, not %s: set again", short, got[short], want
+            )
+            try:
+                await d.protocol.send_command(f"set plvariant {want}")
+            except (TimeoutError, ConnectionError) as e:
+                log.warning("pattern lock: set plvariant on %s failed: %s", short, e)
+            await asyncio.sleep(0.2)
+            got[short] = await read(d)
+    return {
+        "got": got,
+        "ok": bool(got) and all(v == want for v in got.values()),
+        "retries": retries,
+    }
 
 
 @durable.step
@@ -487,7 +516,7 @@ async def _unit(
             "error": f"plVariant {v['got']} after set plvariant {unit['variant']}: "
             f"does {version} carry the pattern lock signal (blinky-firmware#443)?"
         }
-    return {"version": version, "result": result}
+    return {"version": version, "result": result, "variant_retries": v["retries"]}
 
 
 @durable.workflow("test.pattern-lock")
@@ -512,9 +541,11 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
         if "error" in r:
             return {"status": "error", "message": r["error"], "units": done}
         version, result = r["version"], r["result"]
+        retried = r.get("variant_retries") or {}
         entry: dict[str, Any] = {
             **unit,
             "played": result is not None,
+            **({"variant_retries": retried} if retried else {}),
             "raw": sorted(((result or {}).get("raw_capture_path") or {}).values()),
         }
         if req.get("publish", True):

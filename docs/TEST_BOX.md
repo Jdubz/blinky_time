@@ -336,7 +336,7 @@ The pattern lock signal (blinky-firmware plan 4.27, #443) is judged on the real 
 
 - **What it plays:** every complete human drum review (`drums_human/*.drums.json` with `complete: true`) under each variant of the signal (`variants`, default 0–3: K, K_freeze, K_hold, K_snare, set with the firmware's runtime `set plvariant N`), `runs` times (default 2), on every chip at once.
 - **A run** goes from the track's manifest seek offset to the end of the track, and is at least 90 s long (`min_s`): where less is left after the seek, the start moves back. That is 1856 s of audio per pass on the 18 reviews of 2026-12-09.
-- **Each run is its own unit:** a test session (`restore_runtime_settings`, `set plvariant N`, streaming, the chips lit only for the run), a check that every chip's `json info` reports that `plVariant`, then `restore_runtime_settings` again.
+- **Each run is its own unit:** a test session (`restore_runtime_settings`, `set plvariant N`, streaming, the chips lit only for the run), a check that every chip's `json info` reports that `plVariant` (a chip that doesn't is sent the variant again and read back, 3 reads in all; the unit records it in `variant_retries`, and a chip still off fails the job), then `restore_runtime_settings` again.
 - **Order:** pass-major (every track and variant once, then again), with the variants rotated per track.
 - **The firmware:** the staging build of `sha` on every chip. It is deployed before the first run, and again whenever a chip runs anything else (the PR queue flashes PR heads between runs). The 60 s between resets is kept.
 - **Sharing the box:** before each run the job yields, checking again every minute in a durable sleep. It yields to:
