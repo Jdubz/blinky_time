@@ -430,26 +430,39 @@ def _meta(
     }
 
 
-@durable.workflow("test.pattern-lock")
-async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
-    """req: sha, device_ids, track_dir, track_names (None: every complete review), variants,
-    runs, min_s, publish (True; False keeps the captures on the box only)."""
-    p = await plan(req)
-    if "error" in p:
-        return {"status": "error", "message": p["error"]}
+# The jobs with a unit recording now (box_mode: a switch to dev waits for the unit to end, so a
+# dev deploy can't reflash a chip mid-run; it never cancels the job, which yields between units).
+_recording: set[str] = set()
+
+
+def recording() -> list[str]:
+    return sorted(_recording)
+
+
+@durable.step
+async def held() -> bool:
+    """The box went to dev (or is switching) since the unit's turn: give the unit back."""
+    return box_mode.holds_queue()
+
+
+async def _unit(
+    req: dict[str, Any], p: dict[str, Any], n: int, unit: dict[str, Any], version: str | None
+) -> dict[str, Any]:
+    """One run of one track, variant and repeat: {version, result} (result None: the playback
+    failed), {held} (the box went to dev after the turn: nothing ran), or {error}."""
     job_id = str(DBOS.workflow_id)
-    devices, units = p["devices"], p["units"]
-    version: str | None = None
-    done: list[dict[str, Any]] = []
-    for n, unit in enumerate(units, 1):
-        label = f"{unit['track']} {VARIANTS.get(unit['variant'])} run {unit['run']}"
-        await turn(f"{n}/{len(units)} ({label})")
-        jobs.report(100 * (n - 1) // len(units), f"{n}/{len(units)}: {label}")
-        result: dict[str, Any] | None = None
-        async with reserve(devices):
+    devices = p["devices"]
+    result: dict[str, Any] | None = None
+    async with reserve(devices):
+        # Marked first, then checked: a switch to dev before the mark is seen here, one after it
+        # waits in ``switching`` for this unit (box_mode._holding).
+        _recording.add(job_id)
+        try:
+            if await held():
+                return {"held": True}
             fw = await firmware(req["sha"], devices, version)
             if "error" in fw:
-                return {"status": "error", "message": fw["error"], "units": done}
+                return {"error": fw["error"]}
             version = fw["version"]
             track = p["tracks"][unit["track"]]
             async with session(
@@ -467,13 +480,38 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
                         devices, track, n, track["duration_ms"], 0.0, True
                     )
             await restore(devices)
-            if not v["ok"]:
-                return {
-                    "status": "error",
-                    "message": f"plVariant {v['got']} after set plvariant {unit['variant']}: "
-                    f"does {version} carry the pattern lock signal (blinky-firmware#443)?",
-                    "units": done,
-                }
+        finally:
+            _recording.discard(job_id)
+    if not v["ok"]:
+        return {
+            "error": f"plVariant {v['got']} after set plvariant {unit['variant']}: "
+            f"does {version} carry the pattern lock signal (blinky-firmware#443)?"
+        }
+    return {"version": version, "result": result}
+
+
+@durable.workflow("test.pattern-lock")
+async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
+    """req: sha, device_ids, track_dir, track_names (None: every complete review), variants,
+    runs, min_s, publish (True; False keeps the captures on the box only)."""
+    p = await plan(req)
+    if "error" in p:
+        return {"status": "error", "message": p["error"]}
+    job_id = str(DBOS.workflow_id)
+    units = p["units"]
+    version: str | None = None
+    done: list[dict[str, Any]] = []
+    for n, unit in enumerate(units, 1):
+        label = f"{unit['track']} {VARIANTS.get(unit['variant'])} run {unit['run']}"
+        while True:
+            await turn(f"{n}/{len(units)} ({label})")
+            jobs.report(100 * (n - 1) // len(units), f"{n}/{len(units)}: {label}")
+            r = await _unit(req, p, n, unit, version)
+            if "held" not in r:
+                break
+        if "error" in r:
+            return {"status": "error", "message": r["error"], "units": done}
+        version, result = r["version"], r["result"]
         entry: dict[str, Any] = {
             **unit,
             "played": result is not None,
