@@ -6,13 +6,15 @@ CI. Run it on the box from inside a blinky-firmware checkout (or with --repo PAT
   dev.py try [REF] [--hw] [--tracks a,b] [--health MIN] [--pace] [--camera] [--wip]
              [--ota-bench-key]
       everything in one command: enters dev mode if the box isn't in it (and says so), builds,
-      flashes, runs the info check plus the ones asked for (--hw: the blocking hardware
-      checks, as a PR head gets them), and prints a short report
+      refuses a build that failed the off-chip gate (gate_line), flashes, runs the info check
+      plus the ones asked for (--hw: the blocking hardware checks, as a PR head gets them), and
+      prints a short report
   dev.py mode dev|queue [--note TEXT] [--preempt]
   dev.py status                       the mode, the queue, the chips, each strict rule's streak
   dev.py build [REF] [--wip] [--ota-bench-key]   prints the build id
   dev.py fetch BUILD_ID [--out DIR]   the build's package files (default ./dev-firmware-<id>)
-  dev.py flash BUILD_ID [--otam FILE]   --otam: ESP32-S3s take the build's app by signed OTA
+  dev.py flash BUILD_ID [--otam FILE]   --otam: ESP32-S3s take the build's app by signed OTA;
+                                      a build that failed the off-chip gate is refused
   dev.py test CHECK...                info | health[=MIN] | validate=a,b | pace[=a,b] | cmd=c1;c2
   dev.py test --hw [--phases P,..] [--expect VERSION] [--regions MAP] [--lights-brightness N]
       the hardware checks (upload, lights, audio, response, interfaces) on the chip as it is
@@ -766,6 +768,40 @@ def build(
     return done
 
 
+def gate_line(done: dict[str, Any]) -> str:
+    """The off-chip gate's verdict on a done build (blinky-firmware tests/offchip/README.md: the
+    virtual chip and both images in emulators, run by the build service after the build), as a
+    report line. A build that failed it is a DevError: it is never flashed. A gate that didn't
+    run (a commit from before it, a worker image without its tools, a setup error) is said, and
+    doesn't stop the flash. GitHub's dev-build.yml runs the gate as a job of the build's run,
+    whose failure fails the build itself (wait_build)."""
+    if gh_sha(str(done["id"])):
+        return "off-chip gate: passed (a job of the GitHub build's run)"
+    g = done.get("gate")
+    if not isinstance(g, dict):
+        return "off-chip gate: NOT RUN (no verdict on this build: built before the gate)"
+    status = g.get("status")
+    secs = g.get("seconds")
+    took = f" in {float(secs):.0f} s" if isinstance(secs, (int, float)) else ""
+    if status == "pass":
+        return f"off-chip gate: pass{took}"
+    if status == "fail":
+        lines = [
+            f"build {done['id']} failed the off-chip gate{took}: not flashing "
+            "(blinky-firmware tests/offchip/README.md; the logs are offchip/ in the build's job)"
+        ]
+        for f in g.get("failed") or []:
+            lines.append(f"  {f.get('name')}:")
+            lines += [f"    {ln}" for ln in str(f.get("detail") or "").splitlines()]
+        raise DevError("\n".join(lines))
+    why = {
+        "absent": "this commit has no tests/offchip/gate.py",
+        "unavailable": "the build service's worker image has no off-chip tools",
+        "error": "it could not run (see the build log)",
+    }.get(str(status), f"verdict {status!r}")
+    return f"off-chip gate: NOT RUN ({why})"
+
+
 # -- the box -----------------------------------------------------------------------------------
 
 
@@ -1202,11 +1238,13 @@ def cmd_try(args: argparse.Namespace, server: Server, svc: BoxBuilds, repo: Repo
     st = ensure_dev(server, args.note or f"dev.py try {sha[:8]}", args.preempt)
     rec = submit(repo, svc, sha, args.ota_bench_key)
     rec, done = submitted_build(repo, svc, rec, sha, args.ota_bench_key)
+    gate = gate_line(done)  # a failed gate stops here: nothing is flashed
+    say(gate)
     st = wait_dev(server, st)
     res = flash(server, str(done["id"]), devices)
     where = f", built on GitHub: {rec.get('why')}" if gh_sha(str(done["id"])) else ""
     version = done.get("version") or res.get("version")  # GitHub's record has none: the flash's
-    report = [f"== dev.py try {sha[:12]}: {version} (build {done['id']}{where})"]
+    report = [f"== dev.py try {sha[:12]}: {version} (build {done['id']}{where})", gate]
     report += report_flash(res)
     ok = res.get("status") == "ok"
     if ok and args.hw:
@@ -1297,6 +1335,8 @@ def main(argv: list[str] | None = None, server: Server = http) -> int:
         if args.cmd == "status":
             return cmd_status(server)
         if args.cmd == "flash":
+            if not gh_sha(args.build_id):
+                say(gate_line(box_builds().get(args.build_id)))
             res = flash(server, args.build_id, chips(server, args.device), args.otam)
             for line in report_flash(res):
                 say(line)

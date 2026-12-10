@@ -205,3 +205,117 @@ def test_bench_key_build_is_its_own_build(client, service, remote, worker_env):
     assert client.post_sha(remote.tip)[1]["id"] == plain["id"]
     code, data = client.req("GET", f"/v1/builds/{bench['id']}/package", raw=True)
     assert code == 200 and data[:2] == b"\x1f\x8b"  # the box downloads a bench build too
+
+
+# A stub of blinky-firmware's tests/offchip/gate.py: records how it was called, writes the report
+# and exits as the real one does (0 pass, 3 fail, 2 setup error) by a marker file in the tree.
+GATE_PY = """
+import json, os, sys
+from pathlib import Path
+a = sys.argv[1:]
+out = Path(a[a.index("--out") + 1]); out.mkdir(parents=True)
+(out / "call.json").write_text(json.dumps({"argv": a, "renode": os.environ.get("RENODE")}))
+(out / "renode.log").write_text("renode log\\n")
+(out / "frames.bin").write_bytes(b"x" * 1000)
+if Path("GATE_SETUP").exists():
+    sys.exit(2)
+if Path("GATE_GARBLED").exists():
+    (out / "gate.json").write_text('["not", "a", "report"]')
+    sys.exit(3)
+fail = Path("GATE_FAIL").exists()
+steps = [{"name": "vchip asan edge-silence bucket", "status": "fail" if fail else "pass",
+          "detail": "exit 3:\\n[VCHIP] FAIL render_budget at 1234 ms" if fail else ""},
+         {"name": "renode nrf52840", "status": "pass", "detail": ""}]
+(out / "gate.json").write_text(json.dumps({"status": "fail" if fail else "pass", "steps": steps}))
+print("[GATE]", "FAIL" if fail else "PASS")
+sys.exit(3 if fail else 0)
+"""
+
+
+def test_build_without_a_gate_says_absent(client, service, remote, worker_env):
+    w = worker_env()
+    _, b = client.post_sha(remote.tip)
+    w.run_once()
+    view = client.req("GET", f"/v1/builds/{b['id']}")[1]
+    assert view["state"] == "done"
+    assert view["gate"] == {"status": "absent", "seconds": 0.0, "failed": []}
+
+
+def test_gate_runs_on_the_build_and_its_verdict_is_reported(
+    client, service, remote, worker_env, tmp_path
+):
+    new = remote.commit_file("tests/offchip/gate.py", GATE_PY, "gate")
+    remote.push()
+    w = worker_env()
+    _, b = client.post_sha(new)
+    w.run_once()
+    view = client.req("GET", f"/v1/builds/{b['id']}")[1]
+    assert view["state"] == "done", view
+    assert view["gate"]["status"] == "pass" and view["gate"]["failed"] == []
+    assert "off-chip gate pass" in view["log_tail"]
+    job = service.cfg.jobs / b["id"]
+    # The report and the step logs are kept with the job; the bulky outputs are not.
+    assert sorted(p.name for p in (job / "offchip").iterdir()) == ["gate.json", "renode.log"]
+    call = json.loads(next((tmp_path / "cache").glob("tc-*/tmp/offchip/call.json")).read_text())
+    out = str(tmp_path / "blinky-build-out")
+    assert call["argv"][call["argv"].index("--nrf") + 1] == f"{out}/nrf52840"
+    assert call["argv"][call["argv"].index("--s3") + 1] == f"{out}/esp32s3"
+    assert call["renode"] == str(tmp_path / "offchip" / "renode" / "renode")
+
+
+def test_gate_failure_keeps_the_build_and_says_what_failed(client, service, remote, worker_env):
+    remote.commit_file("tests/offchip/gate.py", GATE_PY, "gate")
+    new = remote.commit_file("GATE_FAIL", "1\n", "broken on purpose")
+    remote.push()
+    w = worker_env()
+    _, b = client.post_sha(new)
+    w.run_once()
+    view = client.req("GET", f"/v1/builds/{b['id']}")[1]
+    assert view["state"] == "done"  # the build is fine; the box refuses to flash it
+    assert view["gate"]["status"] == "fail"
+    assert view["gate"]["failed"] == [{"name": "vchip asan edge-silence bucket",
+                                       "detail": "exit 3:\n[VCHIP] FAIL render_budget at 1234 ms"}]
+    assert (service.cfg.jobs / b["id"] / "package" / "manifest.json").is_file()
+
+
+def test_gate_that_cannot_run_is_an_error_not_a_verdict(client, service, remote, worker_env):
+    remote.commit_file("tests/offchip/gate.py", GATE_PY, "gate")
+    new = remote.commit_file("GATE_SETUP", "1\n", "setup error")
+    remote.push()
+    w = worker_env()
+    _, b = client.post_sha(new)
+    w.run_once()
+    assert client.req("GET", f"/v1/builds/{b['id']}")[1]["gate"]["status"] == "error"
+
+
+def test_gate_without_the_tools_is_unavailable(client, service, remote, worker_env):
+    new = remote.commit_file("tests/offchip/gate.py", GATE_PY, "gate")
+    remote.push()
+    w = worker_env(tools=False)
+    _, b = client.post_sha(new)
+    w.run_once()
+    view = client.req("GET", f"/v1/builds/{b['id']}")[1]
+    assert view["state"] == "done"
+    assert view["gate"] == {"status": "unavailable", "seconds": 0.0, "failed": []}
+
+
+def test_gate_verdict_is_typed_on_the_way_out(service):
+    from blinky_build.jobs import JobStore
+
+    st = {"state": "done", "gate": {"status": "maybe", "seconds": "x",
+                                    "failed": [{"name": 1, "detail": "d" * 5000}, "junk"]}}
+    g = JobStore._gate_result(st)
+    assert g["status"] == "fail" and g["seconds"] is None
+    assert g["failed"] == [{"name": "1", "detail": "d" * 2000}]
+    assert JobStore._gate_result({"state": "building", "gate": {"status": "pass"}}) is None
+
+
+def test_gate_with_a_garbled_report_is_an_error(client, service, remote, worker_env):
+    remote.commit_file("tests/offchip/gate.py", GATE_PY, "gate")
+    new = remote.commit_file("GATE_GARBLED", "1\n", "garbled report")
+    remote.push()
+    w = worker_env()
+    _, b = client.post_sha(new)
+    w.run_once()
+    view = client.req("GET", f"/v1/builds/{b['id']}")[1]
+    assert view["state"] == "done" and view["gate"]["status"] == "error", view

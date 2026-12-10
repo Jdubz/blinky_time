@@ -69,6 +69,7 @@ class FakeService:
         self.shas: list[str] = []
         self.bench: list[bool] = []
         self.states = ["queued", "building", "done"]
+        self.gate: dict[str, Any] | None = {"status": "pass", "seconds": 61.0, "failed": []}
 
     def submit_sha(self, sha: str, bench: bool = False) -> dict[str, Any]:
         self.shas.append(sha)
@@ -96,6 +97,7 @@ class FakeService:
             "version": "b220-dev-abcdef01",
             "error": "compile error" if state == "failed" else None,
             "log_tail": "foo.cpp:1: error" if state == "failed" else "",
+            "gate": self.gate if state == "done" else None,
         }
 
 
@@ -529,6 +531,7 @@ def test_try_enters_dev_mode_builds_flashes_tests_and_reports(
     assert [ch["kind"] for ch in run[2]["checks"]] == ["info", "health", "validate"]
     report = out.split("== dev.py try ", 1)[1]
     assert "b220-dev-abcdef01" in report and "flash: ok" in report
+    assert "off-chip gate: pass in 61 s" in report
     assert "acfUs=7185, plpUs=589, heapPeak=9" in report  # the named timers first
     assert "drumF=0.71" in report and "verdict (health + asserts): PASSED" in report
     # Each validated track's detection latency, and the run's median (detection_latency).
@@ -1050,3 +1053,70 @@ def test_flash_sends_a_github_build_by_its_sha() -> None:
     assert dev.flash(box, f"gh-{SHA}", [DEV])["status"] == "ok"
     deploy = next(c for c in box.calls if c[1] == "/api/dev/deploy")
     assert deploy[2] == {"sha": SHA, "device_ids": [DEV]}
+
+
+TRY_ARGS = dict(
+    ref=None, wip=False, ota_bench_key=False, note=None, preempt=False, device=None,
+    health=None, tracks=None, pace=False, camera=False, info=False, hw=False,
+)  # fmt: skip
+
+
+def test_try_refuses_a_build_that_failed_the_offchip_gate(
+    repo: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    box, svc = Box("dev"), FakeService()
+    svc.gate = {
+        "status": "fail",
+        "seconds": 58.0,
+        "failed": [
+            {"name": "qemu esp32s3", "detail": "[QEMU] FAIL: boot 1: panic: Guru Meditation"}
+        ],
+    }
+    args = dev.main.__globals__["argparse"].Namespace(**TRY_ARGS)
+    with pytest.raises(dev.DevError) as e:
+        dev.cmd_try(args, box, svc, repo)
+    assert "failed the off-chip gate in 58 s: not flashing" in str(e.value)
+    assert "  qemu esp32s3:\n    [QEMU] FAIL: boot 1: panic: Guru Meditation" in str(e.value)
+    assert not any(c[1] == "/api/dev/deploy" for c in box.calls)  # nothing reached a chip
+
+
+@pytest.mark.parametrize(
+    ("gate", "said"),
+    [
+        (None, "off-chip gate: NOT RUN (no verdict on this build: built before the gate)"),
+        ({"status": "absent"}, "off-chip gate: NOT RUN (this commit has no tests/offchip/gate.py)"),
+        ({"status": "error", "seconds": 3}, "off-chip gate: NOT RUN (it could not run"),
+        (
+            {"status": "unavailable"},
+            "NOT RUN (the build service's worker image has no off-chip tools)",
+        ),
+    ],
+)
+def test_try_flashes_when_the_gate_did_not_run_and_says_so(
+    repo: Any, capsys: pytest.CaptureFixture[str], gate: Any, said: str
+) -> None:
+    box, svc = Box("dev"), FakeService()
+    svc.gate = gate
+    args = dev.main.__globals__["argparse"].Namespace(**TRY_ARGS)
+    assert dev.cmd_try(args, box, svc, repo) == 0
+    assert any(c[1] == "/api/dev/deploy" for c in box.calls)
+    assert said in capsys.readouterr().out.split("== dev.py try ", 1)[1]
+
+
+def test_github_builds_carry_the_gate_in_their_run() -> None:
+    assert dev.gate_line({"id": "gh-" + "a" * 40}).startswith("off-chip gate: passed")
+
+
+def test_flash_refuses_a_build_that_failed_the_offchip_gate(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    svc = FakeService()
+    svc.states = ["done"]
+    svc.gate = {"status": "fail", "seconds": 1.0, "failed": [{"name": "vchip", "detail": "x"}]}
+    monkeypatch.setattr(dev, "box_builds", lambda: svc)
+    box = Box("dev")
+    assert dev.main(["flash", "b9"], server=box) == 1
+    assert "failed the off-chip gate" in capsys.readouterr().out
+    assert not any(c[1] == "/api/dev/deploy" for c in box.calls)
+    svc.gate = {"status": "pass", "seconds": 1.0, "failed": []}
+    assert dev.main(["flash", "b9"], server=box) == 0

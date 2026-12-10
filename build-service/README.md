@@ -52,6 +52,8 @@ Two containers share one job volume. Neither has a docker socket.
 | `BLINKY_BUILD_MAX_BUNDLE_MB`, `BLINKY_BUILD_KEEP_JOBS` | api: 64, 200 |
 | `BLINKY_BUILD_TIMEOUT` | worker: seconds per step, 1800 |
 | `FIRMWARE_TOOLCHAIN_REF` | worker image build arg: a blinky-firmware commit on a branch |
+| `OFFCHIP_IMAGE` | worker image build arg: the off-chip gate's tools image, by digest (default in `docker/Dockerfile.worker`) |
+| `BLINKY_OFFCHIP` | worker: the off-chip tools, `/opt/offchip` (a build's `gate` verdict: [docs/DEV_LOOP.md](../docs/DEV_LOOP.md), section 1) |
 
 ## Running it
 

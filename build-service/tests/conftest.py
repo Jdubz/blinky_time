@@ -368,13 +368,20 @@ def worker_env(tmp_path, monkeypatch, remote):
     tc_file = tmp_path / "toolchain.json"
     tc_file.write_text(json.dumps({**fp, "id": toolchain.fingerprint_id(fp)}))
 
-    def make(tc=None):
+    # The off-chip image's layout (worker.Worker._gate): files only, the stub gate never runs them.
+    offchip = tmp_path / "offchip"
+    for rel in ("renode/renode", "qemu/bin/qemu-system-xtensa", "NRF52840.svd.gz",
+                "s140_nrf52_7.3.0_softdevice.hex"):
+        (offchip / rel).parent.mkdir(parents=True, exist_ok=True)
+        (offchip / rel).write_text("stub\n")
+
+    def make(tc=None, tools=True):
         if tc is not None:
             tc_file.write_text(json.dumps(tc))
         cfg = worker.Config(
             jobs=tmp_path / "jobs", cache=tmp_path / "cache", src=tmp_path / "src",
             toolchain_file=tc_file, output=tmp_path / "blinky-build-out", timeout=120,
-            home=tmp_path / "home",
+            home=tmp_path / "home", offchip=offchip if tools else tmp_path / "no-offchip",
         )
         return worker.Worker(cfg)
 
