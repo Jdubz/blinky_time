@@ -29,7 +29,7 @@ from blinky_server.api.deps import set_fleet
 from blinky_server.device.device import DeviceState
 from blinky_server.firmware import deploy_pipeline
 from blinky_server.paths import data_dir
-from blinky_server.testing import dev_run, hardware_checks, staging, workflows
+from blinky_server.testing import dev_run, hardware_checks, pattern_lock, staging, workflows
 from blinky_server.testing.audio_player import PlaybackResult
 from blinky_server.work import durable
 
@@ -71,6 +71,8 @@ class Protocol:
         effect(f"{self.dev} cmd {cmd}")
         if WORKFLOW.startswith("hardware-checks"):
             return hw_reply(self.dev, cmd)
+        if WORKFLOW == "pattern-lock":
+            return pl_reply(self.dev, cmd)
         if kill == "drain-setup" and cmd == "restore_runtime_settings" and not setup_drain:
             setup_drain = True  # SIGTERM in the middle of the session's device setup
             asyncio.get_running_loop().create_task(sigterm())
@@ -118,6 +120,9 @@ devices = {
     )
     for d in DEVICES
 }
+if WORKFLOW == "pattern-lock":  # the chips report their firmware (pattern_lock.firmware)
+    for d in devices.values():
+        d.version = "b300-dev-abababab"
 # Not the test box: no LED lifecycle here (tests/test_testbox_leds.py covers it).
 set_fleet(
     SimpleNamespace(
@@ -321,6 +326,44 @@ def hw_reply(dev: str, cmd: str) -> str:
     return "{}"
 
 
+pl_variant: dict[str, int] = {}
+
+
+def pl_reply(dev: str, cmd: str) -> str:
+    """The pattern lock measurement's commands: the variant is set, and json info reports it."""
+    words = cmd.split()
+    if words[:2] == ["set", "plvariant"]:
+        pl_variant[dev] = int(words[2])
+    if cmd == "restore_runtime_settings":
+        pl_variant[dev] = 0
+    if cmd == "json info":
+        return json.dumps({"version": STAGING_VERSION, "plVariant": pl_variant.get(dev, 0)})
+    return "{}"
+
+
+def fake_gh(*args: str) -> Any:
+    """pattern_lock's gh: the release exists after its first create; every call succeeds."""
+    effect("gh " + " ".join(a for a in args[:3]))
+    return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+pattern_lock._gh = fake_gh
+pattern_lock.discover_tracks = workflows.discover_tracks
+pattern_lock.load_track_manifest = lambda d: {t: {"seekOffset": 5} for t in TRACKS}
+pattern_lock.track_seconds = lambda t: 100.0
+workflows._serialize_raw_capture = lambda *a, **k: {"music": {"t": [], "fields": {}}}
+PL_REQ = {
+    "sha": "ab" * 20,
+    "device_ids": DEVICES,
+    "track_dir": "/fake",
+    "track_names": TRACKS,
+    "variants": [0, 3],
+    "runs": 1,
+    "min_s": 90.0,
+    "publish": True,
+}
+
+
 class FakeCamera:
     """camera_lights.py's replies for a grid whose every LED works."""
 
@@ -452,6 +495,8 @@ async def main() -> None:
             wid = await durable.submit(hardware_checks.hardware_checks, HW_REQ)
         elif WORKFLOW == "hardware-checks-s3":
             wid = await durable.submit(hardware_checks.hardware_checks, HW_S3_REQ)
+        elif WORKFLOW == "pattern-lock":
+            wid = await durable.submit(pattern_lock.pattern_lock, PL_REQ)
         elif WORKFLOW == "capture-nn":
             wid = await durable.submit(workflows.capture_nn, "dev-a", 1000.0, str(out / "c.jsonl"))
         else:

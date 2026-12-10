@@ -107,6 +107,30 @@ class HardwareChecksRequest(BaseModel):
         return self
 
 
+class PatternLockRequest(BaseModel):
+    sha: str = Field(
+        ..., pattern=r"^[0-9a-f]{40}$", description="The staging commit whose build is measured."
+    )
+    device_ids: list[str] = Field(..., min_length=1, description="Explicit TEST device IDs.")
+    track_dir: str = Field(..., description="The validation corpus (corpus/edm)")
+    track_names: list[str] | None = Field(
+        None, description="Default: every complete human drum review (drums_human)"
+    )
+    variants: list[int] = Field([0, 1, 2, 3], min_length=1, description="set plvariant N")
+    runs: int = Field(2, ge=1, le=10)
+    min_s: float = Field(90.0, ge=10.0, description="A run's least length (s)")
+    publish: bool = Field(True, description="Captures to blinky_time's release; CI scores them")
+
+    @model_validator(mode="after")
+    def _variants(self) -> PatternLockRequest:
+        from ..testing.pattern_lock import VARIANTS
+
+        bad = sorted(set(self.variants) - set(VARIANTS))
+        if bad or len(set(self.variants)) != len(self.variants):
+            raise ValueError(f"variants must be distinct, of {sorted(VARIANTS)}: {self.variants}")
+        return self
+
+
 class ParamSweepRequest(BaseModel):
     device_ids: list[str] = Field(..., min_length=1)
     param_name: str = Field(..., min_length=1)
@@ -275,6 +299,28 @@ async def hardware_checks(body: HardwareChecksRequest) -> dict[str, Any]:
             "runner": body.runner or ("pr" if body.source != "staging" else "staging"),
         }
         return await _submit(wf, req)
+
+
+@router.post("/pattern-lock", dependencies=[Depends(require_api_key)])
+async def pattern_lock(body: PatternLockRequest) -> dict[str, Any]:
+    """The pattern lock signal measured on the box's chips (testing/pattern_lock.py): every
+    complete review under each variant, ``runs`` times, each run's raw capture published for
+    blinky-firmware's CI scorer. It yields to the hardware runners before every run and puts
+    the staging build of ``sha`` back on a chip that runs anything else. The box only (--staging).
+    Returns a job_id; poll /test/jobs/{id}."""
+    from ..firmware import deploy_pipeline
+    from ..testing.pattern_lock import pattern_lock as wf
+
+    if not get_fleet().staging_enabled:
+        raise HTTPException(
+            403, "the pattern lock measurement runs on the test box only (--staging)"
+        )
+    try:
+        devices = deploy_pipeline.resolve_targets(get_fleet(), body.device_ids)
+        deploy_pipeline.require_test_devices(get_fleet(), devices)
+    except deploy_pipeline.DeployError as e:
+        raise HTTPException(400, str(e)) from e
+    return await _submit(wf, {**body.model_dump(), "device_ids": [d.id for d in devices]})
 
 
 @router.delete("/hardware-checks/{job_id}", dependencies=[Depends(require_api_key)])
