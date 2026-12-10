@@ -383,15 +383,18 @@ async def _deploy_active() -> bool:
     """Whether a deploy hasn't finished (running, or held for a restart). With no store
     there can be none, and ``_submit`` then refuses the new one with a 503 anyway."""
     from ..firmware.fleet_workflows import FLEET_JOBS
+    from ..testing import pattern_lock
     from ..testing.workflows import TEST_JOBS
 
     if not durable.launched():
         return False
     # Every job that flashes devices: the fleet deploys, and the staging suite (#349) and the
     # hardware checks (testing/hardware_checks.py), which deploy and then measure the chips, so
-    # they hold them until they finish.
+    # they hold them until they finish. The pattern lock measurement (hours long, yielding between
+    # runs) only while its deploy runs.
     return bool(
-        await jobs.active(FLEET_JOBS, "deploy")
+        pattern_lock.deploying()
+        or await jobs.active(FLEET_JOBS, "deploy")
         or await jobs.active(FLEET_JOBS, "deploy-staging")
         or await jobs.active(FLEET_JOBS, "deploy-dev")
         or await jobs.active(TEST_JOBS, "staging")

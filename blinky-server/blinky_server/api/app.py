@@ -66,6 +66,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from ..spark import workflows as _spark  # noqa: F401  (registers separate and train)
     from ..testing import dev_run as _dev_run  # noqa: F401  (registers the dev targeted checks)
     from ..testing import hardware_checks as _hw  # noqa: F401  (registers the hardware checks)
+    from ..testing import pattern_lock as _pl  # noqa: F401  (registers the pattern lock measurement)
     from ..testing import staging as _staging  # noqa: F401  (registers the staging suite)
     from ..testing import workflows  # noqa: F401  (registers the test workflows)
     from ..work import durable

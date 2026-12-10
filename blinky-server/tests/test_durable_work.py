@@ -245,6 +245,8 @@ def test_a_schema_bump_retires_unfinished_workflows_loudly(tmp_path: Path) -> No
         "hardware-checks",
         # The box's ESP32-S3 in the same run, judged like the nRF52840.
         "hardware-checks-s3",
+        # The box's pattern lock measurement: a run per unit, each published.
+        "pattern-lock",
     ],
 )
 def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow: str) -> None:
@@ -305,6 +307,18 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
                     (c["phase"], c["name"], c["device"], c["result"]) for c in res["checks"]
                 ],
             }
+        if workflow == "pattern-lock":  # each unit once, published; the job id differs
+            assert res["status"] == "ok" and res["scoring"].get("dispatched"), res
+            # every unit's raw captures are its own files (the variants of one run don't share)
+            raw = [r for u in res["units"] for r in u["raw"]]
+            assert raw and len(set(raw)) == len(raw), raw
+            res = {
+                "version": res["version"],
+                "units": [
+                    (u["track"], u["variant"], u["run"], u["played"], u["publish"].get("asset"))
+                    for u in res["units"]
+                ],
+            }
         if workflow == "dev-run":  # likewise: the verdict, the checks and what each played
             assert res["passed"] is True, res
             res = {
@@ -337,6 +351,7 @@ RESTART_TESTS = {
     "test.dev-run": "test_durable_work.py::test_every_test_job_resumes_after_a_crash_mid_unit",
     "test.hardware-checks": "test_durable_work.py::"
     "test_every_test_job_resumes_after_a_crash_mid_unit",
+    "test.pattern-lock": "test_durable_work.py::test_every_test_job_resumes_after_a_crash_mid_unit",
     "fleet.flash": "test_durable_flash.py::test_killed_before_the_bytes_land_reflashes_that_device_only",
     "fleet.deploy": "test_durable_flash.py::test_a_deploy_cut_off_mid_flash_resumes_with_that_device",
     "fleet.deploy-staging": "test_durable_flash.py::"

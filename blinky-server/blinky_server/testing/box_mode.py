@@ -139,12 +139,25 @@ async def _active_suites() -> list[str]:
     return [job for kind in SUITES for job in await jobs.active(TEST_JOBS, kind)]
 
 
+def _recording() -> list[str]:
+    """Jobs that aren't suites but have a unit recording the chips now (the pattern lock
+    measurement, testing/pattern_lock.py): a switch to dev waits for the unit, never cancels it
+    (the job yields to dev mode between units)."""
+    from . import pattern_lock
+
+    return pattern_lock.recording()
+
+
+async def _holding() -> list[str]:
+    return await _active_suites() + _recording()
+
+
 async def current() -> dict[str, Any]:
     """The mode, after completing a switch to dev whose suite has ended."""
     st = _state()
     sw = st["switching"]
     # The same switch, still pending after the await: a PUT meanwhile may have called it off.
-    if sw and not await _active_suites() and st["switching"] is sw:
+    if sw and not await _holding() and st["switching"] is sw:
         st.update(mode="dev", since=time.time(), switching=None)
         _save(st)
         log.info("box mode: dev (the hardware test it waited for has ended)")
@@ -212,6 +225,7 @@ async def set_mode(mode: str, note: str | None = None, preempt: bool = False) ->
                 held = [i for i in st["waiting"].get(runner, []) if i.get("sha") != sha]
                 st["waiting"][runner] = [*held, {"sha": sha, "since": now, "preempted": True}]
         suites = []
+    suites = suites + _recording()  # a unit in flight ends first, preempt or not
     st["note"] = note
     if suites:
         st["switching"] = {"to": "dev", "requested_at": now, "waiting_for": suites}

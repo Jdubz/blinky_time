@@ -330,6 +330,26 @@ The result on the head: `success` "hardware checks passed: …" if every check p
 - `pr_queue.py --retest PR` queues the PR's head again (a flake that ended in a verdict). State: `pr_queue.py --status` (`~/.local/share/blinky-server/pr-queue.json`); log: `journalctl -u blinky-pr-queue`. Config: `build.env` ("Build service client" above); without it, heads are built on GitHub.
 - **Required:** `Hardware test (PR)` is a required status on blinky-firmware's `staging` ruleset (since 2026-11-26). Fork PRs, firmware-neutral PRs and PRs whose firmware images are identical to a passed base get a `success` without a run, so they still merge; drafts get nothing until they're ready.
 
+## Pattern lock measurement
+
+The pattern lock signal (blinky-firmware plan 4.27, #443) is judged on the real chips: "the local test doesn't measure the true success of the algorithm. only the real chip does that" (owner, 2026-12-09). The host harness only screens. `POST /api/test/pattern-lock {sha, device_ids, track_dir}` (API key, `--staging` only; `blinky_server/testing/pattern_lock.py`) measures it. One durable job:
+
+- **What it plays:** every complete human drum review (`drums_human/*.drums.json` with `complete: true`) under each variant of the signal (`variants`, default 0–3: K, K_freeze, K_hold, K_snare, set with the firmware's runtime `set plvariant N`), `runs` times (default 2), on every chip at once.
+- **A run** goes from the track's manifest seek offset to the end of the track, and is at least 90 s long (`min_s`): where less is left after the seek, the start moves back. That is 1856 s of audio per pass on the 18 reviews of 2026-12-09.
+- **Each run is its own unit:** a test session (`restore_runtime_settings`, `set plvariant N`, streaming, the chips lit only for the run), a check that every chip's `json info` reports that `plVariant`, then `restore_runtime_settings` again.
+- **Order:** pass-major (every track and variant once, then again), with the variants rotated per track.
+- **The firmware:** the staging build of `sha` on every chip. It is deployed before the first run, and again whenever a chip runs anything else (the PR queue flashes PR heads between runs). The 60 s between resets is kept.
+- **Sharing the box:** before each run the job yields, checking again every minute in a durable sleep. It yields to:
+  - dev mode;
+  - an unfinished hardware test, staging suite, dev run or deploy;
+  - a runner's waiting item that is ready;
+  - any item of the staging runner (its quality suite and the stable proposals' runs).
+
+  A runner's item waits at most for the run in flight: one track, up to about 4.5 min with setup.
+- **Runtime:** about 4.1 h of audio for 4 variants × 2 runs, plus about 20 s of setup and syncs per run (144 runs), so about 5 h without yields.
+- **Where the captures go:** each run's raw captures (which carry every "m" object: `music`, "Recorded" above) go, as one gzipped JSON per run, to the prerelease `chip-pl-<job id>` of this repository. Chip ids are replaced by platforms there. After the last run the job dispatches blinky-firmware's `chip-pattern-lock.yml` with that release, which scores them in CI (the box has no numpy).
+  - A failed upload or dispatch is logged and recorded in the job's result, never a failed job. The captures stay in `test-raw/<job id>/` for a month, one file per unit and chip (`<track>-<n>-<chip>.json`, n the asset's NNN), listed in the unit's `raw`.
+
 ## Dev loop
 
 A firmware change can be built, flashed to the box's test chip and checked in a few minutes, before any push or CI (design: [DEV_LOOP.md](DEV_LOOP.md)). From a blinky-firmware checkout on the box (or `--repo PATH`):

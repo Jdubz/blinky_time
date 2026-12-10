@@ -1,0 +1,533 @@
+"""The pattern lock signal measured on the box's chips (blinky-firmware#443, its plan 4.27).
+
+The owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only
+the real chip does that." The host harness screens; this job makes the deciding measurement.
+
+One durable job (``POST /api/test/pattern-lock``) plays each of the corpus's complete drum
+reviews (``drums_human/*.drums.json`` with ``complete: true``) under each variant of the signal
+(the firmware's runtime ``set plvariant N``: 0 K, 1 K_freeze, 2 K_hold, 3 K_snare) ``runs``
+times on every chip at once (one speaker: both chips hear each playback), and keeps each run's
+raw capture, which carries every music-stream "m" object (test_session.SessionData). Nothing is
+scored here: the box has no numpy and stays light. Each run's capture is published for CI, which
+scores it with blinky-firmware's pattern lock scorer (its ``chip-pattern-lock.yml``).
+
+**A run** plays one track from its manifest seek offset to the end of the track, at least
+MIN_SECONDS of it: where less than that is left after the seek, the start moves back to
+``duration - MIN_SECONDS`` (or 0), and the run's capture records the seek it used. The fold
+needs about 13 s to fill and the lock 3 hits, so 35 s windows (the quality suite's) are too
+short. Each run is a unit: its own test session (the audio lock, ``restore_runtime_settings``
+then ``set plvariant N``, streaming, the chips lit), then ``restore_runtime_settings`` again,
+so the variant never outlives its run.
+
+**Order.** Pass-major: every (track, variant) once, then again for each further run, the
+variants' order rotated per track. A partial job is then a whole pass, or most of one.
+
+**The firmware.** Before each unit, every chip must run the build of ``sha`` (a staging commit
+whose staging build exists). A chip on anything else (the PR queue's hardware checks flash PR
+heads between units) gets that build again through the staging deploy pipeline
+(``deploy_pipeline.run_deploy`` with ``staging_sha``: test chips only, the single flash path),
+after the firmware's 60 s between resets.
+
+**Sharing the box.** The job must never hold up the hardware runners (scripts/testbox/
+staging.py, pr_queue.py). Before each unit it yields (``turn``): while the box is in dev mode or
+switching to it, while a hardware test, a staging suite, a dev run or a deploy is unfinished, or
+while a runner reports a waiting item that is ready (a built PR or staging head), or any item of
+the staging runner (its quality suite and stable-proposal runs are submittable whenever
+reported), as long as that runner still reports (REPORT_STALE_S). It checks again every
+YIELD_POLL_S, in a durable sleep. The longest a runner's item can wait for this job is the unit
+in flight: one run, at most one track (91-263 s on the 18 reviews of 2026-12-09) plus its setup.
+
+**Publishing.** Each unit's captures go, as one gzipped JSON, to the GitHub release
+``chip-pl-<job id>`` of blinky_time (a prerelease made on the first upload; RELEASE_REPO),
+with every chip id replaced by its platform (the repository is public and chip ids stay off it,
+docs/TEST_BOX.md). After the last unit the job dispatches the scorer
+(``gh workflow run chip-pattern-lock.yml`` in blinky-firmware with the release's tag). A failed
+upload or dispatch is logged and recorded in the result (``publish``), never a failed job: the
+captures stay in the server's data dir (``test-raw/<job id>/``, kept a month).
+
+**The variant is checked.** After each session's setup the job reads ``plVariant`` from every
+chip's ``json info``; a chip that doesn't report the requested variant (firmware without the
+signal, or a refused command) ends the job with an error rather than measuring K four times.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import logging
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from blinky_scoring.track_discovery import discover_tracks, load_track_manifest
+from dbos import DBOS
+
+from ..paths import data_dir
+from ..work import durable, jobs
+from . import box_mode
+from .workflows import _connected, _fleet, reserve, session, track_seconds, validation_run
+
+log = logging.getLogger(__name__)
+
+VARIANTS = {0: "K", 1: "K_freeze", 2: "K_hold", 3: "K_snare"}  # PatternLockSignal::Variant
+MIN_SECONDS = 90.0  # a run's least length (the fold's ~13 s fill, then the lock's 3 hits)
+YIELD_POLL_S = 60.0  # how often a yielding job looks again
+REPORT_STALE_S = 10 * 60  # a runner silent this long has stopped (scripts/testbox/staging.py)
+# Unfinished jobs that use the chips: the job waits for each before its next unit.
+BUSY_TEST_KINDS = ("hardware-checks", "staging", "dev-run")
+RELEASE_REPO = "Jdubz/blinky_time"
+SCORER_REPO = "Jdubz/blinky-firmware"
+SCORER_WORKFLOW = "chip-pattern-lock.yml"
+SCHEMA = "chip-pattern-lock/1"
+GH_TIMEOUT_S = 300
+
+
+def complete_reviews(track_dir: str) -> list[str]:
+    """The tracks whose human drum review is complete (``drums_human/<track>.drums.json`` with
+    ``complete: true``: blinky-firmware's drum_errors_study.reviewed reads the same flag)."""
+    out = []
+    for f in sorted((Path(track_dir) / "drums_human").glob("*.drums.json")):
+        try:
+            if json.loads(f.read_text()).get("complete") is True:
+                out.append(f.name.removesuffix(".drums.json"))
+        except (OSError, ValueError) as e:
+            log.warning("pattern lock: %s unreadable (%s); left out", f, e)
+    return out
+
+
+def run_window(duration_s: float, seek_s: float, min_s: float = MIN_SECONDS) -> tuple[float, float]:
+    """(start s, length s) of a run: from the seek offset to the end of the track, at least
+    ``min_s`` (the start moves back where less is left; the whole track if it is shorter)."""
+    start = max(0.0, min(float(seek_s), float(duration_s) - min_s))
+    return start, float(duration_s) - start
+
+
+def unit_order(tracks: list[str], variants: list[int], runs: int) -> list[dict[str, Any]]:
+    """Pass-major: every (track, variant) once per run, the variants rotated per track."""
+    out = []
+    for run in range(1, runs + 1):
+        for i, t in enumerate(tracks):
+            k = i % len(variants)
+            for v in variants[k:] + variants[:k]:
+                out.append({"track": t, "variant": v, "run": run})
+    return out
+
+
+@durable.step
+async def plan(req: dict[str, Any]) -> dict[str, Any]:
+    """The chips connected now and every unit, fixed for the whole job."""
+    try:
+        devices = [d.id for d in await _connected(req["device_ids"])]
+    except RuntimeError as e:
+        return {"error": str(e)}
+    names = req.get("track_names") or complete_reviews(req["track_dir"])
+    by_name = {t["name"]: t for t in discover_tracks(req["track_dir"])}
+    missing = sorted(set(names) - set(by_name))
+    if missing:
+        return {"error": f"tracks not in {req['track_dir']}: {missing}"}
+    if not names:
+        return {"error": f"no complete reviews under {req['track_dir']}/drums_human"}
+    manifest = load_track_manifest(req["track_dir"])
+    tracks: dict[str, dict[str, Any]] = {}
+    for name in names:
+        t = dict(by_name[name])
+        dur = track_seconds(t)
+        start, length = run_window(dur, manifest.get(name, {}).get("seekOffset", 0), req["min_s"])
+        tracks[name] = {
+            **t,
+            "seek": start,
+            "duration_ms": round(length * 1000),
+            "manifest_seek": manifest.get(name, {}).get("seekOffset", 0),
+            "track_s": dur,
+        }
+    units = unit_order(names, list(req["variants"]), int(req["runs"]))
+    return {"devices": devices, "tracks": tracks, "units": units}
+
+
+async def _busy() -> str | None:
+    """Why the job waits before its next unit, or None (the module's "Sharing the box")."""
+    from ..api.routes_firmware import _deploy_active
+    from .workflows import TEST_JOBS
+
+    if box_mode.holds_queue():
+        return "the box is in dev mode (or switching to it)"
+    now = time.time()
+    for w in box_mode.waiting():
+        at = w.get("reported_at")
+        if at is None or now - float(at) > REPORT_STALE_S:
+            continue
+        if w.get("ready") or w.get("runner") == "staging":
+            return f"{w.get('runner')} waits: {w.get('what') or str(w.get('sha'))[:12]}"
+    for kind in BUSY_TEST_KINDS:
+        if await jobs.active(TEST_JOBS, kind):
+            return f"a {kind} job runs"
+    if await _deploy_active():
+        return "a deploy runs"
+    return None
+
+
+@durable.step
+async def busy() -> str | None:
+    return await _busy()
+
+
+async def turn(label: str) -> None:
+    """Wait until the box is free for this job's next unit (a step per look, a durable sleep
+    between them, so a restart resumes the wait)."""
+    while (why := await busy()) is not None:
+        jobs.report(None, f"yielding before {label}: {why}")
+        await DBOS.sleep_async(YIELD_POLL_S)
+
+
+def _versions(device_ids: list[str]) -> dict[str, str | None]:
+    fleet = _fleet()
+    return {i: getattr(fleet.get_device(i), "version", None) for i in device_ids}
+
+
+# The chips this job is reflashing (its deploy is running): routes_firmware._deploy_active counts
+# them, so GET /api/box/mode says busy and the runners skip a pass instead of counting a chip
+# missing while it reboots. Held only through the deploy: the job's own yield check (busy) reads
+# _deploy_active too, and never runs during it.
+_deploying: set[str] = set()
+
+
+def deploying() -> bool:
+    return bool(_deploying)
+
+
+@durable.step
+async def need_firmware(sha: str, device_ids: list[str], want: str | None) -> dict[str, Any]:
+    """Whether the chips need the build of ``sha``: ``want`` is its version once known (None
+    before the first deploy). {version} when every chip runs it, else {deploy, have, wait}: the
+    seconds until the firmware's 60 s between resets (CLAUDE.md) allows the flash."""
+    from ..api.routes_dev import reset_wait
+
+    have = _versions(device_ids)
+    if want is not None and all(v == want for v in have.values()):
+        return {"version": want}
+    devices = await _connected(device_ids)
+    wait = max((reset_wait(d) for d in devices), default=0.0)
+    return {"deploy": True, "have": sorted(set(map(str, have.values()))), "wait": wait}
+
+
+async def firmware(sha: str, device_ids: list[str], want: str | None) -> dict[str, Any]:
+    """Every chip on the build of ``sha`` (the workflow body's: run_deploy's flash stage runs
+    one step per chip, never inside another step, as staging.py runs it). Returns {version,
+    deployed} or {error}. Check-then-act, so a repeat after a crash deploys only if still
+    needed."""
+    from ..api.routes_firmware import _store_staging_hex
+    from ..firmware import deploy_pipeline
+    from ..firmware.fleet_workflows import flash_devices
+
+    need = await need_firmware(sha, device_ids, want)
+    if "deploy" not in need:
+        return {"version": need["version"], "deployed": False}
+    if need["wait"] > 0:
+        jobs.report(None, f"waiting {need['wait']:.0f} s: a chip reset less than 60 s ago")
+        await DBOS.sleep_async(need["wait"])
+    jobs.report(None, f"deploying the staging build of {sha[:12]} (chips on {need['have']})")
+    _deploying.update(device_ids)
+    try:
+        res = await deploy_pipeline.run_deploy(
+            _fleet(),
+            jobs.Progress(),
+            release_tag=None,
+            device_ids=device_ids,
+            download_dir=data_dir() / "staging-download",
+            store_firmware=_store_staging_hex,
+            flash=flash_devices,
+            staging_sha=sha,
+        )
+    finally:
+        _deploying.difference_update(device_ids)
+    if res.get("status") != "ok":
+        return {"error": f"deploy failed at {res.get('failed_step')}: {res.get('error') or res}"}
+    return {"version": res["version"], "deployed": True}
+
+
+@durable.step
+async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
+    """Every chip's ``plVariant`` from ``json info``: {chip: variant or None} and ``ok``."""
+    from ..device.protocol import json_object_from
+
+    got: dict[str, Any] = {}
+    for d in await _connected(device_ids):
+        try:
+            info, _ = json_object_from(await d.protocol.send_command("json info"), "version")
+            got[d.id[:12]] = info.get("plVariant")
+        except (ValueError, TimeoutError, ConnectionError) as e:
+            log.warning("pattern lock: json info on %s failed: %s", d.id[:12], e)
+            got[d.id[:12]] = None
+    return {"got": got, "ok": bool(got) and all(v == want for v in got.values())}
+
+
+@durable.step
+async def restore(device_ids: list[str]) -> None:
+    """Runtime settings back to defaults after a run: the variant (runtime only) included."""
+    for d in await _connected(device_ids):
+        try:
+            await d.protocol.send_command("restore_runtime_settings")
+        except Exception as e:  # the next unit's session restores again before its run
+            log.warning("pattern lock: restore on %s failed: %s", d.id[:12], e)
+
+
+def _platforms(device_ids: list[str]) -> dict[str, str]:
+    """Chip id -> its public name: its platform, numbered when two share one."""
+    fleet = _fleet()
+    plats = [str(getattr(fleet.get_device(i), "platform", None) or "chip") for i in device_ids]
+    out: dict[str, str] = {}
+    for i, p in zip(device_ids, plats, strict=True):
+        out[i] = (
+            p
+            if plats.count(p) == 1
+            else f"{p}-{len([x for x in out.values() if x.startswith(p)]) + 1}"
+        )
+    return out
+
+
+def scrub(obj: Any, names: dict[str, str]) -> Any:
+    """``obj`` with every chip id (and its 12-character prefix, the scores' key) replaced by its
+    public name, in keys and in strings."""
+    subs = sorted(
+        ((k, v) for i, v in names.items() for k in (i, i[:12])), key=lambda kv: -len(kv[0])
+    )
+
+    def s(x: str) -> str:
+        for k, v in subs:
+            x = x.replace(k, v)
+        return x
+
+    if isinstance(obj, dict):
+        return {s(k) if isinstance(k, str) else k: scrub(v, names) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [scrub(v, names) for v in obj]
+    if isinstance(obj, str):
+        return s(obj)
+    return obj
+
+
+def release_tag(job_id: str) -> str:
+    return f"chip-pl-{job_id}"
+
+
+def asset_name(n: int, unit: dict[str, Any]) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", unit["track"])
+    return f"{n:03d}-{safe}-v{unit['variant']}-r{unit['run']}.json.gz"
+
+
+def _gh(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT_S, check=False
+    )
+
+
+def _ensure_release(tag: str, notes: str) -> str | None:
+    """The job's prerelease (made if missing); an error string, or None."""
+    if _gh("release", "view", tag, "-R", RELEASE_REPO, "--json", "tagName").returncode == 0:
+        return None
+    r = _gh(
+        "release", "create", tag, "-R", RELEASE_REPO, "--prerelease", "--latest=false",
+        "--title", f"Chip pattern lock captures {tag.removeprefix('chip-pl-')}", "--notes", notes,
+    )  # fmt: skip
+    return (
+        None if r.returncode == 0 else f"gh release create: {(r.stderr or r.stdout).strip()[-500:]}"
+    )
+
+
+def bundle(
+    meta: dict[str, Any], result: dict[str, Any] | None, names: dict[str, str]
+) -> dict[str, Any]:
+    """One unit's published record: what ran, and per chip (by public name) its raw capture and
+    its drum score summary (the lag it was scored at)."""
+    out: dict[str, Any] = {
+        "schema": SCHEMA,
+        **{k: v for k, v in meta.items() if k != "device_ids"},
+        "chips": {},
+    }
+    if result is None:
+        out["failed"] = "playback failed"
+        return out
+    raws = {}
+    for short, path in (result.get("raw_capture_path") or {}).items():
+        raws[short] = json.loads(Path(path).read_text())
+    for dev, name in names.items():
+        short = dev[:12]
+        if short not in raws:
+            continue
+        out["chips"][name] = {
+            "capture": raws[short],
+            "score": (result.get("scores") or {}).get(short),
+        }
+    out["audio_start"] = result.get("audio_start")
+    scrubbed: dict[str, Any] = scrub(out, names)
+    return scrubbed
+
+
+@durable.step
+async def publish(
+    job_id: str, n: int, meta: dict[str, Any], result: dict[str, Any] | None
+) -> dict[str, Any]:
+    """One unit's captures to the job's release (gzipped JSON). {asset} or {error}."""
+    names = _platforms(meta["device_ids"])
+    tag = release_tag(job_id)
+    name = asset_name(n, meta["unit"])
+    data = gzip.compress(json.dumps(bundle(meta, result, names)).encode(), compresslevel=6)
+    err = await asyncio.to_thread(
+        _ensure_release,
+        tag,
+        "Raw captures of the box's pattern lock measurement (blinky-server "
+        "testing/pattern_lock.py), scored in CI by blinky-firmware's chip-pattern-lock.yml.",
+    )
+    if err:
+        log.warning("pattern lock: %s not published: %s", name, err)
+        return {"error": err}
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / name
+        path.write_bytes(data)
+        r = await asyncio.to_thread(
+            _gh, "release", "upload", tag, str(path), "-R", RELEASE_REPO, "--clobber"
+        )
+    if r.returncode != 0:
+        err = f"gh release upload: {(r.stderr or r.stdout).strip()[-500:]}"
+        log.warning("pattern lock: %s not published: %s", name, err)
+        return {"error": err}
+    return {"asset": name, "bytes": len(data)}
+
+
+@durable.step
+async def dispatch(job_id: str) -> dict[str, Any]:
+    """The scorer, in blinky-firmware's CI, on the job's release."""
+    tag = release_tag(job_id)
+    r = await asyncio.to_thread(
+        _gh, "workflow", "run", SCORER_WORKFLOW, "-R", SCORER_REPO, "-f", f"release={tag}"
+    )
+    if r.returncode != 0:
+        err = f"gh workflow run: {(r.stderr or r.stdout).strip()[-500:]}"
+        log.warning("pattern lock: scorer not dispatched: %s", err)
+        return {"error": err}
+    return {"dispatched": f"{SCORER_REPO} {SCORER_WORKFLOW} release={tag}"}
+
+
+def _meta(
+    req: dict[str, Any], p: dict[str, Any], unit: dict[str, Any], version: str | None
+) -> dict[str, Any]:
+    t = p["tracks"][unit["track"]]
+    return {
+        "job": str(DBOS.workflow_id),
+        "sha": req["sha"],
+        "version": version,
+        "unit": unit,
+        "variant_name": VARIANTS.get(unit["variant"]),
+        "seek_s": t["seek"],
+        "manifest_seek_s": t["manifest_seek"],
+        "duration_ms": t["duration_ms"],
+        "track_s": t["track_s"],
+        "device_ids": list(p["devices"]),
+    }
+
+
+# The jobs with a unit recording now (box_mode: a switch to dev waits for the unit to end, so a
+# dev deploy can't reflash a chip mid-run; it never cancels the job, which yields between units).
+_recording: set[str] = set()
+
+
+def recording() -> list[str]:
+    return sorted(_recording)
+
+
+@durable.step
+async def held() -> bool:
+    """The box went to dev (or is switching) since the unit's turn: give the unit back."""
+    return box_mode.holds_queue()
+
+
+async def _unit(
+    req: dict[str, Any], p: dict[str, Any], n: int, unit: dict[str, Any], version: str | None
+) -> dict[str, Any]:
+    """One run of one track, variant and repeat: {version, result} (result None: the playback
+    failed), {held} (the box went to dev after the turn: nothing ran), or {error}."""
+    job_id = str(DBOS.workflow_id)
+    devices = p["devices"]
+    result: dict[str, Any] | None = None
+    async with reserve(devices):
+        # Marked first, then checked: a switch to dev before the mark is seen here, one after it
+        # waits in ``switching`` for this unit (box_mode._holding).
+        _recording.add(job_id)
+        try:
+            if await held():
+                return {"held": True}
+            fw = await firmware(req["sha"], devices, version)
+            if "error" in fw:
+                return {"error": fw["error"]}
+            version = fw["version"]
+            track = p["tracks"][unit["track"]]
+            async with session(
+                devices,
+                [f"set plvariant {unit['variant']}"],
+                reserved=True,
+                purpose="the pattern lock measurement",
+            ):
+                v = await variant(devices, unit["variant"])
+                if v["ok"]:
+                    # Run number n, the unit's (its asset's NNN): the raw capture's file name
+                    # (test-raw/<job>/<track>-<n>-<chip>.json) is then the unit's own, where
+                    # unit["run"] repeats across the variants and each would replace the last.
+                    result = await validation_run(
+                        devices, track, n, track["duration_ms"], 0.0, True
+                    )
+            await restore(devices)
+        finally:
+            _recording.discard(job_id)
+    if not v["ok"]:
+        return {
+            "error": f"plVariant {v['got']} after set plvariant {unit['variant']}: "
+            f"does {version} carry the pattern lock signal (blinky-firmware#443)?"
+        }
+    return {"version": version, "result": result}
+
+
+@durable.workflow("test.pattern-lock")
+async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
+    """req: sha, device_ids, track_dir, track_names (None: every complete review), variants,
+    runs, min_s, publish (True; False keeps the captures on the box only)."""
+    p = await plan(req)
+    if "error" in p:
+        return {"status": "error", "message": p["error"]}
+    job_id = str(DBOS.workflow_id)
+    units = p["units"]
+    version: str | None = None
+    done: list[dict[str, Any]] = []
+    for n, unit in enumerate(units, 1):
+        label = f"{unit['track']} {VARIANTS.get(unit['variant'])} run {unit['run']}"
+        while True:
+            await turn(f"{n}/{len(units)} ({label})")
+            jobs.report(100 * (n - 1) // len(units), f"{n}/{len(units)}: {label}")
+            r = await _unit(req, p, n, unit, version)
+            if "held" not in r:
+                break
+        if "error" in r:
+            return {"status": "error", "message": r["error"], "units": done}
+        version, result = r["version"], r["result"]
+        entry: dict[str, Any] = {
+            **unit,
+            "played": result is not None,
+            "raw": sorted(((result or {}).get("raw_capture_path") or {}).values()),
+        }
+        if req.get("publish", True):
+            entry["publish"] = await publish(job_id, n, _meta(req, p, unit, version), result)
+        done.append(entry)
+    out: dict[str, Any] = {
+        "status": "ok",
+        "sha": req["sha"],
+        "version": version,
+        "units": done,
+        "release": f"{RELEASE_REPO} {release_tag(job_id)}" if req.get("publish", True) else None,
+    }
+    if req.get("publish", True):
+        out["scoring"] = await dispatch(job_id)
+    jobs.report(100, "done")
+    return out

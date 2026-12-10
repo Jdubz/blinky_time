@@ -531,6 +531,32 @@ async def test_preempt_cancels_the_suite_and_queues_its_commit(
     ]
 
 
+async def test_a_switch_waits_for_a_pattern_lock_unit_and_never_cancels_it(
+    suites: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pattern lock measurement (hours, yielding between units) isn't a suite: a switch
+    to dev, preempting or not, waits for the unit recording now (a dev deploy would reset a
+    chip mid-run) and cancels nothing; the job then yields to dev before its next unit."""
+    from dbos import DBOS
+
+    from blinky_server.testing import pattern_lock
+
+    cancelled: list[str] = []
+
+    async def cancel(job: str) -> None:
+        cancelled.append(job)
+
+    monkeypatch.setattr(DBOS, "cancel_workflow_async", cancel)
+    monkeypatch.setattr(pattern_lock, "_recording", {"pl-job"})
+    st = await box_mode.set_mode("dev", preempt=True)
+    assert st["mode"] == "queue" and st["switching"]["waiting_for"] == ["pl-job"]
+    assert cancelled == [] and await pattern_lock.held.__wrapped__() is True
+    assert (await box_mode.current())["mode"] == "queue"  # the unit still records
+    pattern_lock._recording.clear()
+    st = await box_mode.current()
+    assert st["mode"] == "dev" and st["switching"] is None
+
+
 def test_the_queue_is_each_runners_list_oldest_first() -> None:
     box_mode.set_waiting("staging", [{"sha": "a" * 40, "since": 20.0}])
     st = box_mode.set_waiting("pr", [{"sha": "b" * 40, "since": 10.0}])

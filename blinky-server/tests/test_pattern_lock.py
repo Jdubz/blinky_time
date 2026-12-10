@@ -1,0 +1,281 @@
+"""The box's pattern lock measurement (testing/pattern_lock.py): its plan, its turn-taking with
+the hardware runners, what it publishes, and its route. The workflow's restart is in
+test_durable_work.py (``pattern-lock``)."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import time
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+
+from blinky_server.api import routes_testing
+from blinky_server.api.app import create_app
+from blinky_server.api.deps import require_api_key, set_fleet
+from blinky_server.testing import box_mode, pattern_lock
+
+from .test_deploy_pipeline import FakeDevice, FakeFleet
+
+SHA = "ab" * 20
+
+
+def test_the_tracks_are_the_complete_reviews(tmp_path: Path) -> None:
+    d = tmp_path / "drums_human"
+    d.mkdir()
+    (d / "a.drums.json").write_text(json.dumps({"complete": True}))
+    (d / "b.drums.json").write_text(json.dumps({"complete": False}))
+    (d / "c.drums.json").write_text(json.dumps({}))
+    (d / "d.drums.json").write_text("{broken")  # left out, loudly, not a failed job
+    (d / "e.drums.json").write_text(json.dumps({"complete": True}))
+    assert pattern_lock.complete_reviews(str(tmp_path)) == ["a", "e"]
+
+
+@pytest.mark.parametrize(
+    ("duration", "seek", "want"),
+    [
+        (154.4, 0, (0.0, 154.4)),  # from the seek to the end
+        (142.7, 44, (44.0, 98.7)),
+        (263.4, 214, (173.4, 90.0)),  # 49 s left after the seek: the start moves back
+        (91.2, 0, (0.0, 91.2)),
+        (60.0, 30, (0.0, 60.0)),  # shorter than 90 s: the whole track
+    ],
+)
+def test_a_run_is_the_rest_of_the_track_and_at_least_90_s(
+    duration: float, seek: float, want: tuple[float, float]
+) -> None:
+    start, length = pattern_lock.run_window(duration, seek)
+    assert (round(start, 3), round(length, 3)) == want
+
+
+def test_units_are_pass_major_with_the_variants_rotated() -> None:
+    units = pattern_lock.unit_order(["a", "b", "c"], [0, 1, 2, 3], 2)
+    assert len(units) == 3 * 4 * 2
+    first = [(u["track"], u["variant"]) for u in units[:12]]
+    assert first[:4] == [("a", 0), ("a", 1), ("a", 2), ("a", 3)]
+    assert first[4:8] == [("b", 1), ("b", 2), ("b", 3), ("b", 0)]
+    assert first[8:] == [("c", 2), ("c", 3), ("c", 0), ("c", 1)]
+    assert {u["run"] for u in units[:12]} == {1} and {u["run"] for u in units[12:]} == {2}
+    # every (track, variant, run) exactly once
+    assert len({(u["track"], u["variant"], u["run"]) for u in units}) == len(units)
+
+
+# -- turn-taking ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def quiet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """No job running, no deploy: what _busy reads besides the box mode."""
+    state: dict[str, Any] = {"active": set(), "deploy": False}
+
+    async def active(family: Any, kind: str) -> list[str]:
+        return ["job"] if kind in state["active"] else []
+
+    async def deploy_active() -> bool:
+        return bool(state["deploy"])
+
+    from blinky_server.api import routes_firmware
+
+    monkeypatch.setattr(pattern_lock.jobs, "active", active)
+    monkeypatch.setattr(routes_firmware, "_deploy_active", deploy_active)
+    return state
+
+
+async def test_it_runs_when_the_box_is_free(quiet: dict[str, Any]) -> None:
+    assert await pattern_lock._busy() is None
+
+
+async def test_it_yields_to_dev_mode(
+    quiet: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(box_mode, "holds_queue", lambda: True)
+    assert "dev mode" in str(await pattern_lock._busy())
+
+
+async def test_it_yields_to_a_ready_pr_head_not_to_one_still_building(
+    quiet: dict[str, Any],
+) -> None:
+    box_mode.set_waiting("pr", [{"sha": "c" * 40, "since": 1.0, "what": "PR #443"}])
+    assert await pattern_lock._busy() is None  # building: the box is free meanwhile
+    box_mode.set_waiting("pr", [{"sha": "c" * 40, "since": 1.0, "what": "PR #443", "ready": True}])
+    assert "PR #443" in str(await pattern_lock._busy())
+    box_mode.set_waiting("pr", [])
+
+
+async def test_it_yields_to_any_staging_item(quiet: dict[str, Any]) -> None:
+    """The quality suite and the stable proposals' runs are never "ready" (a PR head never waits
+    for them) but they are submittable whenever reported: this job waits for them too."""
+    what = "staging quality suite (non-blocking)"
+    box_mode.set_waiting("staging", [{"sha": "d" * 40, "since": 1.0, "what": what}])
+    assert what in str(await pattern_lock._busy())
+    box_mode.set_waiting("staging", [])
+
+
+async def test_a_stopped_runner_holds_nothing(quiet: dict[str, Any]) -> None:
+    box_mode.set_waiting("pr", [{"sha": "c" * 40, "since": 1.0, "ready": True}])
+    box_mode._reported_at["pr"] = time.time() - pattern_lock.REPORT_STALE_S - 1
+    assert await pattern_lock._busy() is None
+    box_mode.set_waiting("pr", [])
+
+
+@pytest.mark.parametrize("kind", pattern_lock.BUSY_TEST_KINDS)
+async def test_it_waits_for_a_job_using_the_chips(quiet: dict[str, Any], kind: str) -> None:
+    quiet["active"].add(kind)
+    assert kind in str(await pattern_lock._busy())
+
+
+async def test_it_waits_for_a_deploy(quiet: dict[str, Any]) -> None:
+    quiet["deploy"] = True
+    assert "deploy" in str(await pattern_lock._busy())
+
+
+async def test_its_deploy_tells_the_runners_the_box_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /api/box/mode's busy (routes_firmware._deploy_active) while the job reflashes the
+    chips, and not while it measures (hours: the runners must keep their turns)."""
+    from blinky_server.api import routes_firmware
+    from blinky_server.work import durable
+
+    async def none(family: Any, kind: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(durable, "launched", lambda: True)
+    monkeypatch.setattr(routes_firmware.jobs, "active", none)
+    assert await routes_firmware._deploy_active() is False
+    monkeypatch.setattr(pattern_lock, "_deploying", {"chip"})
+    assert await routes_firmware._deploy_active() is True
+
+
+# -- what it publishes ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def chips() -> Any:
+    fleet = FakeFleet(
+        [
+            FakeDevice("87DE9B58C90AFE2D", platform="nrf52840"),
+            FakeDevice("90:70:69:11:F8:10", platform="esp32s3"),
+        ]
+    )
+    set_fleet(fleet)  # type: ignore[arg-type]
+    yield fleet
+    set_fleet(None)  # type: ignore[arg-type]
+
+
+def test_chip_ids_become_platforms_everywhere(chips: Any, tmp_path: Path) -> None:
+    """The release is public: no chip id in a key or a string, the 12-character prefix (the
+    scores' key) included."""
+    ids = ["87DE9B58C90AFE2D", "90:70:69:11:F8:10"]
+    raws = {}
+    for i in ids:
+        p = tmp_path / f"{i[:12].replace(':', '_')}.json"
+        p.write_text(json.dumps({"music": {"t": [0.0], "fields": {"plk": [1]}}, "note": f"on {i}"}))
+        raws[i[:12]] = str(p)
+    result = {
+        "raw_capture_path": raws,
+        "scores": {i[:12]: {"drums": {"lagMs": 230}, "who": i[:12]} for i in ids},
+        "audio_start": {"lag_ms": 230},
+    }
+    meta = {"job": "j1", "unit": {"track": "t", "variant": 1, "run": 2}, "device_ids": ids}
+    out = pattern_lock.bundle(meta, result, pattern_lock._platforms(ids))
+    text = json.dumps(out)
+    assert all(i not in text and i[:12] not in text for i in ids), text
+    assert set(out["chips"]) == {"nrf52840", "esp32s3"}
+    assert out["chips"]["esp32s3"]["capture"]["note"] == "on esp32s3"
+    assert out["chips"]["nrf52840"]["score"]["drums"]["lagMs"] == 230
+    assert out["schema"] == pattern_lock.SCHEMA and "device_ids" not in out
+    assert out["unit"] == {"track": "t", "variant": 1, "run": 2}
+
+
+def test_two_chips_of_one_platform_are_numbered(chips: Any) -> None:
+    chips.devices["90:70:69:11:F8:10"].platform = "nrf52840"
+    names = pattern_lock._platforms(["87DE9B58C90AFE2D", "90:70:69:11:F8:10"])
+    assert sorted(names.values()) == ["nrf52840-1", "nrf52840-2"]
+
+
+def test_a_failed_playback_is_published_as_failed(chips: Any) -> None:
+    meta = {"job": "j1", "unit": {"track": "t", "variant": 0, "run": 1}, "device_ids": []}
+    out = pattern_lock.bundle(meta, None, {})
+    assert out["failed"] == "playback failed" and out["chips"] == {}
+
+
+async def test_publish_uploads_one_gzipped_asset_to_the_jobs_release(
+    chips: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    uploaded: dict[str, Any] = {}
+
+    def gh(*args: str) -> Any:
+        calls.append(args)
+        if args[:2] == ("release", "upload"):
+            uploaded[Path(args[3]).name] = json.loads(gzip.decompress(Path(args[3]).read_bytes()))
+        rc = 1 if args[:2] == ("release", "view") else 0  # not made yet: created
+        return type("R", (), {"returncode": rc, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(pattern_lock, "_gh", gh)
+    meta = {
+        "job": "j1",
+        "unit": {"track": "trance-party", "variant": 2, "run": 1},
+        "device_ids": ["87DE9B58C90AFE2D"],
+    }
+    res = await pattern_lock.publish.__wrapped__("j1", 7, meta, None)  # type: ignore[attr-defined]
+    assert res["asset"] == "007-trance-party-v2-r1.json.gz"
+    assert [c[:2] for c in calls] == [
+        ("release", "view"),
+        ("release", "create"),
+        ("release", "upload"),
+    ]
+    assert calls[1][2] == "chip-pl-j1" and "--prerelease" in calls[1]
+    assert uploaded[res["asset"]]["unit"]["variant"] == 2
+
+
+# -- the route -----------------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def box() -> AsyncGenerator[tuple[AsyncClient, FakeFleet, list[Any]], None]:
+    fleet = FakeFleet([FakeDevice("grid"), FakeDevice("s3", platform="esp32s3")])
+    set_fleet(fleet)  # type: ignore[arg-type]
+    app = create_app()
+    app.dependency_overrides[require_api_key] = lambda: None
+    got: list[Any] = []
+
+    async def submit(fn: Any, *args: Any) -> dict[str, Any]:
+        got.append((fn.__name__, *args))
+        return {"job_id": "job-9", "status": "submitted"}
+
+    old = routes_testing._submit
+    routes_testing._submit = submit  # type: ignore[assignment]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:  # type: ignore[arg-type]
+        yield c, fleet, got
+    routes_testing._submit = old  # type: ignore[assignment]
+    set_fleet(None)  # type: ignore[arg-type]
+
+
+async def test_the_route_submits_with_the_defaults(box: Any) -> None:
+    c, _, got = box
+    body = {"sha": SHA, "device_ids": ["grid", "s3"], "track_dir": "/tmp"}
+    r = await c.post("/api/test/pattern-lock", json=body)
+    assert r.status_code == 200 and r.json()["job_id"] == "job-9"
+    name, req = got[0]
+    assert name == "pattern_lock"
+    assert req["variants"] == [0, 1, 2, 3] and req["runs"] == 2 and req["min_s"] == 90.0
+    assert req["publish"] is True and req["device_ids"] == ["grid", "s3"]
+
+
+async def test_the_route_is_the_box_only_and_checks_its_request(box: Any) -> None:
+    c, fleet, got = box
+    body = {"sha": SHA, "device_ids": ["grid"], "track_dir": "/tmp"}
+    for bad in ({"variants": [0, 4]}, {"variants": [1, 1]}, {"runs": 0}, {"sha": "abc"}):
+        assert (await c.post("/api/test/pattern-lock", json={**body, **bad})).status_code == 422
+    r = await c.post("/api/test/pattern-lock", json={**body, "device_ids": ["nope"]})
+    assert r.status_code == 400
+    fleet.staging_enabled = False
+    assert (await c.post("/api/test/pattern-lock", json=body)).status_code == 403
+    assert got == []
