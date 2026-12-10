@@ -224,6 +224,40 @@ def test_kick_evidence_fields_pass_when_streamed_and_in_range_or_absent() -> Non
     assert row is not None and "kcf" in row and row["kcf"] is None and "kpd" in row
 
 
+PL_OK = {"plk": 1, "plc": [14, 16], "pln": 12.5, "plm": 2}
+
+
+@pytest.mark.parametrize(
+    ("rs", "why"),
+    [
+        ({**PL_OK, "plk": 2}, "a lock state other than 0 or 1"),
+        ({**PL_OK, "plc": [17, 16]}, "more hits than outcomes"),
+        ({**PL_OK, "plc": [3, 17]}, "a history longer than 16"),
+        ({**PL_OK, "plc": 14}, "the history not a pair"),
+        ({**PL_OK, "pln": -1.0}, "a next hit in the past"),
+        ({**PL_OK, "plm": 17}, "more predicted hits than the peaks kept"),
+        ({**PL_OK, "pln": None}, "nothing ever predicted in the groove"),
+        (
+            {"plk": 1, "plc": [1, 1], "pln": 3.0},
+            "one of the signal's fields missing while the others stream",
+        ),
+    ],
+)
+def test_pattern_lock_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], why: str) -> None:
+    """The pattern lock signal's fields (blinky-firmware plan 4.27): checked when streamed."""
+    assert _verdicts(hw_synth.response(rs=rs))["rhythm signals"] == hc.NO, why
+
+
+def test_pattern_lock_fields_pass_when_streamed_and_in_range_or_absent() -> None:
+    assert _verdicts(hw_synth.response(rs=PL_OK))["rhythm signals"] == hc.YES
+    assert (
+        _verdicts(hw_synth.response(rs={**PL_OK, "plk": 0, "plc": [0, 0]}))["rhythm signals"]
+        == hc.YES
+    )
+    row = hc._row({"m": {"ts": 1000, "plk": 0, "plc": [0, 0], "pln": None, "plm": 0}}, 0.0)
+    assert row is not None and row["plc"] == [0, 0] and "pln" in row and row["pln"] is None
+
+
 def test_a_null_field_is_kept_on_its_row_and_an_absent_one_is_not() -> None:
     data = {"m": {"ts": 1000, "lp": None, "rp": 0.5}, "a": {"l": 0.1}}
     row = hc._row(data, 0.0)
