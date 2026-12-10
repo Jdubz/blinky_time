@@ -150,6 +150,12 @@ def main():
     assert r["esp32s3"], f"no ESP32-S3 image in the package: {names}"  # every target is built
     say(f"  verified {r['manifest']['version']}: {names} ({cold}s)")
     summary += [f"- SHA path: `{r['manifest']['version']}`, verified, **{cold}s** (cold cache)"]
+    # The off-chip gate ran in the worker's sandbox (no network) with the image's tools: a commit
+    # that has the gate passes it (staging is green), one from before it says absent.
+    gate = v.get("gate") or {}
+    assert gate.get("status") in ("pass", "absent"), f"off-chip gate: {gate}"
+    say(f"  off-chip gate: {gate['status']} ({gate.get('seconds')}s)")
+    summary += [f"- off-chip gate: {gate['status']} ({gate.get('seconds')}s)"]
 
     if args.staging_artifact:
         theirs = json.loads((Path(args.staging_artifact) / "manifest.json").read_text())
