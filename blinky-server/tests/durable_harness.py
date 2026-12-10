@@ -221,6 +221,8 @@ async def fake_deploy(*a: Any, **k: Any) -> dict[str, Any]:
     if k.get("release_tag"):  # the stable release (the stable proposals' baseline)
         effect(f"deploy release {k['release_tag']}")
         return {**out, "steps": {"store": {}}}  # the stable path records no flash time
+    if WORKFLOW == "pattern-lock":  # the runners see the box busy while it reflashes the chips
+        assert pattern_lock.deploying(), "the pattern lock deploy isn't marked active"
     effect(f"deploy {k['staging_sha'][:8]}")
     return out
 

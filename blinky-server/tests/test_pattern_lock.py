@@ -134,6 +134,24 @@ async def test_it_waits_for_a_deploy(quiet: dict[str, Any]) -> None:
     assert "deploy" in str(await pattern_lock._busy())
 
 
+async def test_its_deploy_tells_the_runners_the_box_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /api/box/mode's busy (routes_firmware._deploy_active) while the job reflashes the
+    chips, and not while it measures (hours: the runners must keep their turns)."""
+    from blinky_server.api import routes_firmware
+    from blinky_server.work import durable
+
+    async def none(family: Any, kind: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(durable, "launched", lambda: True)
+    monkeypatch.setattr(routes_firmware.jobs, "active", none)
+    assert await routes_firmware._deploy_active() is False
+    monkeypatch.setattr(pattern_lock, "_deploying", {"chip"})
+    assert await routes_firmware._deploy_active() is True
+
+
 # -- what it publishes ---------------------------------------------------------------------------
 
 

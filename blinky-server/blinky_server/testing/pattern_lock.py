@@ -188,42 +188,62 @@ def _versions(device_ids: list[str]) -> dict[str, str | None]:
     return {i: getattr(fleet.get_device(i), "version", None) for i in device_ids}
 
 
-async def _deploy(sha: str, device_ids: list[str]) -> dict[str, Any]:
+# The chips this job is reflashing (its deploy is running): routes_firmware._deploy_active counts
+# them, so GET /api/box/mode says busy and the runners skip a pass instead of counting a chip
+# missing while it reboots. Held only through the deploy: the job's own yield check (busy) reads
+# _deploy_active too, and never runs during it.
+_deploying: set[str] = set()
+
+
+def deploying() -> bool:
+    return bool(_deploying)
+
+
+@durable.step
+async def need_firmware(sha: str, device_ids: list[str], want: str | None) -> dict[str, Any]:
+    """Whether the chips need the build of ``sha``: ``want`` is its version once known (None
+    before the first deploy). {version} when every chip runs it, else {deploy, have, wait}: the
+    seconds until the firmware's 60 s between resets (CLAUDE.md) allows the flash."""
     from ..api.routes_dev import reset_wait
+
+    have = _versions(device_ids)
+    if want is not None and all(v == want for v in have.values()):
+        return {"version": want}
+    devices = await _connected(device_ids)
+    wait = max((reset_wait(d) for d in devices), default=0.0)
+    return {"deploy": True, "have": sorted(set(map(str, have.values()))), "wait": wait}
+
+
+async def firmware(sha: str, device_ids: list[str], want: str | None) -> dict[str, Any]:
+    """Every chip on the build of ``sha`` (the workflow body's: run_deploy's flash stage runs
+    one step per chip, never inside another step, as staging.py runs it). Returns {version,
+    deployed} or {error}. Check-then-act, so a repeat after a crash deploys only if still
+    needed."""
     from ..api.routes_firmware import _store_staging_hex
     from ..firmware import deploy_pipeline
     from ..firmware.fleet_workflows import flash_devices
 
-    devices = await _connected(device_ids)
-    wait = max((reset_wait(d) for d in devices), default=0.0)
-    if wait > 0:  # the firmware's 60 s between resets (CLAUDE.md)
-        jobs.report(None, f"waiting {wait:.0f} s: a chip reset less than 60 s ago")
-        await asyncio.sleep(wait)
-    return await deploy_pipeline.run_deploy(
-        _fleet(),
-        jobs.Progress(),
-        release_tag=None,
-        device_ids=device_ids,
-        download_dir=data_dir() / "staging-download",
-        store_firmware=_store_staging_hex,
-        flash=flash_devices,
-        staging_sha=sha,
-    )
-
-
-@durable.step
-async def firmware(sha: str, device_ids: list[str], want: str | None) -> dict[str, Any]:
-    """Every chip on the build of ``sha``: ``want`` is its version once known (None before the
-    first deploy). Deploys when any chip runs something else; returns {version, deployed} or
-    {error}. Check-then-act, so a repeat after a crash deploys only if still needed."""
-    have = _versions(device_ids)
-    if want is not None and all(v == want for v in have.values()):
-        return {"version": want, "deployed": False}
-    jobs.report(
-        None,
-        f"deploying the staging build of {sha[:12]} (chips on {sorted(set(map(str, have.values())))})",
-    )
-    res = await _deploy(sha, device_ids)
+    need = await need_firmware(sha, device_ids, want)
+    if "deploy" not in need:
+        return {"version": need["version"], "deployed": False}
+    if need["wait"] > 0:
+        jobs.report(None, f"waiting {need['wait']:.0f} s: a chip reset less than 60 s ago")
+        await DBOS.sleep_async(need["wait"])
+    jobs.report(None, f"deploying the staging build of {sha[:12]} (chips on {need['have']})")
+    _deploying.update(device_ids)
+    try:
+        res = await deploy_pipeline.run_deploy(
+            _fleet(),
+            jobs.Progress(),
+            release_tag=None,
+            device_ids=device_ids,
+            download_dir=data_dir() / "staging-download",
+            store_firmware=_store_staging_hex,
+            flash=flash_devices,
+            staging_sha=sha,
+        )
+    finally:
+        _deploying.difference_update(device_ids)
     if res.get("status") != "ok":
         return {"error": f"deploy failed at {res.get('failed_step')}: {res.get('error') or res}"}
     return {"version": res["version"], "deployed": True}
