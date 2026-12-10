@@ -42,6 +42,8 @@ LOG_TAIL_LINES = 60
 MAX_JSON = 1 << 20
 MAX_PACKAGE_FILE = 64 << 20
 CONCLUSIONS = ("success", "failure")
+GATE_STATES = ("pass", "fail", "error", "absent", "unavailable")  # worker.Worker._gate
+GATE_DETAIL_CHARS = 2000
 STEP_OUTCOMES = ("provided", "success", "failure", "skipped")
 MAX_STEPS = 100
 
@@ -202,12 +204,37 @@ class JobStore:
         kind = self.kind(meta)
         if kind == BUILD_BENCH:
             out["ota_bench_key"] = True
+        if not kind.startswith("check:"):
+            out["gate"] = self._gate_result(st)
         if kind.startswith("check:"):
             out.pop("version")
             out["check"] = kind.split(":", 1)[1]
             out["corpus"] = meta.get("corpus")
             out.update(self._check_result(st))
         return out
+
+    @staticmethod
+    def _gate_result(st):
+        """A build's off-chip gate verdict (worker.Worker._gate) from status.json: typed and
+        capped, as the worker wrote it while the commit's code ran. None: no verdict (not done,
+        or a build from before the gate)."""
+        g = st.get("gate")
+        if st["state"] != "done" or not isinstance(g, dict):
+            return None
+        status = g.get("status")
+        secs = g.get("seconds")
+        failed = []
+        raw = g.get("failed")
+        for f in raw[:MAX_STEPS] if isinstance(raw, list) else []:
+            if isinstance(f, dict):
+                failed.append({"name": str(f.get("name", ""))[:200],
+                               "detail": str(f.get("detail", ""))[-GATE_DETAIL_CHARS:]})
+        return {
+            # Anything unrecognised is a failure: the verdict comes from the commit's own code.
+            "status": status if status in GATE_STATES else "fail",
+            "seconds": round(float(secs), 1) if isinstance(secs, (int, float)) else None,
+            "failed": failed,
+        }
 
     @staticmethod
     def _check_result(st):

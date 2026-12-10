@@ -5,6 +5,14 @@
 # toolchain pin differs fails with "toolchain mismatch: rebuild the worker image".
 #
 #   docker build -f docker/Dockerfile.worker --build-arg FIRMWARE_TOOLCHAIN_REF=<sha> .
+#
+# The off-chip gate's tools (blinky-firmware tests/offchip/docker/Dockerfile: Renode, Espressif's
+# QEMU, the nRF52840 SVD, the S140 hex) come from its GHCR image, by digest: /opt/offchip, which
+# blinky_build/worker.py hands to the commit's tests/offchip/gate.py after each build. A new tools
+# image reaches the worker by a PR that moves this digest.
+ARG OFFCHIP_IMAGE=ghcr.io/jdubz/blinky-offchip@sha256:@OFFCHIP_DIGEST@
+FROM ${OFFCHIP_IMAGE} AS offchip
+
 FROM python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1
 
 # = tools/firmware_toolchain.json arduino_cli; the checksum is from the release's
@@ -18,10 +26,13 @@ ARG FIRMWARE_TOOLCHAIN_REF
 
 # g++: the host compiler the checks' tracker harness builds with (blinky_build/checks.py). The
 # NN harness pins CXX=g++-13, which bookworm lacks: that check is refused as "the image doesn't
-# have" it until the base moves (docs/DEV_LOOP.md, section 1).
+# have" it until the base moves (docs/DEV_LOOP.md, section 1). The libraries after it are
+# Espressif QEMU's (the off-chip gate), the same list as the off-chip image installs.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git patch g++ \
+        libglib2.0-0 libpixman-1-0 libgcrypt20 libslirp0 libsdl2-2.0-0 zlib1g \
  && rm -rf /var/lib/apt/lists/*
+COPY --from=offchip /opt/offchip /opt/offchip
 
 RUN curl -fsSL -o /tmp/arduino-cli.tgz \
         "https://github.com/arduino/arduino-cli/releases/download/v${ARDUINO_CLI_VERSION}/arduino-cli_${ARDUINO_CLI_VERSION}_Linux_64bit.tar.gz" \
@@ -83,7 +94,8 @@ ENV PYTHONPATH=/opt/blinky/app \
     BLINKY_BUILD_JOBS=/jobs \
     BLINKY_BUILD_CACHE=/cache \
     BLINKY_BUILD_SRC=/opt/blinky/src \
-    BLINKY_BUILD_TOOLCHAIN=/opt/blinky/toolchain.json
+    BLINKY_BUILD_TOOLCHAIN=/opt/blinky/toolchain.json \
+    BLINKY_OFFCHIP=/opt/offchip
 
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "blinky_build.worker"]

@@ -9,7 +9,12 @@ target of the commit (tools/build_targets.py list: the nRF52840 and the ESP32-S3
   the Version.h check
 and writes package/ (manifest.json and every target's artifacts: blinky-things-b<N>.hex, .uf2,
 -esp32s3.bin, -esp32s3.app.bin), build.log, compile-<id>.log and status.json back into the
-job.
+job. Then the commit's off-chip gate (blinky-firmware tests/offchip/gate.py: the virtual chip
+and both images in emulators, with the tools the image copies from the off-chip image) runs on
+what was just built; its verdict is status.json's ``gate`` (pass | fail | error, or absent: a
+commit from before the gate; unavailable: an image without the tools) and its report and logs
+are offchip/ in the job. The gate never fails the build: the box's dev loop reads the verdict
+and refuses to flash a build that failed it (blinky_time docs/DEV_LOOP.md).
 
 A check job (kind ``check:<job>``, checks.py) runs one heavy job of the commit's own
 .github/workflows/pr-validation.yml instead, step for step, in the same persistent checkout
@@ -35,6 +40,8 @@ Configuration (environment):
   BLINKY_BUILD_OUTPUT     where scripts/build.sh writes, one directory per target
                           (default /tmp/blinky-build)
   BLINKY_BUILD_TIMEOUT    seconds per step (default 1800)
+  BLINKY_OFFCHIP          the off-chip gate's tools (default /opt/offchip; the off-chip image's
+                          layout: renode/, qemu/, NRF52840.svd.gz, the S140 hex)
 """
 
 import importlib.metadata
@@ -54,6 +61,9 @@ from .gitutil import SAFE_CONFIG, safe_env
 from .jobs import BUILD_BENCH, JobStore
 
 HEARTBEAT_S = 10
+GATE_SCRIPT = "tests/offchip/gate.py"
+GATE_TIMEOUT_S = 20 * 60
+GATE_DETAIL_CHARS = 1500
 TARGET_ID_RE = re.compile(r"^[a-z0-9]+$")  # tools/build_targets.py's ID_RE
 
 
@@ -68,15 +78,21 @@ class BuildFailed(Exception):
 
 class StepFailed(BuildFailed):
     """A command exited non-zero or timed out: for a build, the build failed; for a check,
-    its verdict (a timeout fails a job on GitHub too)."""
+    its verdict (a timeout fails a job on GitHub too). ``rc``: the exit code (None: timed out)."""
+
+    def __init__(self, msg, rc=None):
+        super().__init__(msg)
+        self.rc = rc
 
 
 class Config:
-    def __init__(self, jobs, cache, src, toolchain_file, output, timeout, poll=1.0, home=None):
+    def __init__(self, jobs, cache, src, toolchain_file, output, timeout, poll=1.0, home=None,
+                 offchip="/opt/offchip"):
         self.jobs, self.cache, self.src = Path(jobs), Path(cache), Path(src)
         self.toolchain_file, self.output = Path(toolchain_file), Path(output)
         self.timeout, self.poll = timeout, poll
         self.home = Path(home) if home else Path(os.environ.get("HOME", "/tmp"))
+        self.offchip = Path(offchip)
 
     @classmethod
     def from_env(cls, env=None):
@@ -89,6 +105,7 @@ class Config:
             output=env.get("BLINKY_BUILD_OUTPUT", "/tmp/blinky-build"),
             timeout=int(env.get("BLINKY_BUILD_TIMEOUT", "1800")),
             poll=float(env.get("BLINKY_BUILD_POLL", "1.0")),
+            offchip=env.get("BLINKY_OFFCHIP", "/opt/offchip"),
         )
 
 
@@ -182,9 +199,10 @@ class Worker:
         t0 = time.monotonic()
         self.store.set_status(job_id, state="building", started_at=time.time())
         log(f"{job_id}: building {sha[:12]}")
+        gate = None
         with open(d / "build.log", "a", encoding="utf-8") as logf:
             try:
-                version = self._build(d, sha, logf, bench)
+                version, gate = self._build(d, sha, logf, bench)
             except BuildFailed as e:
                 err, version = str(e), None
             except Exception as e:  # noqa: BLE001 - every failure ends the job, with a reason
@@ -195,16 +213,16 @@ class Worker:
             if err:
                 logf.write(f"\n=== FAILED after {dur}s: {err}\n")
             else:
-                logf.write(f"\n=== done in {dur}s: {version}\n")
+                logf.write(f"\n=== done in {dur}s: {version}, off-chip gate {gate['status']}\n")
         shutil.rmtree(d / "src", ignore_errors=True)
         if err:
             self.store.set_status(job_id, state="failed", error=err, finished_at=time.time(),
                                   duration_s=dur)
             log(f"{job_id}: failed after {dur}s: {err}")
         else:
-            self.store.set_status(job_id, state="done", version=version, error=None,
+            self.store.set_status(job_id, state="done", version=version, error=None, gate=gate,
                                   finished_at=time.time(), duration_s=dur)
-            log(f"{job_id}: done in {dur}s: {version}")
+            log(f"{job_id}: done in {dur}s: {version}, off-chip gate {gate['status']}")
 
     # ----------------------------------------------------------------- check ---
 
@@ -383,7 +401,7 @@ class Worker:
         logf.write(f"=== {what}: exit {rc} in {time.monotonic() - t0:.1f}s\n")
         logf.flush()
         if rc != 0:
-            raise StepFailed(f"{what} failed (exit {rc}); see the log")
+            raise StepFailed(f"{what} failed (exit {rc}); see the log", rc)
 
     def _build(self, d, sha, logf, bench=False):
         logf.write(f"=== job {d.name}: {sha}\n")
@@ -468,7 +486,65 @@ class Worker:
             raise BuildFailed(f"Version.h does not carry {version}")
         shutil.rmtree(d / "package", ignore_errors=True)
         os.replace(partial, d / "package")
-        return version
+        return version, self._gate(d, dirs, env, tmp, logf)
+
+    def _gate(self, d, dirs, env, tmp, logf):
+        """The commit's off-chip gate on the images just built: {status, seconds, failed}.
+        status: pass | fail | error (it couldn't run as asked: a setup error or a timeout) |
+        absent (the commit has no gate) | unavailable (this image has no tools). Its report
+        (gate.json) and every step's log go to offchip/ in the job; the bulky outputs (frames,
+        transcripts) stay in the cache's tmp."""
+        if not (self.cfg.src / GATE_SCRIPT).is_file():
+            logf.write(f"\n=== off-chip gate: absent (no {GATE_SCRIPT} in this commit)\n")
+            return {"status": "absent", "seconds": 0.0, "failed": []}
+        tools = {
+            "RENODE": self.cfg.offchip / "renode" / "renode",
+            "QEMU_XTENSA": self.cfg.offchip / "qemu" / "bin" / "qemu-system-xtensa",
+            "RENODE_NRF52840_SVD": self.cfg.offchip / "NRF52840.svd.gz",
+            "OFFCHIP_SOFTDEVICE": self.cfg.offchip / "s140_nrf52_7.3.0_softdevice.hex",
+        }
+        missing = [str(p) for p in tools.values() if not p.is_file()]
+        if missing:
+            logf.write(f"\n=== off-chip gate: unavailable (no {', '.join(missing)})\n")
+            return {"status": "unavailable", "seconds": 0.0, "failed": []}
+        work = tmp / "offchip"
+        shutil.rmtree(work, ignore_errors=True)
+        cmd = [sys.executable, GATE_SCRIPT, "--out", work]
+        for t, flag in (("nrf52840", "--nrf"), ("esp32s3", "--s3")):
+            if t in dirs:
+                cmd += [flag, dirs[t]]
+            else:
+                cmd += ["--skip", "renode" if t == "nrf52840" else "qemu"]
+        t0 = time.monotonic()
+        try:
+            self._run(logf, cmd, {**env, **{k: str(v) for k, v in tools.items()}},
+                      "off-chip gate", timeout=GATE_TIMEOUT_S)
+            rc_status = "pass"
+        except StepFailed as e:
+            rc_status = "fail" if e.rc == 3 else "error"  # gate.py: 3 failed, 2 setup error
+        secs = round(time.monotonic() - t0, 1)
+        failed = []
+        keep = d / "offchip"
+        shutil.rmtree(keep, ignore_errors=True)
+        keep.mkdir()
+        try:
+            report = json.loads((work / "gate.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            report = None
+            if rc_status != "error":
+                rc_status = "error"  # a verdict without its report is no verdict
+        if report:
+            shutil.copyfile(work / "gate.json", keep / "gate.json")
+            for s in report.get("steps", []):
+                if s.get("status") in ("fail", "error"):
+                    failed.append({"name": str(s.get("name"))[:200],
+                                   "detail": str(s.get("detail", ""))[-GATE_DETAIL_CHARS:]})
+        for p in list(work.glob("*.log")) + list(work.glob("vchip/*.log")):
+            shutil.copyfile(p, keep / p.name)
+        lines = [f"=== off-chip gate: {rc_status} in {secs}s"]
+        lines += [f"    {f['name']}: {(f['detail'].splitlines() or [''])[0]}" for f in failed]
+        logf.write("\n".join(lines) + "\n")
+        return {"status": rc_status, "seconds": secs, "failed": failed}
 
     def _targets(self, env):
         """The commit's build targets, as its own tools/build_targets.py lists them."""
