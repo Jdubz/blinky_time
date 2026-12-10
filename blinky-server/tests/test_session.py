@@ -230,3 +230,56 @@ def test_signal_frame_uses_firmware_ts_when_offset_set() -> None:
     assert len(result.signal_frames) == 1
     # fw_ts + offset = 5000 + 1.7e12
     assert result.signal_frames[0].timestamp_ms == 1_700_000_005_000.0
+
+
+def test_music_stream_keeps_every_m_object_whole() -> None:
+    """Every "m" object is kept as sent (SessionData.music_stream), with its time on the clock
+    music_states use: the coupled-rhythm fields no scorer reads (plk, plc, pln, plm, ...) too."""
+    session = TestSession()
+    session.set_clock_offset(1_700_000_000_000.0)
+    session.start_recording()
+    m = {"ts": 5000, "a": 1, "plk": 1, "plc": [3, 4], "pln": 7.5, "plm": 2, "lp": None, "tq": 0.4}
+    session.ingest("audio", {"a": {"l": 0.5}, "m": m})
+    session.ingest("audio", {"a": {"l": 0.5}})  # no "m": nothing kept
+    result = session.stop_recording()
+    assert result.music_stream == [(1_700_000_005_000.0, m)]
+    assert result.music_states[0].timestamp_ms == result.music_stream[0][0]
+    session.start_recording()  # a new recording starts empty
+    assert session.stop_recording().music_stream == []
+
+
+def test_raw_capture_carries_the_music_stream_in_columns() -> None:
+    """The raw capture's ``music``: from audio start on, ``t`` in s from it, one column per key
+    any object carried, None where an object lacked it, values as sent."""
+    from blinky_server.testing import test_runner
+    from blinky_server.testing.test_session import SessionData
+
+    stream = [
+        (900.0, {"ts": 1, "plk": 0}),  # before audio start: left out, as the other frames
+        (1000.0, {"ts": 2, "plk": 0, "pln": None}),
+        (1016.0, {"ts": 18, "plk": 1, "pln": 3.5, "plc": [3, 3]}),
+    ]
+    data = SessionData(duration=200.0, start_time=900.0, music_stream=stream)
+    out = test_runner._serialize_raw_capture(data, 1000.0, None)
+    assert out["music"]["t"] == [0.0, 0.016]
+    assert out["music"]["fields"] == {
+        "ts": [2, 18],
+        "plk": [0, 1],
+        "pln": [None, 3.5],
+        "plc": [None, [3, 3]],
+    }
+    json.dumps(out)  # serialisable as written to the capture file
+
+
+def test_settle_filter_keeps_the_music_stream_after_the_cutoff() -> None:
+    from blinky_server.testing import test_runner
+    from blinky_server.testing.test_session import SessionData
+
+    data = SessionData(
+        duration=20_000.0,
+        start_time=0.0,
+        music_stream=[(1000.0, {"ts": 1}), (13_000.0, {"ts": 2})],
+    )
+    out = test_runner._apply_settle_filter(data, 12_000.0)
+    assert isinstance(out, SessionData)
+    assert out.music_stream == [(13_000.0, {"ts": 2})]
