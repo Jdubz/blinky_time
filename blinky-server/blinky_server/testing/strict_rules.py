@@ -121,16 +121,19 @@ RULES: tuple[Rule, ...] = (
     Rule("beat_pace", "beats counted vs the tempo over 60 s of music", 0.03, "", "max", (), BLOCK),
     Rule("music_level", "mean mic level with music playing", 0.05, "", "min", (), BLOCK),
     Rule("music_onsets", "pulse onsets with music playing", 1.0, "/s", "min", (), BLOCK),
-    # The coupled-rhythm signals' time per spectral frame (blinky-firmware RhythmSignals, reported
-    # only; its plan's L6 and budget R6: "well under 0.2 ms per frame on average"): the mean of each
-    # 5 s window (json info rsUs, since blinky-firmware#258), the worst window. Firmware before that:
-    # no data. Warn only, as every new rule starts (docs/DEV_LOOP.md).
+    # The spectral frame's time end to end (json info frameUs: the mic read through processFrame, wall time), the mean
+    # of each 5 s window, the worst window. The audio CPU budget (blinky-firmware COUPLED_RHYTHM_PLAN R6, re-based by
+    # the owner on 2026-12-10; it replaced rhythm_signals_cost, 200 us of the rhythm code's own time, which now rides
+    # along as context): 75 % of the 16 ms frame period, the line where the firmware's load governor starts shedding
+    # (core/audio/LoadGovernor.h kRaisePermille, calibrated in blinky-firmware#188). On the nRF52840 the listener is a
+    # task below the LED loop, so the wall counts the renderer and the SoftDevice too: it says how much of the frame is
+    # left for everything. The failures themselves block: frames_late and overrun_growth. Firmware before frameUs: no
+    # data. Warn only, as every new rule starts.
     Rule(
-        "rhythm_signals_cost",
-        "RhythmSignals' own mean time per spectral frame in every 5 s window: rsCleanUs where the chip counts "
-        "preemption (blinky-firmware#320) and at least half the window's frames were clean, else the wall rsUs",
-        200.0,
-        "us",
+        "spectral_frame_time",
+        "the spectral frame's mean time end to end in every 5 s window (frameUs), against 75% of its 16 ms period",
+        12.0,
+        "ms",
         "max",
         (),
     ),
@@ -295,6 +298,8 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "render_max_ever_us": info.get("renderMaxEverUs"),
         "render_lead_us": info.get("renderLeadUs"),
         "update_max_us": info.get("updateMaxUs"),
+        # The spectral frame end to end, the window's mean and longest, us (spectral_frame_time).
+        "frame_us": info.get("frameUs"),
         "frame_max_us": info.get("frameMaxUs"),
         # The loop task's least free stack since boot, bytes (strict rule loop_stack_free).
         "loop_stack_free": info.get("loopStackFree"),
@@ -437,7 +442,7 @@ def _growth(rule: Rule, key: str, windows: list[dict[str, Any]]) -> dict[str, An
     )
 
 
-# The share of a window's frames no interrupt landed in below which its own time isn't judged (the wall is): too few
+# The share of a window's frames no interrupt landed in below which its own time isn't counted (the wall is): too few
 # clean spans for a stage's clean mean per call to stand for its calls.
 RS_MIN_CLEAN_PCT = 50.0
 
@@ -452,52 +457,98 @@ def _rs_clean_pct(w: dict[str, Any]) -> float | None:
     return None
 
 
+def _rs_stage_bound(w: dict[str, Any]) -> tuple[float, list[int]] | None:
+    """Where the firmware's own total is null because some stage that ran was never in a clean span: the sum over the
+    stages of each one's own time (rsStageCleanUs) where it is known and its wall time (rsStageUs) where it isn't, with
+    the stages taken at wall. The firmware's total is that same sum over the known stages (audio/RsOwnTime.h), so this
+    is its total with the unknown stages' wall time standing in: an upper bound, never below the stage's own time. Such
+    stages are the ones that run once a cycle as one long span (S3, the pattern lock signal's cycle work), which an
+    interrupt nearly always lands in on the nRF52840. None where the split can't give it: no split, lists of different
+    lengths, or a stage unknown in both."""
+    walls, owns = w.get("rs_stage_us"), w.get("rs_stage_clean_us")
+    if (
+        not isinstance(walls, list)
+        or not isinstance(owns, list)
+        or not owns
+        or len(walls) != len(owns)
+    ):
+        return None
+    total, at_wall = 0.0, []
+    for k, (wall, own) in enumerate(zip(walls, owns, strict=True)):
+        if own is not None:
+            total += float(own)
+        elif wall is not None:
+            total += float(wall)
+            at_wall.append(k)
+        else:
+            return None
+    return total, at_wall
+
+
 def _rs_own_us(w: dict[str, Any]) -> float | None:
-    """A window's judged time: the rhythm code's own time (rsCleanUs; plan R6 is judged on own time, blinky-firmware
-    COUPLED_RHYTHM_PLAN section 8) where the chip counts preemption and at least RS_MIN_CLEAN_PCT of the window's frames
-    were clean, else the wall rsUs: a chip without the counter, firmware before #320, a window mostly preempted, or one
-    whose own time the firmware couldn't estimate (rsCleanUs null: a stage that ran was never clean)."""
+    """A window's rhythm time: the code's own time (blinky-firmware COUPLED_RHYTHM_PLAN section 8) where the chip counts
+    preemption and at least RS_MIN_CLEAN_PCT of the window's frames were clean: rsCleanUs, or where the firmware couldn't estimate it (rsCleanUs null: a stage that ran was never
+    clean) the per-stage bound (_rs_stage_bound). Else the wall rsUs: a chip without the counter, firmware before #320,
+    a window mostly preempted, or no per-stage split to bound it with."""
     if _rs_judges_own(w):
-        return float(w["rs_clean_us"])
+        if w.get("rs_clean_us") is not None:
+            return float(w["rs_clean_us"])
+        bound = _rs_stage_bound(w)
+        assert bound is not None  # _rs_judges_own checked it
+        return bound[0]
     wall = w.get("rs_us")
     return None if wall is None else float(wall)
 
 
 def _rs_judges_own(w: dict[str, Any]) -> bool:
     pct = _rs_clean_pct(w)
-    return w.get("rs_clean_us") is not None and pct is not None and pct >= RS_MIN_CLEAN_PCT
+    if pct is None or pct < RS_MIN_CLEAN_PCT:
+        return False
+    return w.get("rs_clean_us") is not None or _rs_stage_bound(w) is not None
 
 
-def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
-    rule = BY_NAME["rhythm_signals_cost"]
+def _rs_wall_stages(w: dict[str, Any]) -> list[int] | None:
+    """The stages the own time took at wall (_rs_stage_bound); None where own time wasn't counted."""
+    if not _rs_judges_own(w):
+        return None
+    if w.get("rs_clean_us") is not None:
+        return []
+    bound = _rs_stage_bound(w)
+    return None if bound is None else bound[1]
+
+
+def _rhythm(windows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The rhythm code's share of the frame (blinky-firmware RhythmSignals; json info rsUs and its split), context on
+    spectral_frame_time's row, not judged (R6's CPU budget is the frame's time since 2026-12-10): its worst window by
+    own time (_rs_own_us), with that window's wall time, preempted share and split. Firmware before rsUs: None."""
     got = [w for w in windows if _rs_own_us(w) is not None]
     if not got:
-        return _row(rule, None, None, samples=0)
+        return None
     w = max(got, key=lambda x: _rs_own_us(x) or 0.0)
     v = _rs_own_us(w)
     assert v is not None
     walls = [float(x["rs_us"]) for x in got if x.get("rs_us") is not None]
-    return _row(
-        rule,
-        v,
-        _within(rule, v),
+    return dict(
+        own_us=v,
         at=clock(w["t"]),
         where=w.get("where"),
         samples=len(got),
         bytes=w.get("rs_bytes"),
-        # context, not judged: that window's wall time and preempted share, the worst wall window, the split by stage
-        # (wall and own) and the snare score's share
+        # that window's wall time and preempted share, the worst wall window, the split by stage (wall and own) and the
+        # snare score's share
         wall_us=None if w.get("rs_us") is None else float(w["rs_us"]),
         wall_max_us=max(walls, default=None),
         interrupted_pct=w.get("rs_int_pct"),
         clean_pct=_rs_clean_pct(w),
-        own_judged=_rs_judges_own(w),
+        own_counted=_rs_judges_own(w),
         prof_bytes=w.get("rs_prof_bytes"),
         stages=w.get("rs_stage_us"),
         clean_us=w.get("rs_clean_us"),
         stages_clean=w.get("rs_stage_clean_us"),
+        # the stages counted at their wall time (own time unknown: _rs_stage_bound), [] where none were
+        wall_stages=_rs_wall_stages(w),
         sn_us=w.get("sn_us"),
-        # the worst single frame over every window (not judged: a mean-per-frame budget), and where
+        # the worst single frame over every window, and where
         max_us=max(
             (float(x["rs_max_us"]) for x in got if x.get("rs_max_us") is not None), default=None
         ),
@@ -506,6 +557,33 @@ def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
             key=lambda x: float(x["rs_max_us"]),
             default={},
         ).get("where"),
+    )
+
+
+# The spectral frame's period (256 samples at 16 kHz), for the share of it a window's mean frame takes.
+SPECTRAL_FRAME_PERIOD_US = 16_000.0
+
+
+def _spectral_frame_time(windows: list[dict[str, Any]]) -> dict[str, Any]:
+    rule = BY_NAME["spectral_frame_time"]
+    rhythm = _rhythm(windows)
+    got = [w for w in windows if w.get("frame_us") is not None]
+    if not got:
+        return _row(rule, None, None, samples=0, rhythm=rhythm)
+    w = max(got, key=lambda x: float(x["frame_us"]))
+    v = float(w["frame_us"]) / 1000.0
+    return _row(
+        rule,
+        v,
+        _within(rule, v),
+        at=clock(w["t"]),
+        where=w.get("where"),
+        samples=len(got),
+        # context, not judged: the share of the period, that window's longest frame (a single frame can run past the
+        # period; the mic ring holds 8, so only the mean says whether the listener keeps up) and the rhythm code's part
+        period_pct=round(100.0 * float(w["frame_us"]) / SPECTRAL_FRAME_PERIOD_US, 1),
+        max_ms=None if w.get("frame_max_us") is None else float(w["frame_max_us"]) / 1000.0,
+        rhythm=rhythm,
     )
 
 
@@ -699,7 +777,7 @@ def evaluate(
         _overruns(windows),
         _stream_dropped(windows),
         _frames_late(windows),
-        _rs_cost(windows),
+        _spectral_frame_time(windows),
         _serial_dropped(windows),
         _loop_stack_free(windows),
         *_music(music, pace),
@@ -762,7 +840,7 @@ WINDOW_FIELDS = {
     "overrun_growth": "audioOverruns",
     "stream_dropped": "streamDropped",
     "frames_late": "framesLate",  # both chips' frame clocks (blinky-firmware#187, #200)
-    "rhythm_signals_cost": "rsUs",  # blinky-firmware#258
+    "spectral_frame_time": "frameUs",
     "serial_dropped": "serialDropped",  # blinky-firmware#317
     "loop_stack_free": "loopStackFree",  # blinky-firmware#186, #187
 }

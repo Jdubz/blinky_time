@@ -84,8 +84,10 @@ def test_the_table_is_the_release_gates_limits() -> None:
         "detection_latency",
         "serial_dropped",
     }
-    # New 2026-12-04, warn only: RhythmSignals' time per frame (blinky-firmware's plan R6 budget).
-    assert got["rhythm_signals_cost"] == (200.0, "warn")
+    # New 2026-12-10, warn only: the spectral frame's mean time, 75% of its 16 ms period (blinky-firmware's plan R6,
+    # re-based by the owner; it replaced rhythm_signals_cost, the rhythm code's 200 us).
+    assert got["spectral_frame_time"] == (12.0, "warn")
+    assert "rhythm_signals_cost" not in got
     # Serial output dropped while the host read (blinky-firmware#317): warn from 2026-12-05,
     # blocking since 2026-12-07 (owner, after #587).
     assert got["serial_dropped"] == (0.0, "block")
@@ -103,26 +105,40 @@ def test_the_table_is_the_release_gates_limits() -> None:
 # -- frame time: every window counts --------------------------------------------------------
 
 
-def test_rhythm_signals_cost_is_the_worst_window_and_warns_past_200_us() -> None:
-    """RhythmSignals' mean time per frame (json info rsUs): the worst window is the value, with the
-    state size beside it; firmware without the field has no data."""
+def test_spectral_frame_time_is_the_worst_windows_mean_and_warns_past_12_ms() -> None:
+    """The spectral frame's mean time end to end (json info frameUs, us) in each window: the worst window is the value
+    in ms, with its share of the 16 ms period and its longest frame beside it; past 75% of the period (the firmware
+    load governor's raise line) it warns; firmware without frameUs has no data."""
     ok = rows(
-        [{**win(T0), "rs_us": 40, "rs_bytes": 1384}, {**win(T0 + 5), "rs_us": 60, "rs_bytes": 1384}]
-    )
-    r = ok["rhythm_signals_cost"]
-    assert r["status"] == strict_rules.PASS and r["worst"] == 60.0 and r["bytes"] == 1384
-    assert r["max_us"] is None  # no rsMaxUs in these windows
-    peak = rows([{**win(T0), "rs_us": 40, "rs_max_us": 650, "where": "audio"}])[
-        "rhythm_signals_cost"
-    ]
-    assert (
-        peak["max_us"] == 650.0
-        and peak["max_where"] == "audio"
-        and peak["status"] == strict_rules.PASS
-    )
-    slow = rows([{**win(T0), "rs_us": 40}, {**win(T0 + 5), "rs_us": 250}])["rhythm_signals_cost"]
-    assert slow["status"] == strict_rules.WARNED and slow["worst"] == 250.0
-    assert rows([win(T0)])["rhythm_signals_cost"]["status"] == strict_rules.NO_DATA
+        [
+            {**win(T0), "frame_us": 8046, "frame_max_us": 12000},
+            {**win(T0 + 5), "frame_us": 9222, "frame_max_us": 26368, "where": "music"},
+        ]
+    )["spectral_frame_time"]
+    assert ok["status"] == strict_rules.PASS and ok["worst"] == 9.222 and ok["where"] == "music"
+    assert ok["period_pct"] == 57.6 and ok["max_ms"] == 26.368 and ok["samples"] == 2
+    # A single long frame isn't judged: the mic ring holds 8 frames; only the mean says the listener keeps up.
+    assert ok["status"] == strict_rules.PASS
+    slow = rows([{**win(T0), "frame_us": 8000}, {**win(T0 + 5), "frame_us": 12100}])
+    assert slow["spectral_frame_time"]["status"] == strict_rules.WARNED
+    at_line = rows([{**win(T0), "frame_us": 12000}])["spectral_frame_time"]
+    assert at_line["status"] == strict_rules.PASS and at_line["max_ms"] is None
+    none = rows([win(T0)])["spectral_frame_time"]
+    assert none["status"] == strict_rules.NO_DATA and none["rhythm"] is None
+
+
+def test_the_rhythm_code_rides_along_unjudged() -> None:
+    """The rhythm code's time (json info rsUs) is context on the frame row, never judged since 2026-12-10 (R6's CPU
+    budget is the frame's time): over the old 200 us it still passes on the frame; with no frameUs it is still shown."""
+    r = rows([{**win(T0), "frame_us": 8000, "rs_us": 450, "rs_bytes": 1384}])["spectral_frame_time"]
+    assert r["status"] == strict_rules.PASS and r["rhythm"]["own_us"] == 450.0
+    assert r["rhythm"]["bytes"] == 1384 and r["rhythm"]["max_us"] is None
+    older = rows([{**win(T0), "rs_us": 60}, {**win(T0 + 5), "rs_us": 40}])["spectral_frame_time"]
+    assert older["status"] == strict_rules.NO_DATA and older["rhythm"]["own_us"] == 60.0
+    peak = rows([{**win(T0), "rs_us": 40, "rs_max_us": 650, "where": "audio"}])
+    assert peak["spectral_frame_time"]["rhythm"]["max_us"] == 650.0
+    assert peak["spectral_frame_time"]["rhythm"]["max_where"] == "audio"
+    assert "rhythm_signals_cost" not in rows([win(T0)])
 
 
 def test_every_window_counts_a_save_is_not_excused() -> None:
@@ -517,21 +533,21 @@ def test_every_run_keeps_its_longest_render_and_worst_audio_update() -> None:
     assert "rises" not in row
 
 
-def test_rhythm_signals_cost_carries_the_worst_windows_split() -> None:
+def test_rhythm_context_carries_the_worst_windows_split() -> None:
     """The worst window's per-site split and the snare score's share ride along (not judged); absent: None."""
     r = rows(
         [
             {**win(T0), "rs_us": 40, "rs_stage_us": [5, 20, 5, 5, 5, 0, 0, 0], "sn_us": None},
             {**win(T0 + 5), "rs_us": 90, "rs_stage_us": [5, 30, 5, 10, 15, 5, 0, 20], "sn_us": 20},
         ]
-    )["rhythm_signals_cost"]
-    assert r["worst"] == 90.0 and r["stages"] == [5, 30, 5, 10, 15, 5, 0, 20] and r["sn_us"] == 20
-    old = rows([{**win(T0), "rs_us": 40}])["rhythm_signals_cost"]
+    )["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 90.0 and r["stages"] == [5, 30, 5, 10, 15, 5, 0, 20] and r["sn_us"] == 20
+    old = rows([{**win(T0), "rs_us": 40}])["spectral_frame_time"]["rhythm"]
     assert old["stages"] is None and old["sn_us"] is None
 
 
-def test_rhythm_signals_cost_carries_the_clean_time_and_the_preempted_share() -> None:
-    """The worst window's own time (frames no interrupt landed in) is judged, its wall time and preempted share ride
+def test_rhythm_context_carries_the_clean_time_and_the_preempted_share() -> None:
+    """The worst window's own time (frames no interrupt landed in) is taken, its wall time and preempted share ride
     along."""
     r = rows(
         [
@@ -543,71 +559,116 @@ def test_rhythm_signals_cost_carries_the_clean_time_and_the_preempted_share() ->
                 "rs_int_pct": 35,
             }
         ]
-    )["rhythm_signals_cost"]
-    assert r["worst"] == 120.0 and r["wall_us"] == 250.0
+    )["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 120.0 and r["wall_us"] == 250.0
     assert r["clean_us"] == 120 and r["interrupted_pct"] == 35
     assert r["stages_clean"] == [5, 40, 5, 10, 30, 10, 10, 10]
-    old = rows([{**win(T0), "rs_us": 40}])["rhythm_signals_cost"]
+    old = rows([{**win(T0), "rs_us": 40}])["spectral_frame_time"]["rhythm"]
     assert old["clean_us"] is None and old["interrupted_pct"] is None
 
 
-def test_rhythm_signals_cost_judges_own_time_with_the_wall_as_context() -> None:
-    """Where the chip counts preemption the own time (rsCleanUs) is judged; the wall time and the preempted share are
-    reported beside it. A chip without the counter (rsIntPct null) and older firmware are judged on the wall."""
+def test_rhythm_context_counts_own_time_with_the_wall_as_context() -> None:
+    """Where the chip counts preemption the own time (rsCleanUs) is taken; the wall time and the preempted share are
+    reported beside it. A chip without the counter (rsIntPct null) and older firmware are taken at the wall."""
     r = rows(
         [
             {**win(T0), "rs_us": 274, "rs_clean_us": 118, "rs_int_pct": 21},
             {**win(T0 + 5), "rs_us": 180, "rs_clean_us": 130, "rs_int_pct": 5},
         ]
-    )["rhythm_signals_cost"]
-    assert r["worst"] == 130.0 and r["status"] == strict_rules.PASS
+    )["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 130.0
     assert r["wall_us"] == 180.0 and r["wall_max_us"] == 274.0 and r["interrupted_pct"] == 5
     over_win = {**win(T0), "rs_us": 300, "rs_clean_us": 210, "rs_int_pct": 30}
-    over = rows([over_win])["rhythm_signals_cost"]
-    assert over["worst"] == 210.0 and over["status"] == strict_rules.WARNED
+    over = rows([over_win])["spectral_frame_time"]["rhythm"]
+    assert over["own_us"] == 210.0
     s3_win = {**win(T0), "rs_us": 201, "rs_clean_us": 201, "rs_int_pct": None}
-    s3 = rows([s3_win])["rhythm_signals_cost"]
-    assert s3["worst"] == 201.0 and s3["status"] == strict_rules.WARNED
+    s3 = rows([s3_win])["spectral_frame_time"]["rhythm"]
+    assert s3["own_us"] == 201.0
     all_preempted = rows([{**win(T0), "rs_us": 250, "rs_clean_us": 90, "rs_int_pct": 100}])
-    assert all_preempted["rhythm_signals_cost"]["worst"] == 250.0
+    assert all_preempted["spectral_frame_time"]["rhythm"]["own_us"] == 250.0
 
 
-def test_rhythm_signals_cost_judges_own_time_only_on_mostly_clean_windows() -> None:
-    """Own time is judged only where at least half the window's frames were clean (rsCleanPct, or 100 - rsIntPct from
+def test_rhythm_context_counts_own_time_only_on_mostly_clean_windows() -> None:
+    """Own time is taken only where at least half the window's frames were clean (rsCleanPct, or 100 - rsIntPct from
     older firmware); a mostly preempted window, or one whose own time the firmware couldn't estimate (rsCleanUs null),
-    is judged on its wall time."""
+    is taken at its wall time."""
     half = rows(
         [{**win(T0), "rs_us": 250, "rs_clean_us": 120, "rs_int_pct": 50, "rs_clean_pct": 50}]
     )
-    r = half["rhythm_signals_cost"]
-    assert r["worst"] == 120.0 and r["own_judged"] is True and r["clean_pct"] == 50.0
+    r = half["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 120.0 and r["own_counted"] is True and r["clean_pct"] == 50.0
     mostly = rows(
         [{**win(T0), "rs_us": 250, "rs_clean_us": 120, "rs_int_pct": 51, "rs_clean_pct": 49}]
     )
-    r = mostly["rhythm_signals_cost"]
-    assert r["worst"] == 250.0 and r["own_judged"] is False and r["status"] == strict_rules.WARNED
+    r = mostly["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 250.0 and r["own_counted"] is False
     older = rows([{**win(T0), "rs_us": 250, "rs_clean_us": 120, "rs_int_pct": 60}])[
-        "rhythm_signals_cost"
-    ]
-    assert older["worst"] == 250.0 and older["clean_pct"] == 40.0
+        "spectral_frame_time"
+    ]["rhythm"]
+    assert older["own_us"] == 250.0 and older["clean_pct"] == 40.0
     unknown = rows(
         [{**win(T0), "rs_us": 190, "rs_clean_us": None, "rs_int_pct": 10, "rs_clean_pct": 90}]
     )
-    assert unknown["rhythm_signals_cost"]["worst"] == 190.0
-    # The worst window is chosen on the judged values: a mostly preempted window's wall can be the worst.
+    assert unknown["spectral_frame_time"]["rhythm"]["own_us"] == 190.0
+    # The worst window is chosen on the taken values: a mostly preempted window's wall can be the worst.
     mixed = rows(
         [
             {**win(T0), "rs_us": 260, "rs_clean_us": 150, "rs_int_pct": 20, "rs_clean_pct": 80},
             {**win(T0 + 5), "rs_us": 180, "rs_clean_us": 60, "rs_int_pct": 70, "rs_clean_pct": 30},
         ]
-    )["rhythm_signals_cost"]
-    assert mixed["worst"] == 180.0 and mixed["own_judged"] is False
+    )["spectral_frame_time"]["rhythm"]
+    assert mixed["own_us"] == 180.0 and mixed["own_counted"] is False
 
 
-def test_rhythm_signals_cost_carries_the_profile_bytes() -> None:
+def test_rhythm_context_carries_the_profile_bytes() -> None:
     """rsProfBytes (the cost profile's own state, apart from rsBytes) rides along; older firmware: None."""
     r = rows([{**win(T0), "rs_us": 100, "rs_bytes": 4060, "rs_prof_bytes": 509}])[
-        "rhythm_signals_cost"
-    ]
+        "spectral_frame_time"
+    ]["rhythm"]
     assert r["bytes"] == 4060 and r["prof_bytes"] == 509
-    assert rows([{**win(T0), "rs_us": 100}])["rhythm_signals_cost"]["prof_bytes"] is None
+    assert rows([{**win(T0), "rs_us": 100}])["spectral_frame_time"]["rhythm"]["prof_bytes"] is None
+
+
+def test_rhythm_context_bounds_an_unknown_stage_with_its_wall_time() -> None:
+    """A stage never in a clean span (S3, the pattern lock's cycle work: one long span a cycle) leaves the firmware's
+    own total null. The rule counts that stage at its wall time and the rest at their own time, instead of judging the
+    whole window's wall (the nRF52840 on blinky-firmware#454: 401 us wall, a 180 us bound)."""
+
+    nrf = {
+        **win(T0),
+        "rs_us": 401,
+        "rs_clean_us": None,
+        "rs_int_pct": 27,
+        "rs_clean_pct": 73,
+        "rs_stage_us": [30, 90, 16, 44, 6, 135, 34, 42],
+        "rs_stage_clean_us": [22, 20, 14, 24, None, 33, 19, None],
+    }
+    r = rows([nrf])["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 22 + 20 + 14 + 24 + 6 + 33 + 19 + 42  # 180
+    assert r["own_counted"] is True and r["wall_stages"] == [4, 7]
+    assert r["wall_us"] == 401.0
+    # The firmware's own total, where it has one, is taken as before (no stage at wall).
+    known = {**nrf, "rs_clean_us": 150, "rs_stage_clean_us": [22, 20, 14, 24, 5, 33, 19, 13]}
+    r = rows([known])["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 150.0 and r["wall_stages"] == []
+    # Mostly preempted: the wall, as before (no bound).
+    preempted = {**nrf, "rs_int_pct": 60, "rs_clean_pct": 40}
+    r = rows([preempted])["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 401.0 and r["own_counted"] is False and r["wall_stages"] is None
+    # No split to bound it with, a split of the wrong length, or a stage unknown in both: the wall.
+    for broken in (
+        {**nrf, "rs_stage_us": None},
+        {**nrf, "rs_stage_us": [30, 90, 16]},
+        {**nrf, "rs_stage_us": [30, 90, 16, 44, None, 135, 34, 42]},
+    ):
+        assert rows([broken])["spectral_frame_time"]["rhythm"]["own_us"] == 401.0
+    # The worst window is chosen on the bound, not the wall.
+    quieter_wall = {
+        **win(T0 + 5),
+        "rs_us": 250,
+        "rs_clean_us": 200,
+        "rs_int_pct": 10,
+        "rs_clean_pct": 90,
+    }
+    r = rows([nrf, quieter_wall])["spectral_frame_time"]["rhythm"]
+    assert r["own_us"] == 200.0
