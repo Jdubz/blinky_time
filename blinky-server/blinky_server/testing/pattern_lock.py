@@ -249,16 +249,23 @@ async def firmware(sha: str, device_ids: list[str], want: str | None) -> dict[st
     return {"version": res["version"], "deployed": True}
 
 
-VARIANT_TRIES = 3
+# The firmware applies ``plvariant`` at its next cycle report (AudioTracker::signalsCycle), and
+# ``json info``'s plVariant is the variant applied: so a read right after the set can still show
+# the old one for up to a cycle (2 s at 4 beats of 120 BPM, longer on slower tracks). Job
+# ae3ab7068e88 stopped on its 26th unit when three reads within half a second all came before the
+# S3's next report. A chip off the variant is read for up to VARIANT_APPLY_S, every
+# VARIANT_POLL_S, and sent the set again at the start and halfway (a set the console lost).
+VARIANT_APPLY_S = 8.0
+VARIANT_POLL_S = 0.5
+VARIANT_RESENDS = 2
 
 
 @durable.step
 async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
     """Every chip's ``plVariant`` from ``json info``: {chip: variant or None}, ``ok``, and
-    ``retries``: the chips that weren't on ``want`` at the first read, with what they reported.
-    Those are sent ``set plvariant`` again and read back, up to VARIANT_TRIES reads in all
-    (job 76da756e2f9d: the S3 once read 0 after the session's set, on its 36th unit of 144,
-    and the whole job stopped there)."""
+    ``retries``: for each chip not on ``want`` at the first read, what it reported at each set
+    sent again (VARIANT_RESENDS, the first at once, the next halfway through VARIANT_APPLY_S). A
+    chip still off after VARIANT_APPLY_S of reads fails the unit."""
     from ..device.protocol import json_object_from
 
     async def read(d: Any) -> Any:
@@ -272,20 +279,26 @@ async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
     devices = await _connected(device_ids)
     got: dict[str, Any] = {d.id[:12]: await read(d) for d in devices}
     retries: dict[str, list[Any]] = {}
+    polls = int(VARIANT_APPLY_S / VARIANT_POLL_S)
+    resend_at = {round(k * polls / VARIANT_RESENDS) for k in range(VARIANT_RESENDS)}
     for d in devices:
         short = d.id[:12]
-        for _ in range(VARIANT_TRIES - 1):
+        for i in range(polls):
             if got[short] == want:
                 break
-            retries.setdefault(short, []).append(got[short])
-            log.warning(
-                "pattern lock: %s reports plVariant %s, not %s: set again", short, got[short], want
-            )
-            try:
-                await d.protocol.send_command(f"set plvariant {want}")
-            except (TimeoutError, ConnectionError) as e:
-                log.warning("pattern lock: set plvariant on %s failed: %s", short, e)
-            await asyncio.sleep(0.2)
+            if i in resend_at:
+                retries.setdefault(short, []).append(got[short])
+                log.warning(
+                    "pattern lock: %s reports plVariant %s, not %s: set again",
+                    short,
+                    got[short],
+                    want,
+                )
+                try:
+                    await d.protocol.send_command(f"set plvariant {want}")
+                except (TimeoutError, ConnectionError) as e:
+                    log.warning("pattern lock: set plvariant on %s failed: %s", short, e)
+            await asyncio.sleep(VARIANT_POLL_S)
             got[short] = await read(d)
     return {
         "got": got,
