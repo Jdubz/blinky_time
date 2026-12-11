@@ -236,8 +236,13 @@ def test_switch_installs_units_stops_then_moves_the_link_then_starts(
     assert events == [
         *(f"unit {u}" for u in deploy.UNITS),
         "systemctl daemon-reload",
-        # A timer installed for the first time is enabled too (blinky-staging.timer, #349).
-        *(f"systemctl enable --now {u}" for u in deploy.UNITS if u.endswith(".timer")),
+        # A timer installed for the first time is enabled and started (blinky-staging.timer,
+        # #349); the boot report is enabled, for the next boot.
+        *(
+            f"systemctl enable{' --now' if u.endswith('.timer') else ''} {u}"
+            for u in deploy.UNITS
+            if deploy.enabled_on_install(u)
+        ),
         "stop on blinky-deploy-a",
         "start on blinky-deploy-b",
     ]
@@ -371,12 +376,16 @@ def test_a_unit_added_by_a_commit_is_installed_on_the_next_pass(
     assert deploy.install_missing_units(slot) == [
         "blinky-pr-queue.service",
         "blinky-pr-queue.timer",
+        "blinky-boot-report.service",
     ]
     assert events == [
         "unit blinky-pr-queue.service",
         "unit blinky-pr-queue.timer",
+        "unit blinky-boot-report.service",
         "systemctl daemon-reload",
         "systemctl enable --now blinky-pr-queue.timer",
+        # A boot unit is enabled, not started: the link may still be on a slot without it.
+        "systemctl enable blinky-boot-report.service",
     ]
     assert (units / "blinky-server.service").read_text() == "old\n"
     events.clear()
@@ -554,6 +563,15 @@ def test_the_server_unit_signals_only_the_server_on_stop() -> None:
     download at the same moment as the server, before its drain could wait for them."""
     unit = (Path(deploy.__file__).parent / "blinky-server.service.in").read_text()
     assert "\nKillMode=mixed\n" in unit
+
+
+def test_the_server_unit_caps_its_memory_below_the_box() -> None:
+    """A leak in the server reaches its own limit, where only it is killed and restarted (its
+    durable jobs resume), long before the box's 8 GB and zram run out (2026-12-10)."""
+    unit = (Path(deploy.__file__).parent / "blinky-server.service.in").read_text()
+    lines = dict(ln.split("=", 1) for ln in unit.splitlines() if ln and ln[0].isupper())
+    assert lines["MemoryHigh"] == "768M" and lines["MemoryMax"] == "1G", lines
+    assert lines["MemorySwapMax"] == "256M" and lines["Restart"] == "always", lines
 
 
 GIT: dict[str, Any] = {"diff": ["blinky-server/blinky_server/app.py"], "calls": []}

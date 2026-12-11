@@ -1,0 +1,20 @@
+# /etc/systemd/system/blinky-boot-report.service: one journal line at boot saying how the previous
+# boot ended (clean, watchdog, power loss), from the SoC's reset status and the persistent journal
+# (scripts/testbox/boot_report.py, docs/TEST_BOX.md "Memory and logs"). Installed and enabled by
+# scripts/testbox/deploy.py (and setup.sh); edit the .in file.
+[Unit]
+Description=Log how the test box's previous boot ended
+After=systemd-journald.service local-fs.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@USER@
+# The system journal (journalctl -b -1) and vcgencmd (/dev/vcio).
+SupplementaryGroups=systemd-journal video
+ExecStart=/usr/bin/python3 @DEPLOY_DIR@/scripts/testbox/boot_report.py
+TimeoutStartSec=2min
+SyslogIdentifier=blinky-boot-report
+
+[Install]
+WantedBy=multi-user.target

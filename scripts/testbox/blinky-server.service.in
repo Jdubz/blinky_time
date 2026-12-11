@@ -42,7 +42,19 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=blinky-server
 
+# Memory (docs/TEST_BOX.md, "Memory and logs"): the server's working set is ~130 MB idle and
+# under 400 MB at a pattern lock unit's peak (two chips' recordings, the raw captures, publish).
+# A leak hits MemoryHigh first (the kernel reclaims and throttles the server alone), then
+# MemoryMax, where the kernel kills it and Restart=always starts it again: durable jobs resume
+# from their last finished step (the crash case of tests/test_durable_work.py), and the box's
+# Claude sessions keep their memory. Swap capped too, so a leak can't fill the box's zram first
+# (2026-12-10: 1.9 GB resident plus swap, then the hardware watchdog reset the box).
+# These need the kernel's memory controller: Raspberry Pi OS boots with cgroup_disable=memory,
+# so until cmdline.txt has cgroup_enable=memory (an owner decision: a reboot), systemd accepts
+# them and enforces nothing ("MemoryCurrent=[not set]" in systemctl show).
+MemoryHigh=768M
 MemoryMax=1G
+MemorySwapMax=256M
 CPUQuota=200%
 
 [Install]
