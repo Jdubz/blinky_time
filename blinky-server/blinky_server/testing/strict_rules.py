@@ -128,7 +128,8 @@ RULES: tuple[Rule, ...] = (
     Rule(
         "rhythm_signals_cost",
         "RhythmSignals' own mean time per spectral frame in every 5 s window: rsCleanUs where the chip counts "
-        "preemption (blinky-firmware#320) and at least half the window's frames were clean, else the wall rsUs",
+        "preemption (blinky-firmware#320) and at least half the window's frames were clean (a stage never clean counted "
+        "at its wall time), else the wall rsUs",
         200.0,
         "us",
         "max",
@@ -452,20 +453,65 @@ def _rs_clean_pct(w: dict[str, Any]) -> float | None:
     return None
 
 
+def _rs_stage_bound(w: dict[str, Any]) -> tuple[float, list[int]] | None:
+    """Where the firmware's own total is null because some stage that ran was never in a clean span: the sum over the
+    stages of each one's own time (rsStageCleanUs) where it is known and its wall time (rsStageUs) where it isn't, with
+    the stages taken at wall. The firmware's total is that same sum over the known stages (audio/RsOwnTime.h), so this
+    is its total with the unknown stages' wall time standing in: an upper bound, never below the stage's own time. Such
+    stages are the ones that run once a cycle as one long span (S3, the pattern lock signal's cycle work), which an
+    interrupt nearly always lands in on the nRF52840. None where the split can't give it: no split, lists of different
+    lengths, or a stage unknown in both."""
+    walls, owns = w.get("rs_stage_us"), w.get("rs_stage_clean_us")
+    if (
+        not isinstance(walls, list)
+        or not isinstance(owns, list)
+        or not owns
+        or len(walls) != len(owns)
+    ):
+        return None
+    total, at_wall = 0.0, []
+    for k, (wall, own) in enumerate(zip(walls, owns, strict=True)):
+        if own is not None:
+            total += float(own)
+        elif wall is not None:
+            total += float(wall)
+            at_wall.append(k)
+        else:
+            return None
+    return total, at_wall
+
+
 def _rs_own_us(w: dict[str, Any]) -> float | None:
-    """A window's judged time: the rhythm code's own time (rsCleanUs; plan R6 is judged on own time, blinky-firmware
+    """A window's judged time: the rhythm code's own time (plan R6 is judged on own time, blinky-firmware
     COUPLED_RHYTHM_PLAN section 8) where the chip counts preemption and at least RS_MIN_CLEAN_PCT of the window's frames
-    were clean, else the wall rsUs: a chip without the counter, firmware before #320, a window mostly preempted, or one
-    whose own time the firmware couldn't estimate (rsCleanUs null: a stage that ran was never clean)."""
+    were clean: rsCleanUs, or where the firmware couldn't estimate it (rsCleanUs null: a stage that ran was never
+    clean) the per-stage bound (_rs_stage_bound). Else the wall rsUs: a chip without the counter, firmware before #320,
+    a window mostly preempted, or no per-stage split to bound it with."""
     if _rs_judges_own(w):
-        return float(w["rs_clean_us"])
+        if w.get("rs_clean_us") is not None:
+            return float(w["rs_clean_us"])
+        bound = _rs_stage_bound(w)
+        assert bound is not None  # _rs_judges_own checked it
+        return bound[0]
     wall = w.get("rs_us")
     return None if wall is None else float(wall)
 
 
 def _rs_judges_own(w: dict[str, Any]) -> bool:
     pct = _rs_clean_pct(w)
-    return w.get("rs_clean_us") is not None and pct is not None and pct >= RS_MIN_CLEAN_PCT
+    if pct is None or pct < RS_MIN_CLEAN_PCT:
+        return False
+    return w.get("rs_clean_us") is not None or _rs_stage_bound(w) is not None
+
+
+def _rs_wall_stages(w: dict[str, Any]) -> list[int] | None:
+    """The stages the judged own time took at wall (_rs_stage_bound); None where own time wasn't judged."""
+    if not _rs_judges_own(w):
+        return None
+    if w.get("rs_clean_us") is not None:
+        return []
+    bound = _rs_stage_bound(w)
+    return None if bound is None else bound[1]
 
 
 def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -496,6 +542,8 @@ def _rs_cost(windows: list[dict[str, Any]]) -> dict[str, Any]:
         stages=w.get("rs_stage_us"),
         clean_us=w.get("rs_clean_us"),
         stages_clean=w.get("rs_stage_clean_us"),
+        # the stages judged at their wall time (own time unknown: _rs_stage_bound), [] where none were
+        wall_stages=_rs_wall_stages(w),
         sn_us=w.get("sn_us"),
         # the worst single frame over every window (not judged: a mean-per-frame budget), and where
         max_us=max(

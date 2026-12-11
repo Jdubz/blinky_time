@@ -611,3 +611,51 @@ def test_rhythm_signals_cost_carries_the_profile_bytes() -> None:
     ]
     assert r["bytes"] == 4060 and r["prof_bytes"] == 509
     assert rows([{**win(T0), "rs_us": 100}])["rhythm_signals_cost"]["prof_bytes"] is None
+
+
+def test_rhythm_signals_cost_bounds_an_unknown_stage_with_its_wall_time() -> None:
+    """A stage never in a clean span (S3, the pattern lock's cycle work: one long span a cycle) leaves the firmware's
+    own total null. The rule counts that stage at its wall time and the rest at their own time, instead of judging the
+    whole window's wall (the nRF52840 on blinky-firmware#454: 401 us wall, a 180 us bound)."""
+
+    nrf = {
+        **win(T0),
+        "rs_us": 401,
+        "rs_clean_us": None,
+        "rs_int_pct": 27,
+        "rs_clean_pct": 73,
+        "rs_stage_us": [30, 90, 16, 44, 6, 135, 34, 42],
+        "rs_stage_clean_us": [22, 20, 14, 24, None, 33, 19, None],
+    }
+    r = rows([nrf])["rhythm_signals_cost"]
+    assert r["worst"] == 22 + 20 + 14 + 24 + 6 + 33 + 19 + 42  # 180
+    assert r["own_judged"] is True and r["wall_stages"] == [4, 7]
+    assert r["status"] == strict_rules.PASS and r["wall_us"] == 401.0
+    # Over the limit on the bound itself: warns.
+    heavy = {**nrf, "rs_stage_clean_us": [22, 20, 14, 24, None, 90, 19, None]}
+    assert rows([heavy])["rhythm_signals_cost"]["status"] == strict_rules.WARNED
+    # The firmware's own total, where it has one, is judged as before (no stage at wall).
+    known = {**nrf, "rs_clean_us": 150, "rs_stage_clean_us": [22, 20, 14, 24, 5, 33, 19, 13]}
+    r = rows([known])["rhythm_signals_cost"]
+    assert r["worst"] == 150.0 and r["wall_stages"] == []
+    # Mostly preempted: the wall, as before (no bound).
+    preempted = {**nrf, "rs_int_pct": 60, "rs_clean_pct": 40}
+    r = rows([preempted])["rhythm_signals_cost"]
+    assert r["worst"] == 401.0 and r["own_judged"] is False and r["wall_stages"] is None
+    # No split to bound it with, a split of the wrong length, or a stage unknown in both: the wall.
+    for broken in (
+        {**nrf, "rs_stage_us": None},
+        {**nrf, "rs_stage_us": [30, 90, 16]},
+        {**nrf, "rs_stage_us": [30, 90, 16, 44, None, 135, 34, 42]},
+    ):
+        assert rows([broken])["rhythm_signals_cost"]["worst"] == 401.0
+    # The worst window is chosen on the bound, not the wall.
+    quieter_wall = {
+        **win(T0 + 5),
+        "rs_us": 250,
+        "rs_clean_us": 200,
+        "rs_int_pct": 10,
+        "rs_clean_pct": 90,
+    }
+    r = rows([nrf, quieter_wall])["rhythm_signals_cost"]
+    assert r["worst"] == 200.0
