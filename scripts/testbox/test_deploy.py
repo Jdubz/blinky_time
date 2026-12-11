@@ -589,6 +589,12 @@ def box(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     monkeypatch.setattr(deploy, "STATE", tmp_path / "deploy.json")
     monkeypatch.setattr(deploy, "LINK", link)
     monkeypatch.setattr(deploy, "SLOTS", (a, b))
+    # Never the box's real ~/blinky-deploy-a|b: a pass removes the legacy slots it finds.
+    monkeypatch.setattr(
+        deploy,
+        "LEGACY_SLOTS",
+        (tmp_path / "legacy" / "blinky-deploy-a", tmp_path / "legacy" / "blinky-deploy-b"),
+    )
 
     def switch(slot: Path, timeout_s: float) -> str | None:
         assert timeout_s > 0
@@ -617,6 +623,27 @@ def box(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     monkeypatch.setattr(deploy.time, "monotonic", lambda: clock[0])
     calls["link"] = link
     return calls
+
+
+def test_a_pass_retires_the_legacy_slots_but_never_the_live_one(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The slots moved out of ~ (2026-12). The first pass of the new code still runs from a
+    legacy slot: that one stays until a deploy has moved the server off it."""
+    old_a, old_b = deploy.LEGACY_SLOTS
+    for d in (old_a, old_b):
+        (d / "corpus" / "edm").mkdir(parents=True)  # a submodule checkout: git won't remove it
+    box["link"].unlink()
+    box["link"].symlink_to(old_a)
+    assert deploy.deploy_once() == 0  # a server change, from old_a into SLOTS[0]
+    assert box["restarted_on"] == ["blinky-deploy-a"]
+    assert box["link"].resolve() == deploy.SLOTS[0]
+    # The pass retired old_b before the switch and kept old_a, then live.
+    assert old_a.is_dir() and not old_b.exists()
+    assert ("git", "worktree", "prune") in GIT["calls"]
+    assert deploy.retire_legacy_slots(deploy.live_slot()) == ["blinky-deploy-a"]
+    assert not old_a.exists()
+    assert deploy.retire_legacy_slots(deploy.live_slot()) == []
 
 
 def test_deploys_into_the_other_slot_then_switches(box: dict[str, Any]) -> None:

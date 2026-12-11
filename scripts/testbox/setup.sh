@@ -18,7 +18,7 @@
 #   6. Bluetooth off at the OS level (the box server must never adopt a production device),
 #      and a udev rule so the user can drive the XIAO Debug Mate (SWD recovery) with OpenOCD
 #   7. an SSH key for the user
-#   8. the deploy worktree (~/blinky-deploy -> ~/blinky-deploy-a|b, master only) and
+#   8. the deploy worktree (~/blinky-deploy -> ~/.local/share/blinky-deploy/blinky-deploy-a|b) and
 #      blinky-server.service running from it with --no-ble; blinky-deploy.timer keeps it at
 #      master once CI and review pass (deploy.py). The dev clone is never what the server runs.
 #   9. Grafana Alloy, shipping the box's journal, host metrics and traces to the central LGTM
@@ -216,7 +216,7 @@ user_ssh_key() {
 }
 
 deploy_worktree() {
-  # ~/blinky-deploy -> ~/blinky-deploy-a: a worktree of the dev clone (shared objects; of the
+  # ~/blinky-deploy -> ~/.local/share/blinky-deploy/blinky-deploy-a: a worktree of the dev clone (shared objects; of the
   # submodules only the corpus is checked out), detached at master, with its own venv and
   # console build. deploy.py owns it from here on, alternating between -a and -b.
   as_user python3 "$REPO_DIR/scripts/testbox/deploy.py" --init

@@ -2,7 +2,8 @@
 """Deploy blinky-server on the test box from master, once CI and review have passed.
 
 blinky-server.service runs from ~/blinky-deploy, a symlink to one of two worktrees of the dev
-clone, ~/blinky-deploy-a and ~/blinky-deploy-b, each detached at a master commit. The dev clone
+clone, blinky-deploy-a and blinky-deploy-b in ~/.local/share/blinky-deploy/, each detached at a
+master commit (before 2026-12 the slots sat in ~ itself; `retire_legacy_slots` removes those). The dev clone
 (~/blinky_time) is never what the server runs, so branch work there can't reach it.
 blinky-deploy.timer runs this every 2 minutes, from the live slot. One pass:
 
@@ -45,6 +46,7 @@ import calendar
 import json
 import os
 import pwd
+import shutil
 import subprocess
 import sys
 import time
@@ -57,14 +59,15 @@ from typing import Any
 GH_REPO = "Jdubz/blinky_time"
 BRANCH = "master"
 HOME = Path.home()
+DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
 LINK = HOME / "blinky-deploy"
-SLOTS = (HOME / "blinky-deploy-a", HOME / "blinky-deploy-b")
+SLOTS = (DATA / "blinky-deploy" / "blinky-deploy-a", DATA / "blinky-deploy" / "blinky-deploy-b")
+# Where the slots were until 2026-12. Each pass removes the ones the server no longer runs from.
+LEGACY_SLOTS = (HOME / "blinky-deploy-a", HOME / "blinky-deploy-b")
 DEV_CLONE = HOME / "blinky_time"
 SERVICE = "blinky-server.service"
 BASE_URL = "http://127.0.0.1:8420"
-STATE = (
-    Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "blinky-server" / "deploy.json"
-)
+STATE = DATA / "blinky-server" / "deploy.json"
 UNIT_DIR = Path("/etc/systemd/system")
 # setup.sh's install_service set: rendered from scripts/testbox/<unit>.in.
 UNITS = (
@@ -462,6 +465,22 @@ def other_slot(live: Path) -> Path:
     return SLOTS[1] if live == SLOTS[0] else SLOTS[0]
 
 
+def retire_legacy_slots(live: Path) -> list[str]:
+    """Remove the slots of the old layout (``LEGACY_SLOTS``, in ~) except the live one, and
+    prune their worktree records. rmtree, not `git worktree remove`: git refuses a worktree
+    with a submodule (the corpus) checked out, even with --force. Returns the names removed."""
+    removed = []
+    for old in LEGACY_SLOTS:
+        if old == live or not old.is_dir():
+            continue
+        shutil.rmtree(old)
+        removed.append(old.name)
+        log(f"removed {old}, a slot of the old layout (the slots are in {SLOTS[0].parent} now)")
+    if removed:
+        run("git", "worktree", "prune", cwd=DEV_CLONE)
+    return removed
+
+
 def point_at(slot: Path) -> None:
     """Swap ~/blinky-deploy to `slot` atomically: the server's unit names the link."""
     tmp = LINK.with_name(LINK.name + ".new")
@@ -567,6 +586,7 @@ def deploy_once(dry_run: bool = False) -> int:
         # Every pass, like the units: the deploy that brings this code runs the previous
         # deploy.py, which has no Alloy step, and a failed reload must be retried.
         reconcile_alloy_config(live)
+        retire_legacy_slots(live)
     seen = (current, state.get("deployable"))
     if not dry_run and target in seen:
         return 0
