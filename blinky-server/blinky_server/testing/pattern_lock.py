@@ -396,6 +396,48 @@ def bundle(
     return scrubbed
 
 
+def write_bundle(
+    path: Path, meta: dict[str, Any], result: dict[str, Any] | None, names: dict[str, str]
+) -> None:
+    """``bundle``'s record, gzipped to ``path`` without holding the captures as objects: each
+    chip's raw capture goes in as its file's bytes (the JSON validation_run wrote), so a unit
+    needs about one capture's text in memory, not every capture parsed, scrubbed into a copy
+    and dumped again (~40 MB for a 150 s unit's two ~3 MB captures). The record is the same
+    JSON: a capture that names a chip id (none does: they hold the firmware's values and the
+    player's) is scrubbed through ``scrub`` as ``bundle`` does."""
+
+    def js(obj: Any) -> bytes:
+        return json.dumps(obj).encode()
+
+    with gzip.open(path, "wb", compresslevel=6) as gz:
+        if result is None:
+            gz.write(js(bundle(meta, None, names)))
+            return
+        paths = result.get("raw_capture_path") or {}
+        head = bundle(meta, {**result, "raw_capture_path": {}}, names)
+        head.pop("chips")
+        audio_start = head.pop("audio_start")
+        ids = [k.encode() for i in names for k in (i, i[:12])]
+        gz.write(js(head)[:-1] + b', "chips": {')
+        sep = b""
+        for dev, name in names.items():
+            short = dev[:12]
+            if short not in paths:
+                continue
+            raw = Path(paths[short]).read_bytes()
+            if not (raw.startswith(b"{") and raw.endswith(b"}")):
+                raise ValueError(f"{paths[short]} is not a whole raw capture")
+            if any(k in raw for k in ids):
+                raw = js(scrub(json.loads(raw), names))
+            score = scrub((result.get("scores") or {}).get(short), names)
+            gz.write(sep + js(name) + b': {"capture": ')
+            gz.write(raw)
+            del raw  # before the next chip's is read: one capture in memory at a time
+            gz.write(b', "score": ' + js(score) + b"}")
+            sep = b", "
+        gz.write(b'}, "audio_start": ' + js(audio_start) + b"}")
+
+
 @durable.step
 async def publish(
     job_id: str, n: int, meta: dict[str, Any], result: dict[str, Any] | None
@@ -404,7 +446,6 @@ async def publish(
     names = _platforms(meta["device_ids"])
     tag = release_tag(job_id)
     name = asset_name(n, meta["unit"])
-    data = gzip.compress(json.dumps(bundle(meta, result, names)).encode(), compresslevel=6)
     err = await asyncio.to_thread(
         _ensure_release,
         tag,
@@ -416,7 +457,8 @@ async def publish(
         return {"error": err}
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / name
-        path.write_bytes(data)
+        await asyncio.to_thread(write_bundle, path, meta, result, names)
+        size = path.stat().st_size
         r = await asyncio.to_thread(
             _gh, "release", "upload", tag, str(path), "-R", RELEASE_REPO, "--clobber"
         )
@@ -424,7 +466,7 @@ async def publish(
         err = f"gh release upload: {(r.stderr or r.stdout).strip()[-500:]}"
         log.warning("pattern lock: %s not published: %s", name, err)
         return {"error": err}
-    return {"asset": name, "bytes": len(data)}
+    return {"asset": name, "bytes": size}
 
 
 @durable.step
