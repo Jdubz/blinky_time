@@ -153,10 +153,13 @@ async def test_its_deploy_tells_the_runners_the_box_is_busy(
 
 
 class _VariantChip:
-    """A chip whose ``set plvariant`` is lost ``lose`` times before one takes."""
+    """A chip whose ``set plvariant`` is lost ``lose`` times before one takes, and whose
+    ``json info`` shows a set that took only ``late`` reads later (the firmware applies it at its
+    next cycle report)."""
 
-    def __init__(self, ident: str, variant: int, lose: int) -> None:
-        self.id, self.variant, self.lose, self.sent = ident, variant, lose, []
+    def __init__(self, ident: str, variant: int, lose: int, late: int = 0) -> None:
+        self.id, self.variant, self.lose, self.late, self.sent = ident, variant, lose, late, []
+        self.pending: int | None = None
         self.protocol = self
 
     async def send_command(self, cmd: str) -> str:
@@ -164,34 +167,55 @@ class _VariantChip:
         if cmd.startswith("set plvariant"):
             if self.lose > 0:
                 self.lose -= 1
-            else:
-                self.variant = int(cmd.split()[2])
+            elif self.pending is None:  # a set again before the report changes nothing
+                self.pending, self.wait = int(cmd.split()[2]), self.late
             return "OK"
+        if self.pending is not None:
+            if self.wait == 0:
+                self.variant, self.pending = self.pending, None
+            else:
+                self.wait -= 1
         return json.dumps({"version": "b1", "plVariant": self.variant})
 
 
-@pytest.mark.parametrize(("lose", "ok"), [(0, True), (1, True), (2, False)])
-async def test_a_lost_variant_is_set_again_and_reported(
-    monkeypatch: pytest.MonkeyPatch, lose: int, ok: bool
+POLLS = int(pattern_lock.VARIANT_APPLY_S / pattern_lock.VARIANT_POLL_S)
+
+
+@pytest.mark.parametrize(
+    ("lose", "late", "ok", "resends"),
+    [
+        (0, 0, True, 1),
+        (1, 0, True, 2),  # the first set again lost, the one halfway takes
+        (2, 0, False, 2),  # both lost
+        (0, 3, True, 1),  # took, shown 3 reads later (the next cycle report)
+        (0, POLLS - 1, True, 2),  # shown at the last read (the halfway set sent meanwhile)
+        (0, POLLS, False, 2),  # not shown in time
+    ],
+)
+async def test_a_lost_or_late_variant_is_waited_for_and_reported(
+    monkeypatch: pytest.MonkeyPatch, lose: int, late: int, ok: bool, resends: int
 ) -> None:
-    """A chip not on the variant at the first read is sent it again (VARIANT_TRIES reads in
-    all); the retries are reported, and a chip still off after them fails the unit."""
+    """A chip not on the variant at the first read is sent it again and read for up to
+    VARIANT_APPLY_S (job ae3ab7068e88: the S3 applies the set at its next cycle report, after
+    the old half second of reads); the sets sent again are reported, and a chip still off after
+    the wait fails the unit."""
     a = _VariantChip("AAAAAAAAAAAAAAAA", 3, 0)  # the session's set took
-    b = _VariantChip("BBBBBBBBBBBBBBBB", 0, lose)  # it didn't
+    b = _VariantChip("BBBBBBBBBBBBBBBB", 0, lose, late)  # it didn't
+    slept: list[float] = []
 
     async def connected(ids: list[str]) -> list[Any]:
         return [a, b]
 
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
     monkeypatch.setattr(pattern_lock, "_connected", connected)
-    monkeypatch.setattr(pattern_lock.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(pattern_lock.asyncio, "sleep", sleep)
     v = await pattern_lock.variant.__wrapped__(["x", "y"], 3)
     assert v["ok"] is ok and v["got"]["AAAAAAAAAAAA"] == 3
     assert "AAAAAAAAAAAA" not in v["retries"] and a.sent == ["json info"]
-    assert v["retries"]["BBBBBBBBBBBB"] == [0] * min(lose + 1, pattern_lock.VARIANT_TRIES - 1)
-
-
-async def _no_sleep(s: float) -> None:
-    return None
+    assert v["retries"]["BBBBBBBBBBBB"] == [0] * resends
+    assert sum(slept) <= pattern_lock.VARIANT_APPLY_S
 
 
 # -- what it publishes ---------------------------------------------------------------------------
