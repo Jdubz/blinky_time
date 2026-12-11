@@ -1055,3 +1055,88 @@ def test_rhythm_signals_judge_the_measured_share_unrounded(monkeypatch: pytest.M
 
     monkeypatch.setattr(hc, "_groove_late_all", late)
     assert _verdicts(hw_synth.response())["rhythm signals"] == hc.NO
+
+
+def _with_records(
+    cap: dict[str, Any], every: int = 25, edit: Any = None, sf: bool = True
+) -> dict[str, Any]:
+    """The synthetic capture with the pattern lock signal streamed, the frame clock (sf, one frame
+    per 16 ms) on every line and a cycle record (plr) every ``every`` lines from the groove on, as
+    the firmware sends one on the first line after each report; ``edit(i, rec)`` changes record i."""
+    rows = cap["devices"]["grid"]["rows"]
+    t0 = rows[0]["t"]
+    n = 0
+    for k, r in enumerate(rows):
+        r.update(PL_OK)
+        f = int((r["t"] - t0) / 16.0) + 1000
+        if sf:
+            r["sf"] = f
+        if k % every == 0 and k > 0:
+            n += 1
+            rec = [n, 0, f - 1, 32768, 2048000, 1, 31, "01010101", 33, "0100000000", 1]
+            if edit is not None:
+                rec = edit(n, rec)
+            if rec is not None:  # None: the line carrying it dropped
+                r["plr"] = rec
+    return cap
+
+
+def test_cycle_records_pass_when_well_formed() -> None:
+    v = _verdicts(_with_records(hw_synth.response()))
+    assert v["rhythm signals"] == hc.YES
+    row = hc._row(
+        {"m": {"ts": 1000, "sf": 12, "plr": [1, 0, 11, 0, 65536, 0, 1, "00", 0, "", 0]}}, 0.0
+    )
+    assert row is not None and row["sf"] == 12 and row["plr"][0] == 1
+
+
+def _set(i: int, j: int, val: Any) -> Any:
+    def edit(n: int, rec: list[Any]) -> list[Any]:
+        if n == i:
+            rec = list(rec)
+            rec[j] = val
+        return rec
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    ("edit", "why"),
+    [
+        (_set(5, 7, "010101"), "a mask shorter than its bins"),
+        (_set(5, 7, "01010180"), "a bin past the signal's 31"),
+        (_set(5, 9, "01zz000000"), "a fold mask that isn't hex"),
+        (_set(5, 8, 265), "a fold longer than MAX_BINS"),
+        (_set(5, 1, 4), "a variant past K_snare"),
+        (_set(5, 4, 0), "a period of 0"),
+        (_set(5, 10, 2), "a fold lock other than 0 or 1"),
+        (_set(5, 0, 7), "records out of order (cycle 5 reads 7, then 6)"),
+        (_set(5, 2, 10), "a frame before the previous record's"),
+        (_set(5, 2, 10**6), "a record from after its line's frame"),
+        (lambda n, rec: rec[:10], "a record of 10 fields"),
+        (lambda n, rec: [*rec[:8], 33, "0000000000", 0], "the fold never predicting"),
+    ],
+)
+def test_cycle_records_fail_when_wrong(edit: Any, why: str) -> None:
+    assert _verdicts(_with_records(hw_synth.response(), edit=edit))["rhythm signals"] == hc.NO, why
+
+
+def test_a_dropped_line_loses_a_record_within_the_allowance() -> None:
+    cap = _with_records(hw_synth.response(), edit=lambda n, rec: None if n == 5 else rec)
+    assert _verdicts(cap)["rhythm signals"] == hc.YES
+    n = sum(1 for r in cap["devices"]["grid"]["rows"] if r.get("plr") is not None)
+    many = int(hc.PLR_LOST_MAX * n) + 2
+    cap = _with_records(hw_synth.response(), edit=lambda k, rec: None if 3 <= k < 3 + many else rec)
+    assert _verdicts(cap)["rhythm signals"] == hc.NO
+
+
+def test_cycle_records_fail_when_too_few_in_the_groove() -> None:
+    # one record every 2000 lines: none in the groove's last seconds
+    assert _verdicts(_with_records(hw_synth.response(), every=2000))["rhythm signals"] == hc.NO
+
+
+def test_the_frame_clock_is_checked_like_the_other_fields() -> None:
+    cap = _with_records(hw_synth.response())
+    for r in cap["devices"]["grid"]["rows"][::3]:
+        r.pop("sf")  # on two thirds of the lines only
+    assert _verdicts(cap)["rhythm signals"] == hc.NO
