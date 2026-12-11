@@ -78,7 +78,13 @@ UNITS = (
     "blinky-staging.timer",
     "blinky-pr-queue.service",  # the PR hardware queue (pr_queue.py, docs/DEV_LOOP.md)
     "blinky-pr-queue.timer",
+    # One journal line per boot: how the previous boot ended (boot_report.py, "Memory and logs").
+    "blinky-boot-report.service",
 )
+# Units enabled when first installed, besides the timers (which are also started): the boot
+# report runs at every boot from the next one on. Not started at install: install_units runs
+# before the link moves, so ~/blinky-deploy may still be a slot without its script.
+ENABLE_ON_INSTALL = ("blinky-boot-report.service",)
 # Alloy (the box's telemetry forwarder to the central LGTM stack): its config ships in the slot and
 # is installed verbatim when it differs, then Alloy reloads (SIGHUP). setup.sh installs Alloy itself
 # and /etc/default/alloy (the push endpoints, from the box's private
@@ -320,7 +326,7 @@ def install_units(slot: Path, only_missing: bool = False) -> list[str]:
         "@DEPLOY_DIR@": str(LINK),
         "@HOME_DIR@": str(HOME),
     }
-    changed, new_timers = [], []
+    changed, new_enabled = [], []
     for unit in UNITS:
         text = (slot / "scripts" / "testbox" / f"{unit}.in").read_text()
         for k, v in subs.items():
@@ -329,17 +335,23 @@ def install_units(slot: Path, only_missing: bool = False) -> list[str]:
         if only_missing and dest.is_file():
             continue
         if not dest.is_file() or dest.read_text() != text:
-            if not dest.is_file() and unit.endswith(".timer"):
-                new_timers.append(unit)
+            if not dest.is_file() and enabled_on_install(unit):
+                new_enabled.append(unit)
             run("sudo", "-n", "tee", str(dest), cwd=HOME, timeout=30, stdin=text)
             changed.append(unit)
     if changed:
         run("sudo", "-n", "systemctl", "daemon-reload", cwd=HOME, timeout=60)
         log(f"installed {', '.join(changed)} from {slot.name}")
-    for timer in new_timers:  # a timer that first arrives with a deploy (setup.sh enables the rest)
-        run("sudo", "-n", "systemctl", "enable", "--now", timer, cwd=HOME, timeout=60)
-        log(f"enabled {timer}")
+    for unit in new_enabled:  # a unit that first arrives with a deploy (setup.sh enables the rest)
+        now = ["--now"] if unit.endswith(".timer") else []
+        run("sudo", "-n", "systemctl", "enable", *now, unit, cwd=HOME, timeout=60)
+        log(f"enabled {unit}")
     return changed
+
+
+def enabled_on_install(unit: str) -> bool:
+    """Whether install_units enables ``unit`` the first time it installs it."""
+    return unit.endswith(".timer") or unit in ENABLE_ON_INSTALL
 
 
 def read_live_alloy_config() -> str | None:

@@ -147,6 +147,71 @@ prometheus.relabel "node_job" {
 	}
 }
 
+// Per-process memory and CPU (namedprocess_namegroup_*: memory_bytes{memtype="resident"|"swapped"},
+// cpu_seconds_total, num_procs), grouped into a few fixed names so the series stay few: on
+// 2026-12-10 the box hung under memory pressure and nothing said which process held the memory
+// (TEST_BOX.md, "Memory and logs"). The first matching block names a process; each process is
+// grouped by its own command line (track_children off), so the audio player a blinky-server step
+// starts and the git a Claude session runs count as themselves, and whatever matches nothing
+// (the shells and tools sessions run, the system's daemons, kernel threads: kswapd and the zram
+// compressor show here under pressure) is "other".
+prometheus.exporter.process "box" {
+	track_children = false
+	gather_smaps   = false
+
+	matcher {
+		name    = "blinky-server"
+		cmdline = ["-m blinky_server"]
+	}
+
+	matcher {
+		name = "audio-player"
+		comm = ["ffplay"]
+	}
+
+	matcher {
+		name    = "audio-player"
+		cmdline = ["alsa_play\\.py"]
+	}
+
+	matcher {
+		name = "alloy"
+		comm = ["alloy"]
+	}
+
+	matcher {
+		name = "claude"
+		comm = ["claude", "node", "npm", "npx"]
+	}
+
+	matcher {
+		name = "git"
+		comm = ["git", "gh", "git-remote-http", "git-remote-https"]
+	}
+
+	matcher {
+		name    = "other"
+		cmdline = [".*"]
+	}
+}
+
+prometheus.scrape "process" {
+	targets         = prometheus.exporter.process.box.targets
+	forward_to      = [prometheus.relabel.process_job.receiver]
+	job_name        = "process"
+	scrape_interval = "15s"
+}
+
+// Same default-label override as node: the exporter tags job="integrations/process".
+prometheus.relabel "process_job" {
+	forward_to = [prometheus.remote_write.central.receiver]
+
+	rule {
+		target_label = "job"
+		replacement  = "process"
+	}
+}
+
 // blinky-server's /metrics (telemetry.py): per-device health from json info, flash, workflow,
 // step and staging-suite metrics. job="blinky-server" is what dashboards and alerts key on.
 prometheus.scrape "blinky_server" {

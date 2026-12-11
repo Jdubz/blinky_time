@@ -17,10 +17,13 @@
 #      that develops on it (sudoers.in)
 #   6. Bluetooth off at the OS level (the box server must never adopt a production device),
 #      and a udev rule so the user can drive the XIAO Debug Mate (SWD recovery) with OpenOCD
+#  6b. a persistent journal (journald-persistent.conf), so `journalctl -b -1` shows how the last
+#      boot ended
 #   7. an SSH key for the user
 #   8. the deploy worktree (~/blinky-deploy -> ~/.local/share/blinky-deploy/blinky-deploy-a|b) and
 #      blinky-server.service running from it with --no-ble; blinky-deploy.timer keeps it at
 #      master once CI and review pass (deploy.py). The dev clone is never what the server runs.
+#      blinky-boot-report.service logs one line per boot: how the previous boot ended.
 #   9. Grafana Alloy, shipping the box's journal, host metrics and traces to the central LGTM
 #      stack (scripts/testbox/alloy/testbox.alloy). Its push endpoints come from
 #      the private ~/.config/blinky/observability.env (template: observability.env.example);
@@ -207,6 +210,19 @@ RULES
   return 0
 }
 
+# A persistent journal (journald-persistent.conf): Pi OS keeps it in RAM, so a hang or a power loss
+# took the evidence with it. The boot report (boot_report.py) reads the previous boot's journal.
+persistent_journal() {
+  local dir=/etc/systemd/journald.conf.d out=/etc/systemd/journald.conf.d/90-blinky-persistent.conf
+  mkdir -p "$dir" /var/log/journal || return 1
+  if ! cmp -s "$HERE/journald-persistent.conf" "$out"; then
+    install -m 0644 "$HERE/journald-persistent.conf" "$out" || return 1
+    systemd-tmpfiles --create --prefix /var/log/journal || return 1
+    systemctl restart systemd-journald || return 1
+    journalctl --flush || return 1
+  fi
+}
+
 user_ssh_key() {
   local key="$HOME_DIR/.ssh/id_ed25519"
   if [[ ! -f "$key" ]]; then
@@ -226,7 +242,7 @@ install_service() {
   local unit
   for unit in blinky-server.service blinky-deploy.service blinky-deploy.timer \
     blinky-staging.service blinky-staging.timer blinky-pr-queue.service blinky-pr-queue.timer \
-    blinky-fleetwatch.service blinky-fleetwatch.timer; do
+    blinky-fleetwatch.service blinky-fleetwatch.timer blinky-boot-report.service; do
     sed -e "s|@USER@|$TARGET_USER|g" -e "s|@SERVER_DIR@|$DEPLOY_DIR/blinky-server|g" \
       -e "s|@DEPLOY_DIR@|$DEPLOY_DIR|g" -e "s|@HOME_DIR@|$HOME_DIR|g" \
       "$HERE/$unit.in" > "/etc/systemd/system/$unit" || return 1
@@ -237,7 +253,8 @@ install_service() {
     systemctl enable --now blinky-deploy.timer &&
     systemctl enable --now blinky-staging.timer &&
     systemctl enable --now blinky-pr-queue.timer &&
-    systemctl enable --now blinky-fleetwatch.timer || return 1
+    systemctl enable --now blinky-fleetwatch.timer &&
+    systemctl enable blinky-boot-report.service || return 1
   local i
   for i in $(seq 1 30); do
     curl -fsS -o /dev/null http://127.0.0.1:8420/api/devices && return 0
@@ -438,6 +455,7 @@ step "blinky-console"     build_console
 step "sudoers"            install_sudoers
 step "bluetooth off"      disable_bluetooth
 step "debug mate udev"    debug_mate_udev
+step "persistent journal" persistent_journal
 step "user ssh key"       user_ssh_key
 step "deploy worktree"    deploy_worktree
 step "blinky-server unit" install_service
