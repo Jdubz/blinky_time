@@ -1227,6 +1227,9 @@ PL_MAX_BINS = 264  # PatternLockSignal::MAX_BINS: the longest mask, the signal's
 PLR_LATE_MIN = (
     4  # cycle records in the groove's last LATE_S seconds (a beat is 0.5 s at its 120 BPM)
 )
+# A record rides one stream line, so a line the firmware drops loses it: the gap is counted, and
+# fails only beyond this share of the records' span (dropped lines alone are serial_dropped's warn).
+PLR_LOST_MAX = 0.05
 
 
 def _hex_mask(h: Any, n: Any) -> list[int] | None:
@@ -1267,30 +1270,37 @@ def _plr_ok(v: Any) -> bool:
 
 
 def _pl_records(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
-    """The cycle records (plr) on firmware that streams them: every one well formed; none lost (each
-    record's cycle the previous one's + 1, frames rising); none from after its line's frame (sf, + 2
-    for the other core's report between the two reads on the ESP32-S3); in the groove's last LATE_S
-    seconds at least PLR_LATE_MIN records, the fold predicting on at least half of them."""
+    """The cycle records (plr) on firmware that streams them: every one well formed; in order (each
+    record's cycle and frame past the previous one's); lost records (cycle gaps: their lines dropped)
+    at most PLR_LOST_MAX of the span; none from after its line's frame (sf, + 2 for the other core's
+    report between the two reads on the ESP32-S3); in the groove's last LATE_S seconds at least
+    PLR_LATE_MIN records, the fold predicting on at least half of them."""
     recs = [(r.get("sf"), r["plr"]) for r in ctx["rows"] if r.get("plr") is not None]
     bad = [v for _, v in recs if not _plr_ok(v)]
     good = [(sf, v) for sf, v in recs if _plr_ok(v)]
-    lost = sum(1 for (_, a), (_, b) in itertools.pairwise(good) if b[0] != a[0] + 1 or b[2] <= a[2])
+    pairs = [(a, b) for (_, a), (_, b) in itertools.pairwise(good)]
+    disorder = sum(1 for a, b in pairs if b[0] <= a[0] or b[2] <= a[2])
+    lost = sum(b[0] - a[0] - 1 for a, b in pairs if b[0] > a[0] + 1 and b[2] > a[2])
+    span = good[-1][1][0] - good[0][1][0] + 1 if good else 0
     ahead = sum(1 for sf, v in good if isinstance(sf, int) and v[2] > sf + 2)
     late = [v for v in _groove_late_all(ctx, "plr") if v is not None and _plr_ok(v)]
     fold_on = sum(1 for v in late if _hex_mask(v[9], v[8]))
     ok = (
         not bad
-        and not lost
+        and not disorder
+        and lost <= PLR_LOST_MAX * span
         and not ahead
         and len(late) >= PLR_LATE_MIN
         and 2 * fold_on >= len(late)
     )
     ev = (
-        f"{len(recs)} cycle records, {len(bad)} malformed, {lost} lost or out of order, {ahead} "
+        f"{len(recs)} cycle records, {len(bad)} malformed, {disorder} out of order, {lost} lost of "
+        f"{span}, {ahead} "
         f"ahead of their line; {len(late)} in the groove's last {LATE_S:g} s, the fold predicting "
         f"on {fold_on}"
     )
-    return ok, ev, {"records": len(recs), "malformed": bad[:4], "lost": lost, "ahead": ahead,
+    return ok, ev, {"records": len(recs), "malformed": bad[:4], "disorder": disorder, "lost": lost,
+                    "ahead": ahead,
                     "late": len(late), "fold_on": fold_on}  # fmt: skip
 
 

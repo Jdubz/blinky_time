@@ -1076,7 +1076,8 @@ def _with_records(
             rec = [n, 0, f - 1, 32768, 2048000, 1, 31, "01010101", 33, "0100000000", 1]
             if edit is not None:
                 rec = edit(n, rec)
-            r["plr"] = rec
+            if rec is not None:  # None: the line carrying it dropped
+                r["plr"] = rec
     return cap
 
 
@@ -1109,7 +1110,8 @@ def _set(i: int, j: int, val: Any) -> Any:
         (_set(5, 1, 4), "a variant past K_snare"),
         (_set(5, 4, 0), "a period of 0"),
         (_set(5, 10, 2), "a fold lock other than 0 or 1"),
-        (_set(5, 0, 7), "a record lost (cycle 5 reads 7)"),
+        (_set(5, 0, 7), "records out of order (cycle 5 reads 7, then 6)"),
+        (_set(5, 2, 10), "a frame before the previous record's"),
         (_set(5, 2, 10**6), "a record from after its line's frame"),
         (lambda n, rec: rec[:10], "a record of 10 fields"),
         (lambda n, rec: [*rec[:8], 33, "0000000000", 0], "the fold never predicting"),
@@ -1117,6 +1119,15 @@ def _set(i: int, j: int, val: Any) -> Any:
 )
 def test_cycle_records_fail_when_wrong(edit: Any, why: str) -> None:
     assert _verdicts(_with_records(hw_synth.response(), edit=edit))["rhythm signals"] == hc.NO, why
+
+
+def test_a_dropped_line_loses_a_record_within_the_allowance() -> None:
+    cap = _with_records(hw_synth.response(), edit=lambda n, rec: None if n == 5 else rec)
+    assert _verdicts(cap)["rhythm signals"] == hc.YES
+    n = sum(1 for r in cap["devices"]["grid"]["rows"] if r.get("plr") is not None)
+    many = int(hc.PLR_LOST_MAX * n) + 2
+    cap = _with_records(hw_synth.response(), edit=lambda k, rec: None if 3 <= k < 3 + many else rec)
+    assert _verdicts(cap)["rhythm signals"] == hc.NO
 
 
 def test_cycle_records_fail_when_too_few_in_the_groove() -> None:
