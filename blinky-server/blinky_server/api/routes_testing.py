@@ -7,6 +7,7 @@ for progress and results. While the server is restarting, submissions answer 503
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from blinky_scoring.track_discovery import discover_tracks
@@ -445,14 +446,16 @@ async def list_jobs() -> list[dict[str, Any]]:
 
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: str) -> dict[str, Any]:
-    """Get status/progress/result for a test job (raw captures inlined)."""
+    """Get status/progress/result for a test job. A finished validation job's raw captures are
+    inlined (``workflows.inline_raw``), read off the event loop; every other job names its
+    captures' files (``raw_capture_path``)."""
     _require_store()
     from ..testing.workflows import TEST_JOBS, inline_raw
 
     job = await jobs.get(TEST_JOBS, job_id)
     if not job:
         raise HTTPException(404, f"Job not found: {job_id}")
-    return inline_raw(job)
+    return await asyncio.to_thread(inline_raw, job)
 
 
 # ── Track Discovery ──

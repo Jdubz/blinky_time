@@ -612,13 +612,27 @@ async def capture_nn(device_id: str, duration_ms: float, output: str) -> dict[st
     return await nn_capture(device_id, duration_ms, output)
 
 
+# The one job kind whose status inlines its runs' raw captures: a validation run with
+# ``persist_raw``, which the camera review (scripts/testbox/camera/) and gate-(b) tooling read from
+# the finished job's result.
+INLINE_RAW_KINDS = ("validate",)
+
+
 def inline_raw(job: dict[str, Any]) -> dict[str, Any]:
-    """A validation job with its runs' raw captures read back from their files, as the API
-    returned them before they moved out of the step results (gate-(b) tooling reads them)."""
+    """A finished validation job with its runs' raw captures read back from their files, as the
+    API returned them before they moved out of the step results (gate-(b) tooling reads them).
+
+    Only a complete ``validate`` job's ``results``: never a running or failed job's partial
+    results, and never another kind's. Those keep ``raw_capture_path`` (the files on the box).
+    Reading every finished run's capture on each poll was the box's 2026-12-10 hang: the pattern
+    lock measurement keeps two ~3 MB captures per unit, and each poll of its status parsed all of
+    them (1.9 GB resident by unit 140, the event loop stalled for seconds, swap full)."""
     res = job.get("result")
+    if job.get("kind") not in INLINE_RAW_KINDS or job.get("status") != "complete":
+        return job
     if not isinstance(res, dict):
         return job
-    for entry in res.get("results", []) + res.get("partial_results", []):
+    for entry in res.get("results", []):
         paths = entry.pop("raw_capture_path", None) if isinstance(entry, dict) else None
         if paths:
             entry["raw_capture"] = {d: json.loads(Path(p).read_text()) for d, p in paths.items()}
