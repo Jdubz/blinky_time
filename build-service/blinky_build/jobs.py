@@ -284,13 +284,16 @@ class JobStore:
 
     def find_reusable(self, sha, kind="build"):
         """The newest done job of ``sha`` and ``kind``, else one still queued or running, else
-        None."""
+        None. A check that failed is not reused: asking again runs it again."""
         done = inflight = None
         for job_id in self.ids():
             meta = self.meta(job_id)
             if not meta or meta.get("sha") != sha or self.kind(meta) != kind:
                 continue
-            state = (self.status(job_id) or {}).get("state")
+            st = self.status(job_id) or {}
+            state = st.get("state")
+            if state == "done" and kind.startswith("check:") and st.get("conclusion") != "success":
+                continue
             if state == "done":
                 done = job_id
             elif state in ("queued", "building"):
@@ -331,8 +334,11 @@ class JobStore:
 
     # ---------------------------------------------------------------- worker ---
 
-    def next_queued(self):
+    def next_queued(self, takes=lambda kind: True):
+        """The oldest job waiting, of the kinds this worker ``takes``."""
         for job_id in self.ids():
+            if not takes(self.kind(self.meta(job_id))):
+                continue
             d = self.root / job_id
             if not (d / "claim").exists() and not (d / "status.json").exists():
                 return job_id

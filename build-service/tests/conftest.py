@@ -375,13 +375,14 @@ def worker_env(tmp_path, monkeypatch, remote):
         (offchip / rel).parent.mkdir(parents=True, exist_ok=True)
         (offchip / rel).write_text("stub\n")
 
-    def make(tc=None, tools=True):
+    def make(tc=None, tools=True, role=""):
         if tc is not None:
             tc_file.write_text(json.dumps(tc))
         cfg = worker.Config(
             jobs=tmp_path / "jobs", cache=tmp_path / "cache", src=tmp_path / "src",
             toolchain_file=tc_file, output=tmp_path / "blinky-build-out", timeout=120,
             home=tmp_path / "home", offchip=offchip if tools else tmp_path / "no-offchip",
+            role=role,
         )
         return worker.Worker(cfg)
 
