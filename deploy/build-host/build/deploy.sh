@@ -36,7 +36,7 @@ export BLINKY_BUILD_TOKEN
 #    no host mounts, no secrets): several minutes the first time, cached afterwards.
 compose build --pull
 
-# 4. Let a build in flight finish before the worker is recreated (it would fail it; the box retries),
+# 4. Let a build in flight finish before the workers are recreated (it would fail it; the box retries),
 #    up to 15 minutes. A recreate only happens when the image or config changed.
 worker=$(compose ps -q worker 2>/dev/null || true)
 if [ -n "$worker" ]; then
@@ -47,26 +47,26 @@ from blinky_build.jobs import JobStore
 s = JobStore("/jobs")
 print(sum((s.status(i) or {}).get("state") in ("queued", "building") for i in s.ids()))' 2>/dev/null || echo 0)
     [ "$busy" = 0 ] && break
-    [ $SECONDS -lt $deadline ] || { echo "builds still running after 15 min: recreating anyway"; break; }
-    echo "waiting for $busy build(s) in flight"; sleep 15
+    [ $SECONDS -lt $deadline ] || { echo "jobs still running after 15 min: recreating anyway"; break; }
+    echo "waiting for $busy job(s) in flight"; sleep 15
   done
 fi
 
 # 5. Start (`name: blinky-build` makes this a recreate in place on the same volumes).
 compose up -d --no-build --remove-orphans
 
-# 6. Both healthy, running the images just built, and the api answers on its address only.
+# 6. All healthy, running the images just built, and the api answers on its address only.
 deadline=$((SECONDS + 180))
-for svc in api worker; do
+for svc in api worker checker; do
   until [ "$(docker inspect -f '{{.State.Health.Status}}' "$(compose ps -q "$svc")" 2>/dev/null)" = healthy ]; do
     [ $SECONDS -lt $deadline ] || { echo "$svc did not become healthy" >&2; compose logs --tail 50 "$svc"; exit 1; }
     sleep 3
   done
-  want=$(docker image inspect -f '{{.Id}}' "blinky-build-$svc:latest")
+  want=$(docker image inspect -f '{{.Id}}' "blinky-build-${svc/checker/worker}:latest")   # one image for both workers
   got=$(docker inspect -f '{{.Image}}' "$(compose ps -q "$svc")")
   [ "$got" = "$want" ] || { echo "$svc runs image $got, not the one just built ($want)" >&2; exit 1; }
 done
 curl -fsS --max-time 10 "http://$BIND:$PORT/v1/healthz" >/dev/null || { echo "the api does not answer on its address" >&2; exit 1; }
 ports=$(docker port "$(compose ps -q api)" | sort -u)
 [ "$ports" = "$PORT/tcp -> $BIND:$PORT" ] || { echo "the api publishes: $ports" >&2; exit 1; }
-echo "blinky-build deployed: build-service ${BLINKY_BUILD_SERVICE_VERSION:0:12}, both healthy, api on its private address only."
+echo "blinky-build deployed: build-service ${BLINKY_BUILD_SERVICE_VERSION:0:12}, all healthy, api on its private address only."

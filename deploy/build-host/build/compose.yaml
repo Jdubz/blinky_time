@@ -9,16 +9,16 @@
 # TRUST (docs/DEV_LOOP.md, "Trust"); check_config.py refuses a config that loosens any of it:
 #   * the api builds only commits on the firmware repo's own branches (its mirror fetches refs/heads/*,
 #     never a commit by SHA), or bundles from the box. It runs no repository code.
-#   * the worker runs the firmware's build scripts with NO NETWORK, as uid 10001, with no capabilities,
-#     no new privileges, no docker socket and no host mounts (only its two named volumes), on the
-#     host's non-prod cores and capped on memory and PIDs. It holds no secret.
+#   * the worker (builds) and the checker (the PRs' heavy test jobs) run the firmware's scripts with NO NETWORK, as uid 10001, with no capabilities,
+#     no new privileges, no docker socket and no host mounts (only two named volumes each), on the
+#     host's non-prod cores and capped on memory and PIDs. They hold no secret.
 #   * the api is published on one private address of the host only (build.env), behind a bearer token
 #     rendered from 1Password by deploy.sh.
 #   * nothing here is a GitHub runner, and nothing ever registers as one.
 #
 # Every host-specific value comes from build.env (gitignored; build.env.example). The project, service,
 # network and volume names are load-bearing: they are the names the stack has always run under, so a
-# deploy recreates the same containers (blinky-build-api-1, blinky-build-worker-1) on the same volumes.
+# deploy recreates the same containers (blinky-build-api-1, blinky-build-worker-1, blinky-build-checker-1) on the same volumes.
 name: blinky-build
 
 x-fenced: &fenced
@@ -81,6 +81,8 @@ services:
         FIRMWARE_TOOLCHAIN_REF: 7396fb70e068b124ef8ebd972ccbfa5c12e0dab4
       labels:
         org.opencontainers.image.revision: ${BLINKY_BUILD_SERVICE_VERSION:?deploy.sh sets it}
+    environment:
+      BLINKY_BUILD_ROLE: build
     network_mode: none   # ALWAYS. The source arrives through the job volume.
     volumes:
       - jobs:/jobs
@@ -92,12 +94,35 @@ services:
     memswap_limit: 6g    # == mem_limit, or the limit is escapable via swap
     pids_limit: 2048
     healthcheck:
-      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time() - os.path.getmtime('/jobs/.worker/heartbeat') > 60)"]
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time() - os.path.getmtime('/jobs/.worker/heartbeat-build') > 60)"]
       interval: 30s
       timeout: 10s
       retries: 3
 
-# The api's network (the worker has none), labelled so docker-gc's network prune leaves it alone.
+  # The same image and the same fences, for the checks only (the firmware PRs' heavy test jobs, 5-40
+  # minutes each): a check never holds up a build the box waits for. It shares the job volume with the
+  # worker, as two builds share it: both run only commits from the firmware repo's own branches.
+  checker:
+    <<: *fenced
+    image: blinky-build-worker:latest
+    cpu_shares: 128   # a build goes first
+    environment:
+      BLINKY_BUILD_ROLE: check
+    network_mode: none   # ALWAYS, as the worker.
+    volumes:
+      - jobs:/jobs
+      - checkcache:/cache   # its own: the worker prunes and rewrites its cache as it likes
+    tmpfs: ["/tmp:size=2g"]
+    mem_limit: 10g          # one test process per CPU
+    memswap_limit: 10g
+    pids_limit: 2048
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time() - os.path.getmtime('/jobs/.worker/heartbeat-check') > 60)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+# The api's network (the worker and the checker have none), labelled so docker-gc's network prune leaves it alone.
 networks:
   default:
     labels:
@@ -111,3 +136,5 @@ volumes:
     name: blinky-build-jobs
   cache:
     name: blinky-build-cache
+  checkcache:
+    name: blinky-build-check-cache

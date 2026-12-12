@@ -14,6 +14,9 @@ nothing else:
                                      the corpus the commit pins, which the api fetched from the
                                      corpus repo's own branches (never by SHA) and put in the job
   pip install <packages>             every package named installed in the image (PROVIDED_PIP)
+  bash scripts/ci/build_service_verdict.sh
+                                     GitHub's job following this service's own verdict on the
+                                     commit: nothing to follow here
   arduino-cli config init / bash tools/setup_tflite_lib.sh [--ci]
                                      the toolchain baked into the image, the commit's TFLite pin
                                      included (the worker checks the commit's toolchain pin)
@@ -40,10 +43,11 @@ WORKFLOW = ".github/workflows/pr-validation.yml"
 CHECKS = ("tracker-harness", "tracker-harness-nn")
 
 # Python packages the image installs (requirements-worker.txt), by normalized name.
-PROVIDED_PIP = frozenset({"numpy", "imageio-ffmpeg", "pytest"})
+PROVIDED_PIP = frozenset({"numpy", "imageio-ffmpeg", "pytest", "pytest-xdist"})
 
 _PROVIDED_LINES = (
     re.compile(r"git submodule update --init(?: --depth \d+)? corpus"),
+    re.compile(r"bash scripts/ci/build_service_verdict\.sh"),
     re.compile(r"arduino-cli config init"),
     re.compile(r"bash tools/setup_tflite_lib\.sh(?: --ci)?"),
 )
