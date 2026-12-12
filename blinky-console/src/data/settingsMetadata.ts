@@ -484,10 +484,17 @@ export const settingsMetadata: Record<string, SettingMetadata> = {
   },
 
   // Pulse detection
+  // Firmware before settings v101 (blinky-firmware#473); devices on an older stable release still report it.
   fluxdelta: {
     displayName: 'Flux Onset Delta',
     tooltip:
-      'Spectral-flux onset threshold (0.5-60): the SuperFlux value must exceed its 100 ms average by this much. Higher = fewer onsets. Default: 7.',
+      'Spectral-flux onset threshold (0.5-60): the SuperFlux value must exceed its 100 ms average by this much. Higher = fewer onsets. Default: 8.',
+    unit: '',
+  },
+  fluxpeak: {
+    displayName: 'Flux Onset Peak Share',
+    tooltip:
+      'Spectral-flux onset threshold as a share (0-1) of the recent flux peak: the SuperFlux value must exceed its 100 ms average by this much of the peak, and by at least 4.5. Higher = fewer onsets. Default: 0.215.',
     unit: '',
   },
 

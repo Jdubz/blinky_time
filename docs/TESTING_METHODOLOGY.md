@@ -70,7 +70,7 @@ blinky-firmware's CI runs it too (the "Tracker Harness" job in its `pr-validatio
 **When:** After every flash. Verify firmware boots and the feature activates.
 
 ```
-run_test(port="<chip id or port>", tracks=["techno-minimal-01"], duration_ms=30000, commands=["set fluxdelta 8"])
+run_test(port="<chip id or port>", tracks=["techno-minimal-01"], duration_ms=30000, commands=["set fluxpeak 0.215"])
 # returns job_id — poll with check_test_result(job_id)
 ```
 
@@ -87,9 +87,9 @@ With one chip, an A/B runs the two configurations one after the other on the sam
 ```
 # A, then B; repeat for each round
 run_validation_suite(ports=["<chip>"], tracks=["techno-minimal-01", "trance-goa-mantra", "breakbeat-background"],
-                     runs=1, duration_ms=30000, commands=["set fluxdelta 7"])
+                     runs=1, duration_ms=30000, commands=["set fluxpeak 0.215"])
 run_validation_suite(ports=["<chip>"], tracks=["techno-minimal-01", "trance-goa-mantra", "breakbeat-background"],
-                     runs=1, duration_ms=30000, commands=["set fluxdelta 8"])
+                     runs=1, duration_ms=30000, commands=["set fluxpeak 0.25"])
 # each returns job_id — poll with check_test_result(job_id)
 ```
 
