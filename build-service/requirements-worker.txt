@@ -14,9 +14,9 @@ six==1.17.0 \
 pyserial==3.5 \
     --hash=sha256:c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0
 # The checks (blinky_build/checks.py): PyYAML reads the commit's workflow (safe_load, data only);
-# numpy, imageio-ffmpeg and pytest are what the tracker harness jobs `pip install` (their
+# numpy, imageio-ffmpeg, pytest and pytest-xdist are what the tracker harness jobs `pip install` (their
 # download step is then provided by the image); iniconfig, packaging, pluggy, pygments are
-# pytest's own requirements. x86_64 wheels: the build host.
+# pytest's own requirements, execnet pytest-xdist's. x86_64 wheels: the build host.
 PyYAML==6.0.3 \
     --hash=sha256:b8bb0864c5a28024fac8a632c443c87c5aa6f215c0b126c449ae1a150412f31d
 numpy==2.3.5 \
@@ -33,3 +33,7 @@ pluggy==1.6.0 \
     --hash=sha256:e920276dd6813095e9377c0bc5566d94c932c33b27a3e3945d8389c374dd4746
 pygments==2.19.2 \
     --hash=sha256:86540386c03d588bb81d44bc3928634ff26449851e99741617ecb9037ee5ec0b
+pytest-xdist==3.9.0 \
+    --hash=sha256:e382b84c0dbd00d6183b03ca2e10a1f39778e0fadc9f36a50096417bbb577186
+execnet==2.1.2 \
+    --hash=sha256:67fba928dd5a544b783f6056f449e5e3931a5c378b128bc18501f7ea79e296ec

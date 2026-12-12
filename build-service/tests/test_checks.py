@@ -186,6 +186,52 @@ def test_the_step_env_reaches_the_step(client, remote, checker):
     assert v["conclusion"] == "success" and "built with the-compiler" in v["log_tail"]
 
 
+def test_a_failed_check_runs_again_when_asked_and_a_passed_one_does_not(client, service, remote):
+    _, b = post_check(client, remote.tip)
+    service.store.set_status(b["id"], state="done", conclusion="failure", steps=[])
+    _, again = post_check(client, remote.tip)
+    assert again["id"] != b["id"] and again["state"] == "queued"
+    assert post_check(client, remote.tip)[1]["id"] == again["id"]  # in flight: that one
+    service.store.set_status(again["id"], state="done", conclusion="success", steps=[])
+    assert post_check(client, remote.tip)[1]["id"] == again["id"]
+
+
+def test_each_role_takes_only_its_jobs(client, service, remote, worker_env, monkeypatch):
+    builder, checker = worker_env(role="build"), worker_env(role="check")
+    monkeypatch.setattr(type(checker), "image", lambda self: IMAGE)
+    _, c = post_check(client, remote.tip)
+    _, b = client.post_sha(remote.tip)  # behind the check
+    assert builder.run_once() and not builder.run_once()
+    state = lambda kind, j: client.req("GET", f"/v1/{kind}/{j['id']}")[1]["state"]  # noqa: E731
+    assert (state("builds", b), state("checks", c)) == ("done", "queued")
+    # A restart fails the jobs of its own role only: the other worker's may be running.
+    service.store.claim(c["id"])
+    service.store.set_status(c["id"], state="building")
+    builder.recover()
+    assert state("checks", c) == "building"
+    checker.recover()
+    assert state("checks", c) == "failed"
+    _, c = post_check(client, remote.tip)
+    assert checker.run_once() and state("checks", c) == "done"
+    checker.heartbeat()
+    assert (service.cfg.jobs / ".worker/heartbeat-check").exists()
+    with pytest.raises(ValueError, match="BLINKY_BUILD_ROLE"):
+        worker_env(role="checks")
+
+
+def test_githubs_step_that_follows_this_verdict_is_not_run_here():
+    after = "    - name: After the gate\n"
+    follow = (
+        "    - name: The build service's verdict\n"
+        "      env:\n        VERDICT: ${{ needs.x.outputs.verdict }}\n"
+        "      run: bash scripts/ci/build_service_verdict.sh\n"
+    )
+    text = WORKFLOW.replace(after, follow + after)
+    assert text != WORKFLOW
+    steps = checks.plan(wf(text), "tracker-harness", IMAGE)
+    assert [s.name for s in steps if s.script] == ["Corpus regression gate", "After the gate"]
+
+
 def test_untrusted_worker_fields_are_typed_and_capped(service, remote):
     _, b = service.submit_check("Jdubz/blinky-firmware", remote.tip, "tracker-harness")
     service.store.set_status(b["id"], state="done", conclusion="maybe",

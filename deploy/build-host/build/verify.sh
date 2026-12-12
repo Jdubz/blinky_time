@@ -9,13 +9,13 @@ cd "$(dirname "$0")"
 # shellcheck disable=SC1091
 . ./build.env
 A=blinky-build-api-1
-W=blinky-build-worker-1
+WORKERS="blinky-build-worker-1 blinky-build-checker-1"
 fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 is() { [ "$2" = "$3" ] && ok "$1: $2" || bad "$1: got '$2', want '$3'"; }
 
-for c in $A $W; do
+for c in $A $WORKERS; do
   echo "== $c"
   is "health" "$(docker inspect -f '{{.State.Health.Status}}' "$c")" healthy
   is "user" "$(docker inspect -f '{{.Config.User}}' "$c")" 10001:10001
@@ -31,27 +31,29 @@ for c in $A $W; do
   [ "$mem" != max ] && [ "$pids" != max ] && ok "memory and pid caps: $mem, $pids" || bad "uncapped: memory $mem, pids $pids"
 done
 
-echo "== the worker"
-is "network" "$(docker inspect -f '{{.HostConfig.NetworkMode}}' $W)" none
-is "interfaces" "$(docker exec $W python -c 'import socket; print(" ".join(sorted(n for _, n in socket.if_nameindex())))')" lo
-is "memory == memory+swap" "$(docker inspect -f '{{.HostConfig.Memory}}' $W)" "$(docker inspect -f '{{.HostConfig.MemorySwap}}' $W)"
-docker exec $W sh -c 'env | grep -qiE "token|secret|password" && exit 1 || exit 0' \
+for W in $WORKERS; do
+echo "== $W: the sandbox"
+is "network" "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$W")" none
+is "interfaces" "$(docker exec "$W" python -c 'import socket; print(" ".join(sorted(n for _, n in socket.if_nameindex())))')" lo
+is "memory == memory+swap" "$(docker inspect -f '{{.HostConfig.Memory}}' "$W")" "$(docker inspect -f '{{.HostConfig.MemorySwap}}' "$W")"
+docker exec "$W" sh -c 'env | grep -qiE "token|secret|password" && exit 1 || exit 0' \
   && ok "no credential in its environment" || bad "a credential-looking variable in the worker's environment"
-docker exec $W sh -c 'touch /opt/blinky/src/.arduino/x 2>/dev/null && exit 1 || exit 0' \
+docker exec "$W" sh -c 'touch /opt/blinky/src/.arduino/x 2>/dev/null && exit 1 || exit 0' \
   && ok "toolchain not writable" || bad "the toolchain is writable"
-docker exec $W sh -c 'touch /opt/blinky/src/.arduino-esp32s3/x 2>/dev/null && exit 1 || exit 0' \
+docker exec "$W" sh -c 'touch /opt/blinky/src/.arduino-esp32s3/x 2>/dev/null && exit 1 || exit 0' \
   && ok "ESP32-S3 toolchain not writable" || bad "the ESP32-S3 toolchain is writable"
 # rename(2) itself, not mv: on overlayfs mv falls back to copying the directory when the rename
 # returns EXDEV, which would leave a copy behind and prove nothing.
-docker exec $W python -c 'import os,sys
+docker exec "$W" python -c 'import os,sys
 s="/opt/blinky/src/.arduino"
 try: os.rename(s, s + ".x")
 except OSError: sys.exit(0)
 os.rename(s + ".x", s); sys.exit(1)' \
   && ok "toolchain can't be renamed" || bad "the toolchain directory can be renamed (and replaced)"
-docker exec $W sh -c 'rm -rf /opt/blinky/src/.arduino 2>/dev/null; test -d /opt/blinky/src/.arduino/data' \
+docker exec "$W" sh -c 'rm -rf /opt/blinky/src/.arduino 2>/dev/null; test -d /opt/blinky/src/.arduino/data' \
   && ok "toolchain can't be removed" || bad "the toolchain can be removed"
-is "checkout directory owner and mode" "$(docker exec $W stat -c '%u:%g %a' /opt/blinky/src)" "0:10001 1775"
+is "checkout directory owner and mode" "$(docker exec "$W" stat -c '%u:%g %a' /opt/blinky/src)" "0:10001 1775"
+done
 
 echo "== the api"
 is "read-only root filesystem" "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' $A)" true

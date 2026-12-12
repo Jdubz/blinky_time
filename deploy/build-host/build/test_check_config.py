@@ -31,9 +31,12 @@ GOOD = {
                       ports=[{"mode": "ingress", "host_ip": "192.0.2.10", "target": 18080,
                               "published": "18080", "protocol": "tcp"}]),
         "worker": fenced(network_mode="none", volumes=[vol("jobs", "/jobs"), vol("cache", "/cache")]),
+        "checker": fenced(network_mode="none",
+                          volumes=[vol("jobs", "/jobs"), vol("checkcache", "/cache")]),
     },
     "volumes": {"mirror": {"name": "blinky-build-mirror"}, "jobs": {"name": "blinky-build-jobs"},
-                "cache": {"name": "blinky-build-cache"}},
+                "cache": {"name": "blinky-build-cache"},
+                "checkcache": {"name": "blinky-build-check-cache"}},
 }
 
 
@@ -53,6 +56,11 @@ def test_the_shipped_shape_passes():
 
 @pytest.mark.parametrize("path,value", [
     (("services", "worker", "network_mode"), "bridge"),
+    (("services", "checker", "network_mode"), "bridge"),
+    (("services", "checker", "privileged"), True),
+    (("services", "checker", "environment"), {"BLINKY_BUILD_TOKEN": "x"}),
+    (("services", "checker", "volumes"), [vol("jobs", "/jobs"), vol("cache", "/cache")]),
+    (("services", "checker", "volumes"), [vol("jobs", "/jobs"), {"type": "bind", "source": "/", "target": "/cache"}]),
     (("services", "worker", "user"), "0:0"),
     (("services", "api", "cap_add"), ["NET_ADMIN"]),
     (("services", "worker", "privileged"), True),

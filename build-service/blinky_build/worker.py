@@ -40,6 +40,8 @@ Configuration (environment):
   BLINKY_BUILD_OUTPUT     where scripts/build.sh writes, one directory per target
                           (default /tmp/blinky-build)
   BLINKY_BUILD_TIMEOUT    seconds per step (default 1800)
+  BLINKY_BUILD_ROLE       build or check: only those jobs (default: every job). Two workers on one
+                          job volume need different roles and their own cache volumes
   BLINKY_OFFCHIP          the off-chip gate's tools (default /opt/offchip; the off-chip image's
                           layout: renode/, qemu/, NRF52840.svd.gz, the S140 hex)
 """
@@ -61,6 +63,7 @@ from .gitutil import SAFE_CONFIG, safe_env
 from .jobs import BUILD_BENCH, JobStore
 
 HEARTBEAT_S = 10
+ROLES = ("", "build", "check")  # BLINKY_BUILD_ROLE: every job, only builds, or only checks
 GATE_SCRIPT = "tests/offchip/gate.py"
 GATE_TIMEOUT_S = 20 * 60
 GATE_DETAIL_CHARS = 1500
@@ -87,7 +90,10 @@ class StepFailed(BuildFailed):
 
 class Config:
     def __init__(self, jobs, cache, src, toolchain_file, output, timeout, poll=1.0, home=None,
-                 offchip="/opt/offchip"):
+                 offchip="/opt/offchip", role=""):
+        if role not in ROLES:
+            raise ValueError(f"BLINKY_BUILD_ROLE is {role!r}, expected one of {ROLES}")
+        self.role = role
         self.jobs, self.cache, self.src = Path(jobs), Path(cache), Path(src)
         self.toolchain_file, self.output = Path(toolchain_file), Path(output)
         self.timeout, self.poll = timeout, poll
@@ -106,6 +112,7 @@ class Config:
             timeout=int(env.get("BLINKY_BUILD_TIMEOUT", "1800")),
             poll=float(env.get("BLINKY_BUILD_POLL", "1.0")),
             offchip=env.get("BLINKY_OFFCHIP", "/opt/offchip"),
+            role=env.get("BLINKY_BUILD_ROLE", ""),
         )
 
 
@@ -136,7 +143,8 @@ class Worker:
     def heartbeat(self):
         d = self.cfg.jobs / ".worker"
         d.mkdir(parents=True, exist_ok=True)
-        (d / "heartbeat").write_text(f"{time.time()}\n", encoding="utf-8")
+        name = f"heartbeat-{self.cfg.role}" if self.cfg.role else "heartbeat"
+        (d / name).write_text(f"{time.time()}\n", encoding="utf-8")
 
     def _heartbeats(self):
         while not self._stop.wait(HEARTBEAT_S):
@@ -145,10 +153,17 @@ class Worker:
             except OSError as e:
                 log(f"heartbeat failed: {e}")
 
+    def takes(self, kind):
+        """Whether this worker runs jobs of ``kind``: a ``build`` worker never waits behind a
+        check, and a ``check`` worker never holds up a build."""
+        return not self.cfg.role or (self.cfg.role == "check") == kind.startswith("check:")
+
     def recover(self):
         """A job left `building` (or claimed and never started) by a dead worker failed.
-        One worker per job volume."""
+        One worker per role and job volume."""
         for job_id in self.store.ids():
+            if not self.takes(self.store.kind(self.store.meta(job_id))):
+                continue
             d = self.cfg.jobs / job_id
             st = self.store.status(job_id) or {}
             if st.get("state") == "building" or (
@@ -171,7 +186,7 @@ class Worker:
                 log(f"removed the build cache of another toolchain: {d.name}")
 
     def run_once(self):
-        job_id = self.store.next_queued()
+        job_id = self.store.next_queued(self.takes)
         if not job_id or not self.store.claim(job_id):
             return False
         kind = self.store.kind(self.store.meta(job_id))
