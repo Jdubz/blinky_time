@@ -152,6 +152,40 @@ async def test_its_deploy_tells_the_runners_the_box_is_busy(
     assert await routes_firmware._deploy_active() is True
 
 
+@pytest.mark.parametrize("source", ["staging", "gh_dev_build"])
+async def test_the_build_measured_is_the_requested_one(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """A chip on another build gets ``sha``'s: the staging artifact by default, the branch commit's
+    GitHub dev build for ``gh_dev_build``; never both, and each stored as its own kind."""
+    from blinky_server.api import routes_firmware
+    from blinky_server.firmware import deploy_pipeline
+
+    calls: list[dict[str, Any]] = []
+
+    async def need(sha: str, ids: list[str], want: str | None) -> dict[str, Any]:
+        return {"deploy": True, "have": ["b1"], "wait": 0}
+
+    async def run_deploy(fleet: Any, job: Any, **kw: Any) -> dict[str, Any]:
+        calls.append(kw)
+        return {"status": "ok", "version": "b2"}
+
+    monkeypatch.setattr(pattern_lock, "need_firmware", need)
+    monkeypatch.setattr(pattern_lock, "_fleet", lambda: None)
+    monkeypatch.setattr(pattern_lock.jobs, "report", lambda *a: None)
+    monkeypatch.setattr(pattern_lock.jobs, "Progress", lambda: None)
+    monkeypatch.setattr(deploy_pipeline, "run_deploy", run_deploy)
+    r = await pattern_lock.firmware(SHA, ["chip"], None, *([source] if source != "staging" else []))
+    assert r == {"version": "b2", "deployed": True}
+    kw = calls[0]
+    dev = source == "gh_dev_build"
+    assert (kw["staging_sha"], kw["gh_dev_sha"]) == ((None, SHA) if dev else (SHA, None))
+    assert kw["store_firmware"] is (
+        routes_firmware._store_dev_hex if dev else routes_firmware._store_staging_hex
+    )
+    assert kw["download_dir"].name == ("dev-download" if dev else "staging-download")
+
+
 class _VariantChip:
     """A chip whose ``set plvariant`` is lost ``lose`` times before one takes, and whose
     ``json info`` shows a set that took only ``late`` reads later (the firmware applies it at its
@@ -333,12 +367,19 @@ async def test_the_route_submits_with_the_defaults(box: Any) -> None:
     assert name == "pattern_lock"
     assert req["variants"] == [0, 1, 2, 3] and req["runs"] == 2 and req["min_s"] == 90.0
     assert req["publish"] is True and req["device_ids"] == ["grid", "s3"]
+    assert req["source"] == "staging"
 
 
 async def test_the_route_is_the_box_only_and_checks_its_request(box: Any) -> None:
     c, fleet, got = box
     body = {"sha": SHA, "device_ids": ["grid"], "track_dir": "/tmp"}
-    for bad in ({"variants": [0, 4]}, {"variants": [1, 1]}, {"runs": 0}, {"sha": "abc"}):
+    for bad in (
+        {"variants": [0, 4]},
+        {"variants": [1, 1]},
+        {"runs": 0},
+        {"sha": "abc"},
+        {"source": "dev_build"},
+    ):
         assert (await c.post("/api/test/pattern-lock", json={**body, **bad})).status_code == 422
     r = await c.post("/api/test/pattern-lock", json={**body, "device_ids": ["nope"]})
     assert r.status_code == 400

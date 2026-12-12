@@ -110,7 +110,12 @@ class HardwareChecksRequest(BaseModel):
 
 class PatternLockRequest(BaseModel):
     sha: str = Field(
-        ..., pattern=r"^[0-9a-f]{40}$", description="The staging commit whose build is measured."
+        ..., pattern=r"^[0-9a-f]{40}$", description="The commit whose build is measured."
+    )
+    source: Literal["staging", "gh_dev_build"] = Field(
+        "staging",
+        description="staging: the staging commit's artifact; gh_dev_build: a branch commit's "
+        "dev-build.yml artifact, to measure a change before it merges",
     )
     device_ids: list[str] = Field(..., min_length=1, description="Explicit TEST device IDs.")
     track_dir: str = Field(..., description="The validation corpus (corpus/edm)")
@@ -307,7 +312,7 @@ async def pattern_lock(body: PatternLockRequest) -> dict[str, Any]:
     """The pattern lock signal measured on the box's chips (testing/pattern_lock.py): every
     complete review under each variant, ``runs`` times, each run's raw capture published for
     blinky-firmware's CI scorer. It yields to the hardware runners before every run and puts
-    the staging build of ``sha`` back on a chip that runs anything else. The box only (--staging).
+    the build of ``sha`` (``source``) back on a chip that runs anything else. The box only (--staging).
     Returns a job_id; poll /test/jobs/{id}."""
     from ..firmware import deploy_pipeline
     from ..testing.pattern_lock import pattern_lock as wf

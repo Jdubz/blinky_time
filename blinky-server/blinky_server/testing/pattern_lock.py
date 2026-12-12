@@ -23,9 +23,11 @@ so the variant never outlives its run.
 variants' order rotated per track. A partial job is then a whole pass, or most of one.
 
 **The firmware.** Before each unit, every chip must run the build of ``sha`` (a staging commit
-whose staging build exists). A chip on anything else (the PR queue's hardware checks flash PR
+whose staging build exists; or, with ``source: gh_dev_build``, a branch commit whose dev-build.yml
+artifact exists, so a change can be measured before it merges). A chip on anything else (the PR queue's hardware checks flash PR
 heads between units) gets that build again through the staging deploy pipeline
-(``deploy_pipeline.run_deploy`` with ``staging_sha``: test chips only, the single flash path),
+(``deploy_pipeline.run_deploy`` with ``staging_sha`` or ``gh_dev_sha``: test chips only, the single
+flash path),
 after the firmware's 60 s between resets.
 
 **Sharing the box.** The job must never hold up the hardware runners (scripts/testbox/
@@ -66,7 +68,7 @@ from typing import Any
 from blinky_scoring.track_discovery import discover_tracks, load_track_manifest
 from dbos import DBOS
 
-from ..paths import data_dir
+from ..paths import data_dir, firmware_dir
 from ..work import durable, jobs
 from . import box_mode
 from .workflows import _connected, _fleet, reserve, session, track_seconds, validation_run
@@ -214,12 +216,14 @@ async def need_firmware(sha: str, device_ids: list[str], want: str | None) -> di
     return {"deploy": True, "have": sorted(set(map(str, have.values()))), "wait": wait}
 
 
-async def firmware(sha: str, device_ids: list[str], want: str | None) -> dict[str, Any]:
-    """Every chip on the build of ``sha`` (the workflow body's: run_deploy's flash stage runs
+async def firmware(
+    sha: str, device_ids: list[str], want: str | None, source: str = "staging"
+) -> dict[str, Any]:
+    """Every chip on the build of ``sha``, the staging artifact or the GitHub dev build (``source``) (the workflow body's: run_deploy's flash stage runs
     one step per chip, never inside another step, as staging.py runs it). Returns {version,
     deployed} or {error}. Check-then-act, so a repeat after a crash deploys only if still
     needed."""
-    from ..api.routes_firmware import _store_staging_hex
+    from ..api.routes_firmware import _store_dev_hex, _store_staging_hex
     from ..firmware import deploy_pipeline
     from ..firmware.fleet_workflows import flash_devices
 
@@ -229,7 +233,9 @@ async def firmware(sha: str, device_ids: list[str], want: str | None) -> dict[st
     if need["wait"] > 0:
         jobs.report(None, f"waiting {need['wait']:.0f} s: a chip reset less than 60 s ago")
         await DBOS.sleep_async(need["wait"])
-    jobs.report(None, f"deploying the staging build of {sha[:12]} (chips on {need['have']})")
+    dev = source == "gh_dev_build"
+    kind = "GitHub dev" if dev else "staging"
+    jobs.report(None, f"deploying the {kind} build of {sha[:12]} (chips on {need['have']})")
     _deploying.update(device_ids)
     try:
         res = await deploy_pipeline.run_deploy(
@@ -237,10 +243,13 @@ async def firmware(sha: str, device_ids: list[str], want: str | None) -> dict[st
             jobs.Progress(),
             release_tag=None,
             device_ids=device_ids,
-            download_dir=data_dir() / "staging-download",
-            store_firmware=_store_staging_hex,
+            download_dir=(
+                Path(firmware_dir() / "dev-download") if dev else data_dir() / "staging-download"
+            ),
+            store_firmware=_store_dev_hex if dev else _store_staging_hex,
             flash=flash_devices,
-            staging_sha=sha,
+            staging_sha=None if dev else sha,
+            gh_dev_sha=sha if dev else None,
         )
     finally:
         _deploying.difference_update(device_ids)
@@ -544,7 +553,7 @@ async def _unit(
         try:
             if await held():
                 return {"held": True}
-            fw = await firmware(req["sha"], devices, version)
+            fw = await firmware(req["sha"], devices, version, req.get("source", "staging"))
             if "error" in fw:
                 return {"error": fw["error"]}
             version = fw["version"]
@@ -576,7 +585,7 @@ async def _unit(
 
 @durable.workflow("test.pattern-lock")
 async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
-    """req: sha, device_ids, track_dir, track_names (None: every complete review), variants,
+    """req: sha, source (staging, the default, or gh_dev_build), device_ids, track_dir, track_names (None: every complete review), variants,
     runs, min_s, publish (True; False keeps the captures on the box only)."""
     p = await plan(req)
     if "error" in p:
