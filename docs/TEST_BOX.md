@@ -330,6 +330,15 @@ The result on the head: `success` "hardware checks passed: …" if every check p
 - `pr_queue.py --retest PR` queues the PR's head again (a flake that ended in a verdict). State: `pr_queue.py --status` (`~/.local/share/blinky-server/pr-queue.json`); log: `journalctl -u blinky-pr-queue`. Config: `build.env` ("Build service client" above); without it, heads are built on GitHub.
 - **Required:** `Hardware test (PR)` is a required status on blinky-firmware's `staging` ruleset (since 2026-11-26). Fork PRs, firmware-neutral PRs and PRs whose firmware images are identical to a passed base get a `success` without a run, so they still merge; drafts get nothing until they're ready.
 
+## The PRs' heavy test job on the build host
+
+`blinky-pr-checks.timer` runs `scripts/testbox/pr_checks.py` every 30 seconds from the deploy worktree. It answers GitHub's requests to run a firmware PR's `Tracker Harness` job on the build service and posts the verdict as the status `Tracker Harness (build service)` on the PR's head (design and trust: [DEV_LOOP.md](DEV_LOOP.md), "Phase 3"). The box only passes the request on: the tests run on the build host, in the sandbox the builds have.
+
+- Only an open PR from a branch of the repo, and only when GitHub's job has asked. Fork PRs and drafts are never sent.
+- Anything that isn't a verdict is the status `error`, and GitHub's job runs the tests itself.
+- To run it again: "Re-run all jobs" on the PR's GitHub run.
+- State: `~/.local/share/blinky-server/pr-checks.json`; log: `journalctl -u blinky-pr-checks`. Config: `build.env`, as the PR queue.
+
 ## Pattern lock measurement
 
 The pattern lock signal (blinky-firmware plan 4.27, #443) is judged on the real chips: "the local test doesn't measure the true success of the algorithm. only the real chip does that" (owner, 2026-12-09). The host harness only screens. `POST /api/test/pattern-lock {sha, device_ids, track_dir}` (API key, `--staging` only; `blinky_server/testing/pattern_lock.py`) measures it. One durable job:
