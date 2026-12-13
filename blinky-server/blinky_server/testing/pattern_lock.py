@@ -274,12 +274,16 @@ async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
     """Every chip's ``plVariant`` from ``json info``: {chip: variant or None}, ``ok``, and
     ``retries``: for each chip not on ``want`` at the first read, what it reported at each set
     sent again (VARIANT_RESENDS, the first at once, the next halfway through VARIANT_APPLY_S). A
-    chip still off after VARIANT_APPLY_S of reads fails the unit."""
+    chip still off after VARIANT_APPLY_S of reads fails the unit. ``clip``: each chip's clipped
+    mic samples since boot, before the track (``clipped`` takes the growth)."""
     from ..device.protocol import json_object_from
+
+    clip: dict[str, int | None] = {}
 
     async def read(d: Any) -> Any:
         try:
             info, _ = json_object_from(await d.protocol.send_command("json info"), "version")
+            clip[d.id[:12]] = info.get("clipSamples")
             return info.get("plVariant")
         except (ValueError, TimeoutError, ConnectionError) as e:
             log.warning("pattern lock: json info on %s failed: %s", d.id[:12], e)
@@ -313,17 +317,42 @@ async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
         "got": got,
         "ok": bool(got) and all(v == want for v in got.values()),
         "retries": retries,
+        "clip": clip,
     }
 
 
+def clipped(before: dict[str, int | None], after: dict[str, int | None]) -> dict[str, int | None]:
+    """Each chip's mic samples clipped during the run (None: not known, a read failed or the chip
+    rebooted). Any at all means the speaker was too loud for the mics (docs/TEST_BOX.md,
+    "Playback level"), and the run measured distortion: said loudly, and published with it."""
+    out: dict[str, int | None] = {}
+    for dev in sorted({*before, *after}):
+        a, b = before.get(dev), after.get(dev)
+        out[dev] = b - a if a is not None and b is not None and b >= a else None
+        if out[dev] != 0:
+            log.warning("pattern lock: %s clipped %s mic samples in this run", dev, out[dev])
+    return out
+
+
 @durable.step
-async def restore(device_ids: list[str]) -> None:
-    """Runtime settings back to defaults after a run: the variant (runtime only) included."""
+async def restore(device_ids: list[str]) -> dict[str, int | None]:
+    """Runtime settings back to defaults after a run: the variant (runtime only) included.
+    Returns each chip's clipped mic samples since boot, read first."""
+    from ..device.protocol import json_object_from
+
+    clip: dict[str, int | None] = {}
     for d in await _connected(device_ids):
+        try:
+            info, _ = json_object_from(await d.protocol.send_command("json info"), "version")
+            clip[d.id[:12]] = info.get("clipSamples")
+        except (ValueError, TimeoutError, ConnectionError) as e:
+            log.warning("pattern lock: json info on %s failed: %s", d.id[:12], e)
+            clip[d.id[:12]] = None
         try:
             await d.protocol.send_command("restore_runtime_settings")
         except Exception as e:  # the next unit's session restores again before its run
             log.warning("pattern lock: restore on %s failed: %s", d.id[:12], e)
+    return clip
 
 
 def _platforms(device_ids: list[str]) -> dict[str, str]:
@@ -572,7 +601,8 @@ async def _unit(
                     result = await validation_run(
                         devices, track, n, track["duration_ms"], 0.0, True
                     )
-            await restore(devices)
+            # ``or``: steps recorded by a server from before the clip counts (a resumed job)
+            clip = clipped(v.get("clip") or {}, await restore(devices) or {})
         finally:
             _recording.discard(job_id)
     if not v["ok"]:
@@ -580,7 +610,12 @@ async def _unit(
             "error": f"plVariant {v['got']} after set plvariant {unit['variant']}: "
             f"does {version} carry the pattern lock signal (blinky-firmware#443)?"
         }
-    return {"version": version, "result": result, "variant_retries": v.get("retries", {})}
+    return {
+        "version": version,
+        "result": result,
+        "variant_retries": v.get("retries", {}),
+        "clipped": clip,
+    }
 
 
 @durable.workflow("test.pattern-lock")
@@ -610,10 +645,12 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
             **unit,
             "played": result is not None,
             **({"variant_retries": retried} if retried else {}),
+            "clipped": r.get("clipped") or {},
             "raw": sorted(((result or {}).get("raw_capture_path") or {}).values()),
         }
         if req.get("publish", True):
-            entry["publish"] = await publish(job_id, n, _meta(req, p, unit, version), result)
+            meta = {**_meta(req, p, unit, version), "clipped": entry["clipped"]}
+            entry["publish"] = await publish(job_id, n, meta, result)
         done.append(entry)
     out: dict[str, Any] = {
         "status": "ok",

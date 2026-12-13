@@ -132,6 +132,16 @@ To recalibrate after a change of speaker, placement or detection latency: run va
 
 **Failures are explicit.** If the player can't play anything (no libasound, the device won't open), ffplay plays the file as before. A timestamp spread over 10 ms, an underrun (the audio after it is late by the gap) or a missing calibration leaves the audio playing but the start untrusted. In all these cases the run isn't measured: `audioStart.measured` is false with the reason, and the server logs a `[FALLBACK]` line. The scorer then searches for the lag, and a tie between periodic aliases goes to the typical lag of the player that ran, which `audioStart.player` records (blinky-corpus `lag.acoustic_search`): 220 ms for the ALSA player (the median of 40 runs the music resolved, 2026-11-25) and 270 ms for ffplay. The drum score's `lagPriorMs` says which prior was used.
 
+## Playback level
+
+**The speaker's `PCM` control is at −32 dB.** It is the loudest level tried at which neither chip's mic clips on any of the 18 tracks (2026-12-13; the first 30 s from each track's seek offset, 4.4 dB to spare on the loudest). At −26 dB the ESP32-S3 clips on 8 of them.
+
+- **Why it matters:** until 2026-12-13 it was at −20 dB, and both mics clipped on loud kicks (1.4 % of dubstep's samples on the nRF52840, 2.1 % on the ESP32-S3). The nRF52840's scores hardly change with it. The ESP32-S3's do: past full scale its spectrum fills to 8 kHz, so its kicks looked stronger than they are and its snares were buried (blinky-firmware's `COUPLED_RHYTHM_PLAN_2026_12.md` §9, "The box played too loud").
+- **So a chip result from before that date isn't comparable** with one from after it on the ESP32-S3.
+- **What watches it:** the strict rule `mic_clipping` (warn) in the hardware checks, and each pattern-lock run's `clipped` count in the job's result and its published capture.
+- **How loud it is:** about 102 dB SPL at the mics on the loudest tracks, reckoned from the mic's datasheet, not measured: a loud dance floor. The old level, about 114 dB, is a place next to the subwoofers. To test a chip there on purpose, set −20 dB for that run and say so with the result.
+- **After moving the speaker or a chip,** play dubstep-edm-halftime and techno-deep-ambience (the loudest) and check that `clipSamples` in `json info` doesn't grow.
+
 ## Recovery chain (hands-off)
 
 1. **USB, by blinky-server** (#378, #379). A chip enumerating as its UF2 bootloader (`2886:0045`, or `0065` for a Sense Plus factory bootloader) is parked in `DFU_RECOVERY`. After 120 s there, the server flashes the armed stable image through the single flash path onto the drive bound by USB serial, then verifies. Recovery is armed for a device by a stable deploy to it through `POST /api/fleet/deploy`. Verified on 2026-11-21: a chip with no app came back on b217 with nobody touching it.
@@ -194,6 +204,7 @@ The ESP32-S3 (fw#50, P3) is flashed through the server's single flash entry poin
    defaults.ctl.!card Pebbles
    ```
    Check with `ffplay -nodisp -autoexit <track>.mp3`. `BLINKY_AUDIO_PCM` in the server's environment names another PCM for the player.
+   Then set its level ("Playback level"): `amixer sset PCM -- -32dB && sudo alsactl store`.
 5. **Enroll a chip** on the box: its entry in `~/.config/blinky/devices/` and its USB serial (the ESP32-S3's MAC) in `box_chips.json` there, never in this repo. The chip in the Debug Mate also goes in `swd_chips.json` (the SWD tier of "Recovery chain"). The server configures it when it connects (see "Chip config from the box's entries"). The grid's chip takes `testbox_grid.json` (brightness 0: see "LEDs: dark unless a test runs").
 
 ## Build service client
