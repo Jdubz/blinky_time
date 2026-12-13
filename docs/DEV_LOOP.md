@@ -86,6 +86,12 @@ Code reads the location from config and never has a default address.
     - **Builds don't wait:** the checks have their own worker (`checker`, the same sandbox).
     - A PR's `pull_request` workflow comes from the PR itself, so a PR from a branch of the repo can already edit a job's condition or steps; the owner's review is the guard, as before.
     - `tracker-harness-nn` stays on GitHub: 3 to 5 minutes, and the image lacks its compiler.
+- **Studies** (owner, 2026-12-13): a tracker study of a pushed commit, about half an hour here against an hour and a half on GitHub. From the box: `scripts/testbox/tracker_study.py contribution --features K_snare,K --shifts 0`, which waits and unpacks the results.
+  - **What runs:** the commit's own `scripts/ci/tracker_study.sh` (the harnesses, the test gate, the study), the same script GitHub's `tracker-study.yml` runs, on blinky-corpus's current `main`. The inputs are checked against a narrow form each before they reach the script (`build-service/blinky_build/studies.py`).
+  - **Trust and sandbox:** a check's. The commit must be on a branch of blinky-firmware; the results come back as untrusted bytes that only the box unpacks, inside one directory.
+  - **Its own worker** (`studier`), with the lowest CPU share: a study never holds up a build or a PR's check. One study at a time.
+  - **Service down:** the command prints the same study's `gh workflow run`.
+  - **A deploy of the service** waits 15 minutes for jobs in flight, then restarts the workers: a study still running then is `failed`, to be run again.
 
 ### 1.1 GitHub fallback (the build service unreachable)
 

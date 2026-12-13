@@ -215,6 +215,16 @@ class Mirror:
                 return parts[2]
         return None
 
+    def branch_head(self, branch):
+        """The commit at the head of one of the repo's own branches, or None."""
+        ref = f"refs/heads/{branch}"
+        text = out("--git-dir", self.path, "for-each-ref", "--format=%(objectname) %(refname)", ref)
+        for line in text.splitlines():
+            sha, _, name = line.partition(" ")
+            if name == ref:
+                return sha
+        return None
+
     def write_tree(self, sha, dest):
         """``sha``'s tree (no history, no .git) at ``dest``, by `git archive` from the mirror:
         unpacked in the api's private storage with tarfile's "data" filter (no absolute or

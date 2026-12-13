@@ -26,6 +26,16 @@
                                    seconds}], "error", "log_tail", ...}; state "failed" is an
                                    infrastructure error (no verdict), never the check failing
 
+  POST /v1/studies                 JSON {"repo": REPO, "sha": "<40 hex>", "inputs": {"study":
+                                   "<name>", optional "base", "fps", "features", "shifts"}}:
+                                   one tracker study of that commit on the corpus's current
+                                   main (studies.py) -> 202 {"id", "state", "sha", "corpus"}.
+                                   Always a new run. 400 bad input, 403 not on a branch
+  GET  /v1/studies/{id}            -> {"id", "state", "sha", "study": inputs, "corpus",
+                                   "conclusion", "error", "log_tail", ...}, as a check's
+  GET  /v1/studies/{id}/results    -> results.tar.gz, what the study wrote (a failed study's
+                                   too); 409 while it waits or runs, 404 if it left none
+
 Configuration (environment only; there is no default address or port):
   BLINKY_BUILD_HOST, BLINKY_BUILD_PORT    where to listen (required)
   BLINKY_BUILD_TOKEN or BLINKY_BUILD_TOKEN_FILE   the bearer token (required, >= 32 chars)
@@ -53,9 +63,9 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import SHA_RE
+from . import SHA_RE, studies
 from .checks import CHECKS
-from .jobs import BUILD_BENCH, ID_RE, JobStore
+from .jobs import BUILD_BENCH, ID_RE, JobStore, read_file
 from .mirror import BadInput, Mirror, MissingPrerequisites, Untrusted
 
 SHA = re.compile(SHA_RE)
@@ -229,19 +239,63 @@ class Service:
                 self.corpus.require_branch_commit(pin)
             except Untrusted as e:
                 raise HttpError(403, f"its corpus pin: {e}") from None
-            job_id = self.store.new_id(sha)
-            incoming = self.store.incoming(job_id)
+            code, out = self._publish_with_corpus(sha, pin, kind)
+            return code, {"id": out["id"], "state": "queued", "sha": sha, "check": check}
+
+    def submit_study(self, repo, sha, inputs):
+        """One tracker study of an owner commit, on the corpus's current main (both from their
+        repos' own branches, as a check's). Never reused: the corpus moves."""
+        if repo != self.cfg.repo:
+            raise HttpError(400, f"only {self.cfg.repo} is studied here, not {repo!r}")
+        if not isinstance(sha, str) or not SHA.match(sha):
+            raise HttpError(400, "sha must be a full 40-hex lowercase commit sha")
+        try:
+            inputs = studies.parse(inputs)
+        except ValueError as e:
+            raise HttpError(400, str(e)) from None
+        with self.lock:
+            self._fetch()
             try:
-                self.mirror.write_checkout(sha, incoming / "src")
-                self.corpus.write_tree(pin, incoming / "corpus")
-                self.store.publish(job_id, sha, self.cfg.repo, "branch", kind, corpus=pin)
-            except BaseException:
-                self.store.discard_incoming(job_id)
-                raise
-            for gone in self.store.prune(self.cfg.keep):
-                self.mirror.delete_refs(f"refs/dev/{gone}")
-            log(f"queued check {job_id} ({check} {sha[:12]}, corpus {pin[:12]})")
-            return 202, {"id": job_id, "state": "queued", "sha": sha, "check": check}
+                self.mirror.require_branch_commit(sha)
+            except Untrusted as e:
+                log(f"refused study of {sha[:12]}: {e}")
+                raise HttpError(403, str(e)) from None
+            err = self.corpus.fetch_heads()
+            if err:
+                log(f"corpus fetch failed, using the branches already mirrored: {err}")
+            corpus = self.corpus.branch_head(studies.CORPUS_BRANCH)
+            if corpus is None:
+                raise HttpError(503, f"no {studies.CORPUS_BRANCH} of {self.cfg.corpus_repo} here")
+            return self._publish_with_corpus(sha, corpus, studies.KIND, inputs=inputs)
+
+    def _publish_with_corpus(self, sha, corpus, kind, **extra):
+        """Queue a job that gets the commit's checkout and a corpus tree (both trusted)."""
+        job_id = self.store.new_id(sha)
+        incoming = self.store.incoming(job_id)
+        try:
+            self.mirror.write_checkout(sha, incoming / "src")
+            self.corpus.write_tree(corpus, incoming / "corpus")
+            self.store.publish(job_id, sha, self.cfg.repo, "branch", kind, corpus=corpus, **extra)
+        except BaseException:
+            self.store.discard_incoming(job_id)
+            raise
+        for gone in self.store.prune(self.cfg.keep):
+            self.mirror.delete_refs(f"refs/dev/{gone}")
+        log(f"queued {kind} {job_id} ({sha[:12]}, corpus {corpus[:12]}) {extra or ''}".rstrip())
+        return 202, {"id": job_id, "state": "queued", "sha": sha, "corpus": corpus}
+
+    def study_results(self, job_id):
+        """results.tar.gz as the worker left it: the study wrote it, so it is untrusted bytes
+        here, never unpacked."""
+        meta = self.store.meta(job_id)
+        if not meta or self.store.kind(meta) != studies.KIND:
+            raise HttpError(404, f"no study {job_id}")
+        if (self.store.status(job_id) or {}).get("state") not in ("done", "failed"):
+            raise HttpError(409, f"study {job_id} is not finished")
+        data = read_file(self.store.root, job_id, studies.RESULTS, limit=studies.MAX_RESULTS)
+        if data is None:
+            raise HttpError(404, f"study {job_id} left no results")
+        return data
 
     def package_tar(self, job_id):
         meta = self.store.meta(job_id)
@@ -382,11 +436,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not v or "check" not in v:
                     raise HttpError(404, f"no check {parts[2]}")
                 return self._send(200, v)
+            if len(parts) in (3, 4) and parts[:2] == ["v1", "studies"] and ID_RE.match(parts[2]):
+                if len(parts) == 4:
+                    if parts[3] != "results":
+                        raise HttpError(404, "not found")
+                    data = self.service.study_results(parts[2])
+                    return self._send(200, data, "application/gzip")
+                v = self.service.store.view(parts[2])
+                if not v or "study" not in v:
+                    raise HttpError(404, f"no study {parts[2]}")
+                return self._send(200, v)
             if len(parts) in (3, 4) and parts[:2] == ["v1", "builds"] and ID_RE.match(parts[2]):
                 job_id = parts[2]
                 if len(parts) == 3:
                     v = self.service.store.view(job_id)
-                    if not v or "check" in v:
+                    if not v or "check" in v or "study" in v:
                         raise HttpError(404, f"no build {job_id}")
                     return self._send(200, v)
                 if parts[3] == "package":
@@ -405,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
             # The body is never read: close rather than leave it in the stream.
             return self._error(401, "missing or bad bearer token", close=True)
         try:
-            if path == "/v1/checks":
+            if path in ("/v1/checks", "/v1/studies"):
                 if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != (
                     "application/json"
                 ):
@@ -414,11 +478,12 @@ class Handler(BaseHTTPRequestHandler):
                     req = json.loads(self._body(MAX_JSON))
                 except ValueError:
                     raise HttpError(400, "body is not JSON") from None
-                if not isinstance(req, dict) or set(req) - {"repo", "sha", "check"}:
-                    raise HttpError(400, 'expected {"repo": ..., "sha": ..., "check": ...}')
-                code, body = self.service.submit_check(
-                    req.get("repo"), req.get("sha"), req.get("check")
-                )
+                study = path == "/v1/studies"
+                what = "inputs" if study else "check"
+                if not isinstance(req, dict) or set(req) - {"repo", "sha", what}:
+                    raise HttpError(400, f'expected {{"repo": ..., "sha": ..., "{what}": ...}}')
+                submit = self.service.submit_study if study else self.service.submit_check
+                code, body = submit(req.get("repo"), req.get("sha"), req.get(what))
                 return self._send(code, body)
             if path != "/v1/builds":
                 raise HttpError(404, "not found")
