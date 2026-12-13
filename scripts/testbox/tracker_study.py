@@ -123,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         svc = BuildService(*build_config())
         study_id = a.collect or svc.submit_study(resolve(a.ref), inputs)["id"]
-    except DevError as e:
+    except (DevError, RuntimeError) as e:  # RuntimeError: gh couldn't name the ref's commit
         print(f"{e}\nOn GitHub: {on_github(a.ref, inputs)}", file=sys.stderr)
         return 2
     again = f"{Path(__file__).name} --collect {study_id}"
@@ -138,6 +138,9 @@ def main(argv: list[str] | None = None) -> int:
         return collect(svc, rec, a.out or CACHE / study_id)
     except DevError as e:
         print(e, file=sys.stderr)
+        return 2
+    except tarfile.TarError as e:
+        print(f"study {study_id}: its results can't be unpacked safely: {e}", file=sys.stderr)
         return 2
 
 

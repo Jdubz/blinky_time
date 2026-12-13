@@ -113,3 +113,19 @@ def test_nothing_is_unpacked_outside_the_directory(tmp_path: Path) -> None:
     with pytest.raises(tarfile.FilterError):
         ts.unpack(archive({"study/../../evil": "x"}), tmp_path / "out")
     assert not (tmp_path / "evil").exists()
+
+
+def test_a_bad_ref_and_a_bad_archive_are_errors_not_tracebacks(
+    run: Any, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    svc = Service(DONE)
+    monkeypatch.setattr(svc, "study_results", lambda i: archive({"study/../../evil": "x"}))
+    assert run(svc, "x", "--ref", SHA) == 2
+    assert "can't be unpacked safely" in capsys.readouterr().err
+
+    def no_ref(*_: str) -> str:
+        raise RuntimeError("gh api: no such commit")
+
+    monkeypatch.setattr(ts, "gh", no_ref)
+    assert run(Service(DONE), "x", "--ref", "nope") == 2
+    assert "no such commit" in capsys.readouterr().err
