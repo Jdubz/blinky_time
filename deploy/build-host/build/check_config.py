@@ -5,7 +5,7 @@ Reads `docker compose config --format json` on stdin. deploy.sh runs it before e
 placeholder token, so the config it reads holds no secret); CI runs it on the same file with
 placeholder host values. Prints the api's bind address and port on success. Stdlib only.
 
-The rules: the worker (builds) and the checker (the PRs' heavy test jobs) have no network, no
+The rules: the workers (worker: builds, checker: the PRs' heavy test jobs, studier: studies) have no network, no
 published port, no host mount (only the jobs volume and a cache volume each of its own), no docker
 socket, no capabilities and no new privileges, run as uid 10001 and are capped on memory (swap
 included), PIDs and CPUs. The api runs read-only as uid 10001 with no capabilities, on
@@ -21,13 +21,14 @@ import sys
 
 USER = "10001:10001"
 WILDCARD = {"", "0.0.0.0", "::", "[::]"}
+WORKERS = ("worker", "checker", "studier")
 
 
 def problems(cfg: dict) -> list[str]:
     out: list[str] = []
     svcs = cfg.get("services", {})
-    if set(svcs) != {"api", "worker", "checker"}:
-        return [f"services are {sorted(svcs)}, expected api, worker and checker"]
+    if set(svcs) != {"api", *WORKERS}:
+        return [f"services are {sorted(svcs)}, expected api, {', '.join(WORKERS)}"]
     for name, s in svcs.items():
         if s.get("user") != USER:
             out.append(f"{name}: user {s.get('user')!r}, expected {USER}")
@@ -62,7 +63,7 @@ def problems(cfg: dict) -> list[str]:
             if top.get("external") or top.get("driver_opts") or top.get("driver") not in (None, "local"):
                 out.append(f"{name}: volume {v.get('source')!r} is external or has driver options ({top})")
 
-    for name in ("worker", "checker"):
+    for name in WORKERS:
         w = svcs[name]
         if w.get("network_mode") != "none":
             out.append(f"{name}: network_mode {w.get('network_mode')!r}, must be none")
@@ -72,10 +73,10 @@ def problems(cfg: dict) -> list[str]:
             out.append(f"{name}: volumes {[v.get('target') for v in w.get('volumes') or []]}, expected /jobs and /cache")
         if "BLINKY_BUILD_TOKEN" in (w.get("environment") or {}):
             out.append(f"{name}: holds the api token")
-    caches = {v.get("source") for n in ("worker", "checker") for v in svcs[n].get("volumes") or []
+    caches = {v.get("source") for n in WORKERS for v in svcs[n].get("volumes") or []
               if v.get("target") == "/cache"}
-    if len(caches) != 2:
-        out.append(f"worker and checker share a cache volume: {sorted(map(str, caches))}")
+    if len(caches) != len(WORKERS):
+        out.append(f"two workers share a cache volume: {sorted(map(str, caches))}")
 
     a = svcs["api"]
     if a.get("network_mode"):

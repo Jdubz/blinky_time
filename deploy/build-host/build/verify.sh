@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 # shellcheck disable=SC1091
 . ./build.env
 A=blinky-build-api-1
-WORKERS="blinky-build-worker-1 blinky-build-checker-1"
+WORKERS="blinky-build-worker-1 blinky-build-checker-1 blinky-build-studier-1"
 fail=0
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }

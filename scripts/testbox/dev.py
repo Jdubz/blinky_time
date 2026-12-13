@@ -276,6 +276,32 @@ class BuildService:
         rec: dict[str, Any] = self._call("GET", f"/v1/checks/{check_id}")
         return rec
 
+    def submit_study(self, sha: str, inputs: dict[str, str]) -> dict[str, Any]:
+        """One tracker study of a pushed commit (POST /v1/studies; tracker_study.py)."""
+        body = json.dumps({"repo": GH_REPO, "sha": sha, "inputs": inputs}).encode()
+        rec: dict[str, Any] = self._call("POST", "/v1/studies", body, "application/json")
+        return rec
+
+    def get_study(self, study_id: str) -> dict[str, Any]:
+        rec: dict[str, Any] = self._call("GET", f"/v1/studies/{study_id}")
+        return rec
+
+    def study_results(self, study_id: str) -> bytes:
+        """What the study wrote, a .tar.gz: untrusted bytes (tracker_study.unpack)."""
+        req = urllib.request.Request(
+            f"{self.url}/v1/studies/{study_id}/results",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                return bytes(r.read())
+        except urllib.error.HTTPError as e:
+            raise ServiceError(
+                f"the build service answered {e.code}: {_detail(e.read())}", e.code
+            ) from e
+        except (urllib.error.URLError, OSError) as e:
+            raise Unreachable(f"the build service isn't answering: {e}") from e
+
     def submit_bundle(self, bundle: Path, sha: str, bench: bool = False) -> dict[str, Any]:
         boundary = uuid.uuid4().hex
         disp = f"--{boundary}\r\nContent-Disposition: form-data; "

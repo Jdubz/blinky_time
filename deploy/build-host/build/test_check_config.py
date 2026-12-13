@@ -33,10 +33,13 @@ GOOD = {
         "worker": fenced(network_mode="none", volumes=[vol("jobs", "/jobs"), vol("cache", "/cache")]),
         "checker": fenced(network_mode="none",
                           volumes=[vol("jobs", "/jobs"), vol("checkcache", "/cache")]),
+        "studier": fenced(network_mode="none",
+                          volumes=[vol("jobs", "/jobs"), vol("studycache", "/cache")]),
     },
     "volumes": {"mirror": {"name": "blinky-build-mirror"}, "jobs": {"name": "blinky-build-jobs"},
                 "cache": {"name": "blinky-build-cache"},
-                "checkcache": {"name": "blinky-build-check-cache"}},
+                "checkcache": {"name": "blinky-build-check-cache"},
+                "studycache": {"name": "blinky-build-study-cache"}},
 }
 
 
@@ -61,6 +64,9 @@ def test_the_shipped_shape_passes():
     (("services", "checker", "environment"), {"BLINKY_BUILD_TOKEN": "x"}),
     (("services", "checker", "volumes"), [vol("jobs", "/jobs"), vol("cache", "/cache")]),
     (("services", "checker", "volumes"), [vol("jobs", "/jobs"), {"type": "bind", "source": "/", "target": "/cache"}]),
+    (("services", "studier", "network_mode"), "bridge"),
+    (("services", "studier", "environment"), {"BLINKY_BUILD_TOKEN": "x"}),
+    (("services", "studier", "volumes"), [vol("jobs", "/jobs"), vol("checkcache", "/cache")]),
     (("services", "worker", "user"), "0:0"),
     (("services", "api", "cap_add"), ["NET_ADMIN"]),
     (("services", "worker", "privileged"), True),
