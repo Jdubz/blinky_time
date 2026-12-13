@@ -252,6 +252,42 @@ async def test_a_lost_or_late_variant_is_waited_for_and_reported(
     assert sum(slept) <= pattern_lock.VARIANT_APPLY_S
 
 
+def test_clipping_is_the_growth_over_the_run_and_unknown_is_not_zero() -> None:
+    """A chip whose counter couldn't be read, or went back (a reboot), is None, never "none"."""
+    before = {"nrf": 61912, "s3": 5, "gone": 3, "reboot": 900}
+    after = {"nrf": 61912, "s3": 10497, "gone": None, "reboot": 2}
+    got = pattern_lock.clipped(before, after)
+    assert got == {"gone": None, "nrf": 0, "reboot": None, "s3": 10492}
+
+
+async def test_the_unit_reads_the_clip_counter_before_and_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Chip:
+        id = "AAAAAAAAAAAAAAAA"
+        n = 100
+
+        def __init__(self) -> None:
+            self.protocol = self
+            self.sent: list[str] = []
+
+        async def send_command(self, cmd: str) -> str:
+            self.sent.append(cmd)
+            return json.dumps({"version": "b1", "plVariant": 3, "clipSamples": self.n})
+
+    chip = Chip()
+
+    async def connected(ids: list[str]) -> list[Any]:
+        return [chip]
+
+    monkeypatch.setattr(pattern_lock, "_connected", connected)
+    v = await pattern_lock.variant.__wrapped__(["x"], 3)
+    chip.n = 107
+    after = await pattern_lock.restore.__wrapped__(["x"])
+    assert pattern_lock.clipped(v["clip"], after) == {"AAAAAAAAAAAA": 7}
+    assert chip.sent == ["json info", "json info", "restore_runtime_settings"]
+
+
 # -- what it publishes ---------------------------------------------------------------------------
 
 

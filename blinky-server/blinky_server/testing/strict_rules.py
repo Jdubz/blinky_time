@@ -153,6 +153,19 @@ RULES: tuple[Rule, ...] = (
         (),
         BLOCK,
     ),
+    # Samples at int16 full scale while the run played (json info clipSamples' growth): the speaker
+    # is too loud for the mics, so what the chips detect is partly distortion. From at least
+    # 2026-11-25 to 2026-12-13 the box played 12 dB too loud with nothing saying so, and the
+    # ESP32-S3's splatter at every loud kick read as better kick detection than the nRF52840's
+    # (blinky-firmware COUPLED_RHYTHM_PLAN section 9). A rig fault, not the firmware's: warn.
+    Rule(
+        "mic_clipping",
+        "clipped mic samples across the run (clipSamples growth)",
+        0.0,
+        "",
+        "max",
+        (),
+    ),
     # The loop task's least free stack (json info loopStackFree: FreeRTOS's high-water mark x the
     # word size, so bytes on both chips; since boot), the smallest over the run's reads. A stack
     # overflow on the loop task is a crash loop (blinky-firmware#375's head dropped USB three times
@@ -249,6 +262,7 @@ def window(info: dict[str, Any], t: float, where: str) -> dict[str, Any]:
         "fps": info.get("fps"),
         "max_frame_ms": info.get("maxFrameMs"),
         "overruns": info.get("audioOverruns"),
+        "clipped": info.get("clipSamples"),
         "stream_dropped": info.get("streamDropped"),  # firmware before blinky-firmware#85: None
         # A chip on a hardware frame clock (the ESP32-S3's 60 fps PresentClock) reports its
         # rate and the slots it presented no new frame for; free-running firmware: None.
@@ -779,6 +793,7 @@ def evaluate(
         _frames_late(windows),
         _spectral_frame_time(windows),
         _serial_dropped(windows),
+        _growth(BY_NAME["mic_clipping"], "clipped", windows),
         _loop_stack_free(windows),
         *_music(music, pace),
         _detection(latency),
@@ -842,6 +857,7 @@ WINDOW_FIELDS = {
     "frames_late": "framesLate",  # both chips' frame clocks (blinky-firmware#187, #200)
     "spectral_frame_time": "frameUs",
     "serial_dropped": "serialDropped",  # blinky-firmware#317
+    "mic_clipping": "clipSamples",
     "loop_stack_free": "loopStackFree",  # blinky-firmware#186, #187
 }
 # The rules only the quality suite and ``dev.py test pace`` measure (music playing). The

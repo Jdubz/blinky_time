@@ -91,6 +91,8 @@ def test_the_table_is_the_release_gates_limits() -> None:
     # Serial output dropped while the host read (blinky-firmware#317): warn from 2026-12-05,
     # blocking since 2026-12-07 (owner, after #587).
     assert got["serial_dropped"] == (0.0, "block")
+    # New 2026-12-13, warn only: the speaker too loud for the mics.
+    assert got["mic_clipping"] == (0.0, "warn")
     # New 2026-12-07, warn only: the loop task's least free stack (blinky-firmware#375's crash loop).
     assert got["loop_stack_free"] == (1024.0, "warn")
     # Graded since 2026-11-30 (owner): warns past +-10 ms, blocks only past +-30 ms.
@@ -672,3 +674,12 @@ def test_rhythm_context_bounds_an_unknown_stage_with_its_wall_time() -> None:
     }
     r = rows([nrf, quieter_wall])["spectral_frame_time"]["rhythm"]
     assert r["own_us"] == 200.0
+
+
+def test_mic_clipping_is_the_growth_in_clipped_samples() -> None:
+    quiet = rows([{**win(T0), "clipped": 81422}, {**win(T0 + 5), "clipped": 81422}])
+    assert quiet["mic_clipping"]["status"] == strict_rules.PASS
+    loud = rows([{**win(T0), "clipped": 81422}, {**win(T0 + 5), "clipped": 88335}])
+    assert loud["mic_clipping"]["worst"] == 6913.0
+    assert loud["mic_clipping"]["status"] == strict_rules.WARNED
+    assert strict_rules.window({"clipSamples": 7}, T0, "x")["clipped"] == 7
