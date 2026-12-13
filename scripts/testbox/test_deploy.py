@@ -376,14 +376,19 @@ def test_a_unit_added_by_a_commit_is_installed_on_the_next_pass(
     assert deploy.install_missing_units(slot) == [
         "blinky-pr-queue.service",
         "blinky-pr-queue.timer",
+        "blinky-pr-checks.service",
+        "blinky-pr-checks.timer",
         "blinky-boot-report.service",
     ]
     assert events == [
         "unit blinky-pr-queue.service",
         "unit blinky-pr-queue.timer",
+        "unit blinky-pr-checks.service",
+        "unit blinky-pr-checks.timer",
         "unit blinky-boot-report.service",
         "systemctl daemon-reload",
         "systemctl enable --now blinky-pr-queue.timer",
+        "systemctl enable --now blinky-pr-checks.timer",
         # A boot unit is enabled, not started: the link may still be on a slot without it.
         "systemctl enable blinky-boot-report.service",
     ]

@@ -78,6 +78,8 @@ UNITS = (
     "blinky-staging.timer",
     "blinky-pr-queue.service",  # the PR hardware queue (pr_queue.py, docs/DEV_LOOP.md)
     "blinky-pr-queue.timer",
+    "blinky-pr-checks.service",  # the PRs' heavy test job on the build host (pr_checks.py)
+    "blinky-pr-checks.timer",
     # One journal line per boot: how the previous boot ended (boot_report.py, "Memory and logs").
     "blinky-boot-report.service",
 )

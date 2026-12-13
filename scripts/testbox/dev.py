@@ -266,6 +266,16 @@ class BuildService:
         rec: dict[str, Any] = self._call("POST", "/v1/builds", body, "application/json")
         return rec
 
+    def submit_check(self, sha: str, check: str) -> dict[str, Any]:
+        """One heavy job of a pushed commit's own CI (POST /v1/checks; pr_checks.py)."""
+        body = json.dumps({"repo": GH_REPO, "sha": sha, "check": check}).encode()
+        rec: dict[str, Any] = self._call("POST", "/v1/checks", body, "application/json")
+        return rec
+
+    def get_check(self, check_id: str) -> dict[str, Any]:
+        rec: dict[str, Any] = self._call("GET", f"/v1/checks/{check_id}")
+        return rec
+
     def submit_bundle(self, bundle: Path, sha: str, bench: bool = False) -> dict[str, Any]:
         boundary = uuid.uuid4().hex
         disp = f"--{boundary}\r\nContent-Disposition: form-data; "

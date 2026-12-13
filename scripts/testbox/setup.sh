@@ -242,6 +242,7 @@ install_service() {
   local unit
   for unit in blinky-server.service blinky-deploy.service blinky-deploy.timer \
     blinky-staging.service blinky-staging.timer blinky-pr-queue.service blinky-pr-queue.timer \
+    blinky-pr-checks.service blinky-pr-checks.timer \
     blinky-fleetwatch.service blinky-fleetwatch.timer blinky-boot-report.service; do
     sed -e "s|@USER@|$TARGET_USER|g" -e "s|@SERVER_DIR@|$DEPLOY_DIR/blinky-server|g" \
       -e "s|@DEPLOY_DIR@|$DEPLOY_DIR|g" -e "s|@HOME_DIR@|$HOME_DIR|g" \
@@ -253,6 +254,7 @@ install_service() {
     systemctl enable --now blinky-deploy.timer &&
     systemctl enable --now blinky-staging.timer &&
     systemctl enable --now blinky-pr-queue.timer &&
+    systemctl enable --now blinky-pr-checks.timer &&
     systemctl enable --now blinky-fleetwatch.timer &&
     systemctl enable blinky-boot-report.service || return 1
   local i
