@@ -247,6 +247,7 @@ def test_a_schema_bump_retires_unfinished_workflows_loudly(tmp_path: Path) -> No
         "hardware-checks-s3",
         # The box's pattern lock measurement: a run per unit, each published.
         "pattern-lock",
+        "capture-pcm",  # the chips' mics, a WAV per track and chip
     ],
 )
 def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow: str) -> None:
@@ -319,6 +320,19 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
                     for u in res["units"]
                 ],
             }
+        if workflow == "capture-pcm":  # each track once, its files written; the job id differs
+            assert res["status"] == "ok", res
+            chips = [c for t in res["tracks"] for c in t["chips"].values()]
+            assert len({c["wav"] for c in chips}) == 6 and all(
+                Path(c["wav"]).exists() for c in chips
+            )
+            res["tracks"] = [
+                (
+                    t["track"],
+                    [(k, c["samples"], c["gaps"], c["error"]) for k, c in t["chips"].items()],
+                )
+                for t in res["tracks"]
+            ]
         if workflow == "dev-run":  # likewise: the verdict, the checks and what each played
             assert res["passed"] is True, res
             res = {
@@ -352,6 +366,7 @@ RESTART_TESTS = {
     "test.hardware-checks": "test_durable_work.py::"
     "test_every_test_job_resumes_after_a_crash_mid_unit",
     "test.pattern-lock": "test_durable_work.py::test_every_test_job_resumes_after_a_crash_mid_unit",
+    "test.capture-pcm": "test_durable_work.py::test_every_test_job_resumes_after_a_crash_mid_unit",
     "fleet.flash": "test_durable_flash.py::test_killed_before_the_bytes_land_reflashes_that_device_only",
     "fleet.deploy": "test_durable_flash.py::test_a_deploy_cut_off_mid_flash_resumes_with_that_device",
     "fleet.deploy-staging": "test_durable_flash.py::"

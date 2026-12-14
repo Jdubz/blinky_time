@@ -53,7 +53,7 @@ log = logging.getLogger(__name__)
 TEST_JOBS = jobs.Family(
     prefix="test.",
     # staging: staging.py; dev-run: dev_run.py; hardware-checks: hardware_checks.py;
-    # pattern-lock: pattern_lock.py
+    # pattern-lock: pattern_lock.py; capture-pcm: pcm_capture.py
     kinds=(
         "validate",
         "param-sweep",
@@ -63,6 +63,7 @@ TEST_JOBS = jobs.Family(
         "dev-run",
         "hardware-checks",
         "pattern-lock",
+        "capture-pcm",
     ),
     result_steps=("validation_run", "sweep_run", "tune_run", "nn_capture"),
 )

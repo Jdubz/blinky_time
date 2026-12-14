@@ -166,6 +166,7 @@ class DeviceProtocol:
             "debug",
             "normal",
             "nn",
+            "pcm",
         )
         is_stream_disable = command == "stream off"
 

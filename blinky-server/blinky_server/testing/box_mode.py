@@ -141,7 +141,7 @@ async def _active_suites() -> list[str]:
 
 def _recording() -> list[str]:
     """Jobs that aren't suites but have a unit recording the chips now (the pattern lock
-    measurement, testing/pattern_lock.py): a switch to dev waits for the unit, never cancels it
+    measurement, testing/pattern_lock.py, and the mic captures, pcm_capture.py): a switch to dev waits for the unit, never cancels it
     (the job yields to dev mode between units)."""
     from . import pattern_lock
 
