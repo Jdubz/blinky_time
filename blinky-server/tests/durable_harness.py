@@ -29,7 +29,14 @@ from blinky_server.api.deps import set_fleet
 from blinky_server.device.device import DeviceState
 from blinky_server.firmware import deploy_pipeline
 from blinky_server.paths import data_dir
-from blinky_server.testing import dev_run, hardware_checks, pattern_lock, staging, workflows
+from blinky_server.testing import (
+    dev_run,
+    hardware_checks,
+    pattern_lock,
+    pcm_capture,
+    staging,
+    workflows,
+)
 from blinky_server.testing.audio_player import PlaybackResult
 from blinky_server.work import durable
 
@@ -73,6 +80,8 @@ class Protocol:
             return hw_reply(self.dev, cmd)
         if WORKFLOW == "pattern-lock":
             return pl_reply(self.dev, cmd)
+        if cmd == "stream pcm":
+            return "OK pcm"
         if kill == "drain-setup" and cmd == "restore_runtime_settings" and not setup_drain:
             setup_drain = True  # SIGTERM in the middle of the session's device setup
             asyncio.get_running_loop().create_task(sigterm())
@@ -120,7 +129,10 @@ devices = {
     )
     for d in DEVICES
 }
-if WORKFLOW == "pattern-lock":  # the chips report their firmware (pattern_lock.firmware)
+if WORKFLOW in (
+    "pattern-lock",
+    "capture-pcm",
+):  # the chips report their firmware (pattern_lock.firmware)
     for d in devices.values():
         d.version = "b300-dev-abababab"
 # Not the test box: no LED lifecycle here (tests/test_testbox_leds.py covers it).
@@ -367,6 +379,20 @@ PL_REQ = {
 }
 
 
+async def fake_pcm_play(audio_file: str, duration_ms: float, seek: float) -> Any:
+    """A playback while both chips send 4 blocks, the third lost."""
+    r = await fake_play([], {"name": Path(audio_file).stem}, duration_ms)
+    for q in live_queues[-len(DEVICES) :]:
+        for k in (0, 1, 3):
+            q.put_nowait({"type": "data", "data": {"type": "PCM", "i": 256 * k, "b": "AQA=" * 256}})
+    return r[1]
+
+
+pcm_capture.play_audio = fake_pcm_play
+pcm_capture.TAIL_S = 0.05
+PCM_REQ = {k: v for k, v in PL_REQ.items() if k not in ("variants", "runs", "publish")}
+
+
 class FakeCamera:
     """camera_lights.py's replies for a grid whose every LED works."""
 
@@ -501,6 +527,8 @@ async def main() -> None:
             wid = await durable.submit(hardware_checks.hardware_checks, HW_S3_REQ)
         elif WORKFLOW == "pattern-lock":
             wid = await durable.submit(pattern_lock.pattern_lock, PL_REQ)
+        elif WORKFLOW == "capture-pcm":
+            wid = await durable.submit(pcm_capture.capture_pcm, PCM_REQ)
         elif WORKFLOW == "capture-nn":
             wid = await durable.submit(workflows.capture_nn, "dev-a", 1000.0, str(out / "c.jsonl"))
         else:

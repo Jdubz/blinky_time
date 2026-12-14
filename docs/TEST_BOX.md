@@ -370,6 +370,14 @@ The pattern lock signal (blinky-firmware plan 4.27, #443) is judged on the real 
 - **Where the captures go:** each run's raw captures (which carry every "m" object: `music`, "Recorded" above) go, as one gzipped JSON per run, to the prerelease `chip-pl-<job id>` of this repository. Chip ids are replaced by platforms there. After the last run the job dispatches blinky-firmware's `chip-pattern-lock.yml` with that release, which scores them in CI (the box has no numpy).
   - A failed upload or dispatch is logged and recorded in the job's result, never a failed job. The captures stay in `test-raw/<job id>/` for a month, one file per unit and chip (`<track>-<n>-<chip>.json`, n the asset's NNN), listed in the unit's `raw`.
 
+## What the chips hear
+
+`POST /api/test/capture-pcm {sha, device_ids, track_dir}` (API key, `--staging` only; `blinky_server/testing/pcm_capture.py`) plays each complete review once and saves each chip's raw mic samples, so blinky-firmware's host harness can be run on what the chips hear instead of the clean files. The firmware needs `stream pcm`. Windows, firmware and turn-taking are the pattern lock measurement's, above.
+
+- **Files:** a 16 kHz mono WAV and a JSON per track and chip, in the server's data dir under `pcm/<job id>/`. About 60 MB a chip for the 18 reviews. Delete them when the study is done.
+- **Never published:** a room microphone records whoever is in the room. Don't attach them to a release, a PR or a CI run.
+- **Losses** are counted from the sample index each line carries (`lost`, `gaps`), and filled with silence so the rest stays in time. A capture with any is reported, not hidden: leave it out or record it again.
+
 ## Dev loop
 
 A firmware change can be built, flashed to the box's test chip and checked in a few minutes, before any push or CI (design: [DEV_LOOP.md](DEV_LOOP.md)). From a blinky-firmware checkout on the box (or `--repo PATH`):

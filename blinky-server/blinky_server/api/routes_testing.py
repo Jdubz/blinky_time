@@ -137,6 +137,19 @@ class PatternLockRequest(BaseModel):
         return self
 
 
+class PcmCaptureRequest(BaseModel):
+    sha: str = Field(
+        ..., pattern=r"^[0-9a-f]{40}$", description="The commit whose build records (`stream pcm`)."
+    )
+    source: Literal["staging", "gh_dev_build"] = "staging"
+    device_ids: list[str] = Field(..., min_length=1, description="Explicit TEST device IDs.")
+    track_dir: str = Field(..., description="The validation corpus (corpus/edm)")
+    track_names: list[str] | None = Field(
+        None, description="Default: every complete human drum review (drums_human)"
+    )
+    min_s: float = Field(90.0, ge=10.0, description="A capture's least length (s)")
+
+
 class ParamSweepRequest(BaseModel):
     device_ids: list[str] = Field(..., min_length=1)
     param_name: str = Field(..., min_length=1)
@@ -321,6 +334,24 @@ async def pattern_lock(body: PatternLockRequest) -> dict[str, Any]:
         raise HTTPException(
             403, "the pattern lock measurement runs on the test box only (--staging)"
         )
+    try:
+        devices = deploy_pipeline.resolve_targets(get_fleet(), body.device_ids)
+        deploy_pipeline.require_test_devices(get_fleet(), devices)
+    except deploy_pipeline.DeployError as e:
+        raise HTTPException(400, str(e)) from e
+    return await _submit(wf, {**body.model_dump(), "device_ids": [d.id for d in devices]})
+
+
+@router.post("/capture-pcm", dependencies=[Depends(require_api_key)])
+async def capture_pcm(body: PcmCaptureRequest) -> dict[str, Any]:
+    """What the box's chips hear (testing/pcm_capture.py): each track once, each chip's raw mic
+    samples to a WAV in the server's data dir, never published. It shares the box as the pattern
+    lock measurement does. The box only (--staging). Returns a job_id; poll /test/jobs/{id}."""
+    from ..firmware import deploy_pipeline
+    from ..testing.pcm_capture import capture_pcm as wf
+
+    if not get_fleet().staging_enabled:
+        raise HTTPException(403, "mic captures run on the test box only (--staging)")
     try:
         devices = deploy_pipeline.resolve_targets(get_fleet(), body.device_ids)
         deploy_pipeline.require_test_devices(get_fleet(), devices)
