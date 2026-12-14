@@ -56,7 +56,7 @@ class Samples:
         if self.error is not None:
             return
         try:
-            idx, block = int(line["i"]), base64.b64decode(line["b"], validate=True)
+            idx, block = int(line["i"]), base64.b64decode(line["s"], validate=True)
         except (KeyError, TypeError, ValueError) as e:
             self.error = f"an unreadable PCM line: {e!r}"
             return
@@ -89,6 +89,9 @@ async def _collect(queue: asyncio.Queue[dict[str, Any] | None], into: Samples) -
         line = msg.get("data")
         if isinstance(line, dict) and line.get("type") == "PCM":
             into.add(line)
+    # The end marker: the chip disconnected, or this reader fell behind and was dropped
+    # (Device._route_stream_line). What follows is missing, and no index would show it.
+    into.error = into.error or "the stream ended before the recording did"
 
 
 def write_wav(path: Path, samples: Samples) -> None:

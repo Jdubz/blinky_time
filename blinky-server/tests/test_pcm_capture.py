@@ -21,7 +21,7 @@ from .test_pattern_lock import SHA, box  # noqa: F401  (the fixture)
 
 def line(i: int, values: list[int]) -> dict[str, Any]:
     b = base64.b64encode(struct.pack(f"<{len(values)}h", *values)).decode()
-    return {"type": "PCM", "i": i % 2**32, "b": b}
+    return {"type": "PCM", "i": i % 2**32, "s": b}
 
 
 def values(s: Samples) -> list[int]:
@@ -53,8 +53,8 @@ def test_a_loss_is_counted_and_keeps_the_rest_in_time() -> None:
     [
         line(0, [5]),  # the index went back: a restarted chip
         line(100 + 61 * 16000, [5]),
-        {"type": "PCM", "i": 102, "b": "not base64!"},
-        {"type": "PCM", "i": 102, "b": "AQID"},  # three bytes: half a sample
+        {"type": "PCM", "i": 102, "s": "not base64!"},
+        {"type": "PCM", "i": 102, "s": "AQID"},  # three bytes: half a sample
         {"type": "PCM", "i": 102},
     ],
 )
@@ -109,6 +109,22 @@ async def test_every_chip_records_the_one_playback(monkeypatch: pytest.MonkeyPat
     r = await pcm_capture.record([a, b], TRACK)
     assert values(r["samples"]["a"]) == [1] and values(r["samples"]["b"]) == [2]
     assert a.sent[-1] == b.sent[-1] == "stream off" and not a.subscribed and not b.subscribed
+
+
+async def test_a_stream_that_ends_early_is_an_error_not_a_short_recording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chip = Chip("a")
+
+    async def play(*args: Any) -> Any:
+        chip.queue.put_nowait({"type": "data", "data": line(0, [1])})
+        chip.queue.put_nowait(None)  # the server dropped a reader that fell behind
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(pcm_capture, "play_audio", play)
+    monkeypatch.setattr(pcm_capture, "TAIL_S", 0.01)
+    r = await pcm_capture.record([chip], TRACK)
+    assert "ended before" in r["samples"]["a"].summary()["error"]
 
 
 async def test_firmware_without_the_stream_fails_and_is_left_quiet(

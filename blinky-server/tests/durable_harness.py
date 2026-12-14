@@ -384,7 +384,7 @@ async def fake_pcm_play(audio_file: str, duration_ms: float, seek: float) -> Any
     r = await fake_play([], {"name": Path(audio_file).stem}, duration_ms)
     for q in live_queues[-len(DEVICES) :]:
         for k in (0, 1, 3):
-            q.put_nowait({"type": "data", "data": {"type": "PCM", "i": 256 * k, "b": "AQA=" * 256}})
+            q.put_nowait({"type": "data", "data": {"type": "PCM", "i": 256 * k, "s": "AQA=" * 256}})
     return r[1]
 
 
