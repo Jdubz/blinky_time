@@ -5,7 +5,7 @@ the real chip does that." The host harness screens; this job makes the deciding 
 
 One durable job (``POST /api/test/pattern-lock``) plays each of the corpus's complete drum
 reviews (``drums_human/*.drums.json`` with ``complete: true``) under each variant of the signal
-(the firmware's runtime ``set plvariant N``: 0 K, 1 K_freeze, 2 K_hold, 3 K_snare) ``runs``
+(the firmware's runtime ``set plvariant N``: 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft) ``runs``
 times on every chip at once (one speaker: both chips hear each playback), and keeps each run's
 raw capture, which carries every music-stream "m" object (test_session.SessionData). Nothing is
 scored here: the box has no numpy and stays light. Each run's capture is published for CI, which
@@ -75,7 +75,8 @@ from .workflows import _connected, _fleet, reserve, session, track_seconds, vali
 
 log = logging.getLogger(__name__)
 
-VARIANTS = {0: "K", 1: "K_freeze", 2: "K_hold", 3: "K_snare"}  # PatternLockSignal::Variant
+# PatternLockSignal::Variant
+VARIANTS = {0: "K", 1: "K_freeze", 2: "K_hold", 3: "K_snare", 4: "K_soft"}
 MIN_SECONDS = 90.0  # a run's least length (the fold's ~13 s fill, then the lock's 3 hits)
 YIELD_POLL_S = 60.0  # how often a yielding job looks again
 REPORT_STALE_S = 10 * 60  # a runner silent this long has stopped (scripts/testbox/staging.py)
