@@ -404,16 +404,13 @@ async def test_the_route_submits_with_the_defaults(box: Any) -> None:
     assert req["variants"] == [0, 1, 2, 3] and req["runs"] == 2 and req["min_s"] == 90.0
     assert req["publish"] is True and req["device_ids"] == ["grid", "s3"]
     assert req["source"] == "staging"
-    # K_soft (4): the variant is the firmware's, accepted like the rest
-    r = await c.post("/api/test/pattern-lock", json={**body, "variants": [3, 4]})
-    assert r.status_code == 200 and got[1][1]["variants"] == [3, 4]
 
 
 async def test_the_route_is_the_box_only_and_checks_its_request(box: Any) -> None:
     c, fleet, got = box
     body = {"sha": SHA, "device_ids": ["grid"], "track_dir": "/tmp"}
     for bad in (
-        {"variants": [0, 5]},
+        {"variants": [0, 4]},
         {"variants": [1, 1]},
         {"runs": 0},
         {"sha": "abc"},
