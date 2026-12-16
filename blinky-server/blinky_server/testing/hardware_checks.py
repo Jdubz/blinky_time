@@ -1247,8 +1247,13 @@ def _hex_mask(h: Any, n: Any) -> list[int] | None:
     return bins if all(j < n for j in bins) else None
 
 
+# PatternLockSignal::Variant (pattern_lock.VARIANTS; a test keeps the two equal without an import cycle)
+_PL_VARIANTS = frozenset(range(6))
+
+
 def _plr_ok(v: Any) -> bool:
-    """One cycle record: 11 fields, integers where integers go, a variant 0-3, locks 0/1, a period
+    """One cycle record: 11 fields, integers where integers go, a variant of the firmware's
+    (_PL_VARIANTS: 0-5), locks 0/1, a period
     above 0, the signal's 1-264 bins and the fold's 0-264, each mask well formed (_hex_mask)."""
     if not isinstance(v, list) or len(v) != 11:
         return False
@@ -1258,7 +1263,7 @@ def _plr_ok(v: Any) -> bool:
         return False
     return (
         cyc >= 1
-        and 0 <= var <= 3
+        and var in _PL_VARIANTS
         and 0 <= frame <= 4294967295
         and pq > 0
         and lock in (0, 1)

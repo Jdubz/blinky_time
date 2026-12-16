@@ -425,3 +425,10 @@ async def test_the_route_is_the_box_only_and_checks_its_request(box: Any) -> Non
     fleet.staging_enabled = False
     assert (await c.post("/api/test/pattern-lock", json=body)).status_code == 403
     assert got == []
+
+
+def test_hardware_checks_accept_every_variant() -> None:
+    """The hardware checks' cycle-record validator takes exactly the job's variants."""
+    from blinky_server.testing import hardware_checks, pattern_lock
+
+    assert frozenset(pattern_lock.VARIANTS) == hardware_checks._PL_VARIANTS
