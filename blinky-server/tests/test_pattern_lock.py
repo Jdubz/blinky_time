@@ -513,7 +513,7 @@ async def test_the_route_is_the_box_only_and_checks_its_request(box: Any) -> Non
     c, fleet, got = box
     body = {"sha": SHA, "device_ids": ["grid"], "track_dir": "/tmp"}
     for bad in (
-        {"variants": [0, 6]},
+        {"variants": [0, len(pattern_lock.VARIANTS)]},  # one past the firmware's last
         {"variants": [1, 1]},
         {"runs": 0},
         {"sha": "abc"},
