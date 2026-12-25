@@ -65,6 +65,55 @@ def test_units_are_pass_major_with_the_variants_rotated() -> None:
     assert len({(u["track"], u["variant"], u["run"]) for u in units}) == len(units)
 
 
+def test_k_mem_has_one_row_per_bias_rotated_with_the_variants() -> None:
+    units = pattern_lock.unit_order(["a", "b"], [5, 6], 1, [7, 0])
+    assert [(u["track"], u["variant"], u.get("mem_bias")) for u in units] == [
+        ("a", 5, None),
+        ("a", 6, 7),
+        ("a", 6, 0),
+        ("b", 6, 7),
+        ("b", 6, 0),
+        ("b", 5, None),
+    ]
+    # no biases: K_mem at the firmware's default; other variants carry no bias
+    assert pattern_lock.rows([6, 3]) == [{"variant": 6, "mem_bias": 7}, {"variant": 3}]
+    assert [pattern_lock.row_name(r) for r in pattern_lock.rows([6, 3], [0])] == [
+        "K_mem b0",
+        "K_snare",
+    ]
+    # the bias is in the asset's name, so two rows of one track and run don't replace each other
+    names = {pattern_lock.asset_name(1, u) for u in units[1:3]}
+    assert names == {"001-a-v6b7-r1.json.gz", "001-a-v6b0-r1.json.gz"}
+    assert pattern_lock.asset_name(1, units[0]) == "001-a-v5-r1.json.gz"
+
+
+@pytest.mark.parametrize(
+    ("variants", "biases", "ok"),
+    [
+        ([5, 6], [7, 0], True),
+        ([5, 6], None, True),
+        ([5], [7], False),  # a bias without K_mem
+        ([6], [], False),
+        ([6], [7, 7], False),
+        ([6], [17], False),
+        ([6], [-1], False),
+    ],
+)
+def test_the_request_checks_k_mems_biases(variants: list[int], biases: Any, ok: bool) -> None:
+    from pydantic import ValidationError
+
+    from blinky_server.api.routes_testing import PatternLockRequest
+
+    body = {"sha": "a" * 40, "device_ids": ["x"], "track_dir": "t", "variants": variants}
+    if biases is not None:
+        body["mem_biases"] = biases
+    if ok:
+        assert PatternLockRequest(**body).mem_biases == biases
+    else:
+        with pytest.raises(ValidationError):
+            PatternLockRequest(**body)
+
+
 # -- turn-taking ---------------------------------------------------------------------------------
 
 
@@ -252,6 +301,57 @@ async def test_a_lost_or_late_variant_is_waited_for_and_reported(
     assert sum(slept) <= pattern_lock.VARIANT_APPLY_S
 
 
+class _BiasChip:
+    """A chip on K_mem whose plmembias set takes only from the ``takes``-th one sent (0: the
+    session's); ``bias`` None: a firmware without the setting (no plMemBias in json info)."""
+
+    def __init__(self, ident: str, bias: int | None, takes: int = 0) -> None:
+        self.id, self.bias, self.takes, self.sent = ident, bias, takes, []
+        self.protocol = self
+
+    async def send_command(self, cmd: str) -> str:
+        self.sent.append(cmd)
+        if cmd.startswith("set plmembias") and self.bias is not None:
+            if self.takes == 0:
+                self.bias = int(cmd.split()[2])
+            self.takes -= 1
+            return "OK"
+        if cmd.startswith("set "):
+            return "OK"
+        info: dict[str, Any] = {"version": "b1", "plVariant": 6}
+        if self.bias is not None:
+            info["plMemBias"] = self.bias
+        return json.dumps(info)
+
+
+@pytest.mark.parametrize(
+    ("start", "takes", "ok"), [(0, 0, True), (7, 0, True), (7, 9, False), (None, 0, False)]
+)
+async def test_k_mems_bias_is_checked_and_sent_again(
+    monkeypatch: pytest.MonkeyPatch, start: int | None, takes: int, ok: bool
+) -> None:
+    """A chip on the variant but not the bias is sent both again; one that never reports the
+    bias (an older firmware) fails the unit."""
+    chip = _BiasChip("AAAAAAAAAAAAAAAA", start, takes)
+
+    async def connected(ids: list[str]) -> list[Any]:
+        return [chip]
+
+    async def sleep(s: float) -> None:
+        pass
+
+    monkeypatch.setattr(pattern_lock, "_connected", connected)
+    monkeypatch.setattr(pattern_lock.asyncio, "sleep", sleep)
+    v = await pattern_lock.variant.__wrapped__(["x"], 6, 0)
+    assert v["ok"] is ok
+    if start == 0:
+        assert chip.sent == ["json info"] and not v["retries"]
+    else:
+        assert "set plvariant 6" in chip.sent and "set plmembias 0" in chip.sent
+    if not ok:
+        assert v["got"]["AAAAAAAAAAAA"] != [6, 0]
+
+
 def test_clipping_is_the_growth_over_the_run_and_unknown_is_not_zero() -> None:
     """A chip whose counter couldn't be read, or went back (a reboot), is None, never "none"."""
     before = {"nrf": 61912, "s3": 5, "gone": 3, "reboot": 900}
@@ -413,7 +513,7 @@ async def test_the_route_is_the_box_only_and_checks_its_request(box: Any) -> Non
     c, fleet, got = box
     body = {"sha": SHA, "device_ids": ["grid"], "track_dir": "/tmp"}
     for bad in (
-        {"variants": [0, 6]},
+        {"variants": [0, len(pattern_lock.VARIANTS)]},  # one past the firmware's last
         {"variants": [1, 1]},
         {"runs": 0},
         {"sha": "abc"},

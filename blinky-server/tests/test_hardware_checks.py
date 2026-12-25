@@ -1169,7 +1169,7 @@ def _set(i: int, j: int, val: Any) -> Any:
         (_set(5, 7, "01010180"), "a bin past the signal's 31"),
         (_set(5, 9, "01zz000000"), "a fold mask that isn't hex"),
         (_set(5, 8, 265), "a fold longer than MAX_BINS"),
-        (_set(5, 1, 6), "a variant past K_gate"),
+        (_set(5, 1, max(hc._PL_VARIANTS) + 1), "a variant past the firmware's last"),
         (_set(5, 4, 0), "a period of 0"),
         (_set(5, 10, 2), "a fold lock other than 0 or 1"),
         (_set(5, 0, 7), "records out of order (cycle 5 reads 7, then 6)"),

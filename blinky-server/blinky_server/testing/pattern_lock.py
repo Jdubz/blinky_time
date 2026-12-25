@@ -75,7 +75,20 @@ from .workflows import _connected, _fleet, reserve, session, track_seconds, vali
 log = logging.getLogger(__name__)
 
 # PatternLockSignal::Variant
-VARIANTS = {0: "K", 1: "K_freeze", 2: "K_hold", 3: "K_snare", 4: "K_soft", 5: "K_gate"}
+VARIANTS = {
+    0: "K",
+    1: "K_freeze",
+    2: "K_hold",
+    3: "K_snare",
+    4: "K_soft",
+    5: "K_gate",
+    6: "K_mem",
+}
+# K_mem's certainty bias b (`set plmembias`, 0-16; the firmware's default 7): the variant that
+# reads it, and the biases a job may ask for.
+MEM_VARIANT = 6
+MEM_BIAS_DEFAULT = 7
+MEM_BIAS_MAX = 16
 MIN_SECONDS = 90.0  # a run's least length (the fold's ~13 s fill, then the lock's 3 hits)
 YIELD_POLL_S = 60.0  # how often a yielding job looks again
 REPORT_STALE_S = 10 * 60  # a runner silent this long has stopped (scripts/testbox/staging.py)
@@ -106,14 +119,35 @@ def run_window(duration_s: float, seek_s: float, min_s: float = MIN_SECONDS) -> 
     return start, float(duration_s) - start
 
 
-def unit_order(tracks: list[str], variants: list[int], runs: int) -> list[dict[str, Any]]:
-    """Pass-major: every (track, variant) once per run, the variants rotated per track."""
+def rows(variants: list[int], mem_biases: list[int] | None = None) -> list[dict[str, Any]]:
+    """What one unit runs: {variant}, and for K_mem one row per bias ({variant, mem_bias}), in
+    the variants' order (K_mem's rows where K_mem is listed). No biases: K_mem at the default."""
+    out: list[dict[str, Any]] = []
+    for v in variants:
+        if v == MEM_VARIANT:
+            out += [{"variant": v, "mem_bias": b} for b in (mem_biases or [MEM_BIAS_DEFAULT])]
+        else:
+            out.append({"variant": v})
+    return out
+
+
+def row_name(row: dict[str, Any]) -> str:
+    """A row's label: the variant's name, K_mem's with its bias (K_mem b7)."""
+    name = VARIANTS.get(row["variant"], str(row["variant"]))
+    return f"{name} b{row['mem_bias']}" if "mem_bias" in row else name
+
+
+def unit_order(
+    tracks: list[str], variants: list[int], runs: int, mem_biases: list[int] | None = None
+) -> list[dict[str, Any]]:
+    """Pass-major: every (track, row) once per run, the rows rotated per track (``rows``)."""
+    rs = rows(variants, mem_biases)
     out = []
     for run in range(1, runs + 1):
         for i, t in enumerate(tracks):
-            k = i % len(variants)
-            for v in variants[k:] + variants[:k]:
-                out.append({"track": t, "variant": v, "run": run})
+            k = i % len(rs)
+            for r in rs[k:] + rs[:k]:
+                out.append({"track": t, **r, "run": run})
     return out
 
 
@@ -144,7 +178,7 @@ async def plan(req: dict[str, Any]) -> dict[str, Any]:
             "manifest_seek": manifest.get(name, {}).get("seekOffset", 0),
             "track_s": dur,
         }
-    units = unit_order(names, list(req["variants"]), int(req["runs"]))
+    units = unit_order(names, list(req["variants"]), int(req["runs"]), req.get("mem_biases"))
     return {"devices": devices, "tracks": tracks, "units": units}
 
 
@@ -268,12 +302,14 @@ VARIANT_RESENDS = 2
 
 
 @durable.step
-async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
+async def variant(device_ids: list[str], want: int, bias: int | None = None) -> dict[str, Any]:
     """Every chip's ``plVariant`` from ``json info``: {chip: variant or None}, ``ok``, and
     ``retries``: for each chip not on ``want`` at the first read, what it reported at each set
     sent again (VARIANT_RESENDS, the first at once, the next halfway through VARIANT_APPLY_S). A
     chip still off after VARIANT_APPLY_S of reads fails the unit. ``clip``: each chip's clipped
-    mic samples since boot, before the track (``clipped`` takes the growth)."""
+    mic samples since boot, before the track (``clipped`` takes the growth). With ``bias`` (K_mem)
+    a chip's state is [plVariant, plMemBias], both wanted and both sent again (a firmware without
+    plmembias reports no plMemBias, and fails the unit)."""
     from ..device.protocol import json_object_from
 
     clip: dict[str, int | None] = {}
@@ -282,10 +318,15 @@ async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
         try:
             info, _ = json_object_from(await d.protocol.send_command("json info"), "version")
             clip[d.id[:12]] = info.get("clipSamples")
-            return info.get("plVariant")
+            if bias is None:
+                return info.get("plVariant")
+            return [info.get("plVariant"), info.get("plMemBias")]
         except (ValueError, TimeoutError, ConnectionError) as e:
             log.warning("pattern lock: json info on %s failed: %s", d.id[:12], e)
             return None
+
+    goal: Any = want if bias is None else [want, bias]
+    sets = [f"set plvariant {want}"] + ([f"set plmembias {bias}"] if bias is not None else [])
 
     devices = await _connected(device_ids)
     got: dict[str, Any] = {d.id[:12]: await read(d) for d in devices}
@@ -295,25 +336,26 @@ async def variant(device_ids: list[str], want: int) -> dict[str, Any]:
     for d in devices:
         short = d.id[:12]
         for i in range(polls):
-            if got[short] == want:
+            if got[short] == goal:
                 break
             if i in resend_at:
                 retries.setdefault(short, []).append(got[short])
                 log.warning(
-                    "pattern lock: %s reports plVariant %s, not %s: set again",
+                    "pattern lock: %s reports %s, not %s: set again",
                     short,
                     got[short],
-                    want,
+                    goal,
                 )
                 try:
-                    await d.protocol.send_command(f"set plvariant {want}")
+                    for c in sets:
+                        await d.protocol.send_command(c)
                 except (TimeoutError, ConnectionError) as e:
-                    log.warning("pattern lock: set plvariant on %s failed: %s", short, e)
+                    log.warning("pattern lock: %s on %s failed: %s", sets, short, e)
             await asyncio.sleep(VARIANT_POLL_S)
             got[short] = await read(d)
     return {
         "got": got,
-        "ok": bool(got) and all(v == want for v in got.values()),
+        "ok": bool(got) and all(v == goal for v in got.values()),
         "retries": retries,
         "clip": clip,
     }
@@ -394,7 +436,8 @@ def release_tag(job_id: str) -> str:
 
 def asset_name(n: int, unit: dict[str, Any]) -> str:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", unit["track"])
-    return f"{n:03d}-{safe}-v{unit['variant']}-r{unit['run']}.json.gz"
+    b = f"b{unit['mem_bias']}" if "mem_bias" in unit else ""
+    return f"{n:03d}-{safe}-v{unit['variant']}{b}-r{unit['run']}.json.gz"
 
 
 def _gh(*args: str) -> subprocess.CompletedProcess[str]:
@@ -528,6 +571,7 @@ def _meta(
         "version": version,
         "unit": unit,
         "variant_name": VARIANTS.get(unit["variant"]),
+        **({"mem_bias": unit["mem_bias"]} if "mem_bias" in unit else {}),
         "seek_s": t["seek"],
         "manifest_seek_s": t["manifest_seek"],
         "duration_ms": t["duration_ms"],
@@ -571,13 +615,14 @@ async def _unit(
                 return {"error": fw["error"]}
             version = fw["version"]
             track = p["tracks"][unit["track"]]
+            bias = unit.get("mem_bias")
+            sets = [f"set plvariant {unit['variant']}"]
+            if bias is not None:
+                sets.append(f"set plmembias {bias}")
             async with session(
-                devices,
-                [f"set plvariant {unit['variant']}"],
-                reserved=True,
-                purpose="the pattern lock measurement",
+                devices, sets, reserved=True, purpose="the pattern lock measurement"
             ):
-                v = await variant(devices, unit["variant"])
+                v = await variant(devices, unit["variant"], bias)
                 if v["ok"]:
                     # Run number n, the unit's (its asset's NNN): the raw capture's file name
                     # (test-raw/<job>/<track>-<n>-<chip>.json) is then the unit's own, where
@@ -590,6 +635,11 @@ async def _unit(
         finally:
             _recording.discard(job_id)
     if not v["ok"]:
+        if bias is not None:
+            return {
+                "error": f"[plVariant, plMemBias] {v['got']} after {sets}: does {version} "
+                "carry K_mem's plmembias setting?"
+            }
         return {
             "error": f"plVariant {v['got']} after set plvariant {unit['variant']}: "
             f"does {version} carry the pattern lock signal (blinky-firmware#443)?"
@@ -605,7 +655,8 @@ async def _unit(
 @durable.workflow("test.pattern-lock")
 async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
     """req: sha, source (staging, the default, or gh_dev_build), device_ids, track_dir, track_names (None: every complete review), variants,
-    runs, min_s, publish (True; False keeps the captures on the box only)."""
+    mem_biases (K_mem's biases, one row each; None: the default), runs, min_s, publish (True;
+    False keeps the captures on the box only)."""
     p = await plan(req)
     if "error" in p:
         return {"status": "error", "message": p["error"]}
@@ -614,7 +665,7 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
     version: str | None = None
     done: list[dict[str, Any]] = []
     for n, unit in enumerate(units, 1):
-        label = f"{unit['track']} {VARIANTS.get(unit['variant'])} run {unit['run']}"
+        label = f"{unit['track']} {row_name(unit)} run {unit['run']}"
         while True:
             await turn(f"{n}/{len(units)} ({label})")
             jobs.report(100 * (n - 1) // len(units), f"{n}/{len(units)}: {label}")

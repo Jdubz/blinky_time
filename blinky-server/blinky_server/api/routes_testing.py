@@ -123,17 +123,28 @@ class PatternLockRequest(BaseModel):
         None, description="Default: every complete human drum review (drums_human)"
     )
     variants: list[int] = Field([0, 1, 2, 3], min_length=1, description="set plvariant N")
+    mem_biases: list[int] | None = Field(
+        None,
+        description="K_mem's certainty biases (set plmembias), one row each; only with variant 6 "
+        "(K_mem). Default: the firmware's 7",
+    )
     runs: int = Field(2, ge=1, le=10)
     min_s: float = Field(90.0, ge=10.0, description="A run's least length (s)")
     publish: bool = Field(True, description="Captures to blinky_time's release; CI scores them")
 
     @model_validator(mode="after")
     def _variants(self) -> PatternLockRequest:
-        from ..testing.pattern_lock import VARIANTS
+        from ..testing.pattern_lock import MEM_BIAS_MAX, MEM_VARIANT, VARIANTS
 
         bad = sorted(set(self.variants) - set(VARIANTS))
         if bad or len(set(self.variants)) != len(self.variants):
             raise ValueError(f"variants must be distinct, of {sorted(VARIANTS)}: {self.variants}")
+        if self.mem_biases is not None:
+            b = self.mem_biases
+            if MEM_VARIANT not in self.variants:
+                raise ValueError(f"mem_biases need variant {MEM_VARIANT} (K_mem) in variants")
+            if not b or len(set(b)) != len(b) or any(not 0 <= x <= MEM_BIAS_MAX for x in b):
+                raise ValueError(f"mem_biases must be distinct, 0-{MEM_BIAS_MAX}: {b}")
         return self
 
 
