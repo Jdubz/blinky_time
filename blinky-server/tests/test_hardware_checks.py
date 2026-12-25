@@ -258,6 +258,39 @@ def test_pattern_lock_fields_pass_when_streamed_and_in_range_or_absent() -> None
     assert row is not None and row["plc"] == [0, 0] and "pln" in row and row["pln"] is None
 
 
+NEW_OK = {"sy": 0.8, "dph": -3.5, "vp": 0.62, "tt": 15.4, "tok": 1, "agt": 0.75}
+
+
+@pytest.mark.parametrize(
+    ("rs", "why"),
+    [
+        ({**NEW_OK, "sy": 0.97}, "synchrony above its 0.95 cap"),
+        ({**NEW_OK, "dph": -120.0}, "an offset past the 100 ms clamp"),
+        ({**NEW_OK, "vp": 1.2}, "a hit score above 1"),
+        ({**NEW_OK, "tt": 21.0}, "a tatum past the search's range"),
+        ({**NEW_OK, "tok": 2}, "a tatum mark other than 0 or 1"),
+        ({**NEW_OK, "agt": -0.1}, "a share below 0"),
+        ({**NEW_OK, "sy": None}, "synchrony never measured in the groove"),
+        ({**NEW_OK, "vp": None}, "no pick ever scored in the groove"),
+        ({**NEW_OK, "agt": None}, "agree_t never measured in the groove"),
+        ({"sy": 0.8}, "one of S5's fields missing while the other streams"),
+        ({"tt": 15.4, "tok": 1}, "one of the hi-hat grid's fields missing while the others stream"),
+    ],
+)
+def test_part_a_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], why: str) -> None:
+    """S5, the onset verifier and the hi-hat grid (blinky-firmware, 2026-12-24): checked when streamed."""
+    assert _verdicts(hw_synth.response(rs=rs))["rhythm signals"] == hc.NO, why
+
+
+def test_part_a_fields_pass_when_streamed_and_in_range_and_the_tatum_may_be_absent() -> None:
+    assert _verdicts(hw_synth.response(rs=NEW_OK))["rhythm signals"] == hc.YES
+    # the tatum absent on the whole groove (no regular hat grid at the mic): absent, not wrong
+    absent = {**NEW_OK, "tt": None, "tok": None}
+    assert _verdicts(hw_synth.response(rs=absent))["rhythm signals"] == hc.YES
+    row = hc._row({"m": {"ts": 1000, "tt": None, "tok": None, "agt": 0.5}}, 0.0)
+    assert row is not None and "tt" in row and row["tt"] is None and row["agt"] == 0.5
+
+
 def test_a_null_field_is_kept_on_its_row_and_an_absent_one_is_not() -> None:
     data = {"m": {"ts": 1000, "lp": None, "rp": 0.5}, "a": {"l": 0.1}}
     row = hc._row(data, 0.0)

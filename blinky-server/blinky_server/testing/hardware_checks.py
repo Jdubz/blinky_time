@@ -740,7 +740,21 @@ FIELDS.update({k: ("m", k) for k in PL_KEYS})
 SF_KEYS = ("sf",)
 FIELDS.update({k: ("m", k) for k in SF_KEYS})
 FIELDS["plr"] = ("m", "plr")
-OPTIONAL_RS_GROUPS = (KE_KEYS, PL_KEYS, SF_KEYS)
+# blinky-firmware's part A ports (2026-12-24, reported only), each checked like KE_KEYS on firmware that
+# streams it: S5 phase synchrony (plan 4.8: sy, the synchrony, and dph, its running signed offset in ms);
+# the onset verifier (vp, the last scored pick's hit score); the hi-hat grid (plan 4.16: tt, the tatum in
+# frames, tok, the last decision's period a tatum multiple, 0 or 1, and agt, S2's agreement with the
+# tatum's vote added).
+S5_KEYS = ("sy", "dph")
+VER_KEYS = ("vp",)
+TATUM_KEYS = ("tt", "tok", "agt")
+for _group in (S5_KEYS, VER_KEYS, TATUM_KEYS):
+    FIELDS.update({k: ("m", k) for k in _group})
+# Range-checked but never required to be measured: a groove without a regular hat grid at the mic reads
+# no tatum, and the firmware's design is "absent, not wrong" (plan 4.16). Their measured shares are
+# reported.
+RS_MAY_BE_ABSENT = frozenset({"tt", "tok"})
+OPTIONAL_RS_GROUPS = (KE_KEYS, PL_KEYS, SF_KEYS, S5_KEYS, VER_KEYS, TATUM_KEYS)
 
 
 def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
@@ -1210,6 +1224,16 @@ RS_RANGES: dict[str, tuple[float, float]] = {
     "plm": (0.0, 16.0),
     # SF_KEYS: a uint32 frame count
     "sf": (0.0, 4294967295.0),
+    # S5_KEYS: sy is an average of cosines capped at 0.95; dph averages offsets clamped to +-100 ms
+    "sy": (-1.0, 0.95),
+    "dph": (-100.0, 100.0),
+    # VER_KEYS: a probability
+    "vp": (0.0, 1.0),
+    # TATUM_KEYS: tt is a peak lag in 4-20 frames, refined by a parabola (+-0.5) and possibly divided by a
+    # multiple m >= 2 of a peak within one lag of m tau, so within 2.5-20.5; tok is 0 or 1; agt is a share
+    "tt": (2.5, 20.5),
+    "tok": (0.0, 1.0),
+    "agt": (0.0, 1.0),
 }
 
 
@@ -1347,7 +1371,7 @@ def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         k: sum(1 for v in vs if v is not None) / len(vs) if vs else 0.0 for k, vs in late.items()
     }
     # Judged unrounded (499 of 1000 lines is under the half, though it shows as 0.50).
-    unmeasured = [k for k, m in shares.items() if m < RS_MEASURED]
+    unmeasured = [k for k, m in shares.items() if m < RS_MEASURED and k not in RS_MAY_BE_ABSENT]
     measured = {k: round(m, 2) for k, m in shares.items()}
     lp = _median([float(v) for v in late["lp"] if v is not None])
     beat_f = 60 * FRAME_HZ / stimulus.BPM
