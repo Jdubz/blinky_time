@@ -83,6 +83,7 @@ VARIANTS = {
     4: "K_soft",
     5: "K_gate",
     6: "K_mem",
+    7: "K_q",
 }
 # K_mem's certainty bias b (`set plmembias`, 0-16; the firmware's default 7): the variant that
 # reads it, and the biases a job may ask for.
