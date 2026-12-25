@@ -32,11 +32,7 @@ Two containers share one job volume. Neither has a docker socket.
 | `GET /v1/builds/{id}/package` | `.tar.gz` of `manifest.json`, `*.hex`, `*.uf2`, `*.bin` (the `staging-firmware-<sha>` artifact's files); 409 until done |
 | `POST /v1/checks`, JSON `{"repo": "Jdubz/blinky-firmware", "sha": "<40 hex>", "check": "tracker-harness" \| "tracker-harness-nn"}` | 202 `{"id", "state": "queued", "sha", "check"}` |
 | `GET /v1/checks/{id}` | `{"id", "state", "sha", "check", "corpus", "conclusion": "success\|failure" (once done), "steps": [{"name", "outcome", "seconds"}], "error", "log_tail", ...}` |
-| `POST /v1/studies`, JSON `{"repo": "Jdubz/blinky-firmware", "sha": "<40 hex>", "inputs": {"study": "<name>", optional "base", "fps", "features", "shifts"}}` | 202 `{"id", "state": "queued", "sha", "corpus"}` |
-| `GET /v1/studies/{id}` | `{"id", "state", "sha", "study": inputs, "corpus", "conclusion", "error", "log_tail", ...}` |
-| `GET /v1/studies/{id}/results` | a `.tar.gz` of what the study wrote (a failed study's too); 409 while it runs |
 
-- **Studies** (`blinky_build/studies.py`; [DEV_LOOP.md](../docs/DEV_LOOP.md), "Studies"): the commit's own `scripts/ci/tracker_study.sh` in the worker's sandbox, on the corpus's current `main`. Always a new run. From the test box: `scripts/testbox/tracker_study.py`.
 - **Checks** (`blinky_build/checks.py`; [DEV_LOOP.md](../docs/DEV_LOOP.md), section 1): one heavy job of the commit's own `pr-validation.yml`, run step for step in the worker's sandbox with the corpus the commit pins. Branch commits only (no bundles), and the corpus pin must be on a branch of blinky-corpus (its own `refs/heads/*` mirror; `BLINKY_BUILD_CORPUS_REPO`, `BLINKY_BUILD_CORPUS_REMOTE`). `state: failed` is an infrastructure error (a step the image can't run as written, a toolchain mismatch); a failing gate is `done` with `conclusion: failure`. 400 also means no corpus pin; 403, the commit or its corpus pin is not on a branch.
 - **Repeat requests:** a SHA with a `done` build gets that build back (202 with `"state": "done"`), and so does a SHA with a build still queued or building. A failed build is built again, and so is a check that ended in failure.
 - **Errors:**
@@ -57,7 +53,7 @@ Two containers share one job volume. Neither has a docker socket.
 | `BLINKY_BUILD_TIMEOUT` | worker: seconds per step, 1800 |
 | `FIRMWARE_TOOLCHAIN_REF` | worker image build arg: a blinky-firmware commit on a branch |
 | `OFFCHIP_IMAGE` | worker image build arg: the off-chip gate's tools image, by digest (default in `docker/Dockerfile.worker`) |
-| `BLINKY_BUILD_ROLE` | worker: `build`, `check` or `study`, to take only those jobs (default: every job). The deployment runs one of each, so a build never waits behind a check, nor either behind a study |
+| `BLINKY_BUILD_ROLE` | worker: `build` or `check`, to take only those jobs (default: every job). The deployment runs one of each, so a build never waits behind a check |
 | `BLINKY_OFFCHIP` | worker: the off-chip tools, `/opt/offchip` (a build's `gate` verdict: [docs/DEV_LOOP.md](../docs/DEV_LOOP.md), section 1) |
 
 ## Running it

@@ -12,8 +12,7 @@
 ``kind`` is ``build`` (a firmware build: the package), ``build:bench`` (the same, every target
 built with ``--ota-bench-key``: firmware that trusts the bench OTA key, for signed-OTA bench
 tests on a test chip; blinky-firmware docs/ESP32S3_OTA.md) or ``check:<job>`` (one heavy CI job
-of the commit's workflow, checks.py: status.json carries its ``conclusion`` and ``steps``) or
-``study`` (one tracker study, studies.py: its ``conclusion``, and results.tar.gz in the job). A
+of the commit's workflow, checks.py: status.json carries its ``conclusion`` and ``steps``). A
 job recorded before kinds existed is a build.
 
 No status.json means queued; an unreadable one means failed.
@@ -34,8 +33,6 @@ import shutil
 import stat
 import time
 from pathlib import Path
-
-from . import studies
 
 ID_RE = re.compile(r"^[0-9a-z][0-9a-z-]{0,63}$")
 STATES = ("queued", "building", "done", "failed")
@@ -207,12 +204,7 @@ class JobStore:
         kind = self.kind(meta)
         if kind == BUILD_BENCH:
             out["ota_bench_key"] = True
-        if kind == studies.KIND:
-            out.pop("version")
-            out["study"] = meta.get("inputs")
-            out["corpus"] = meta.get("corpus")
-            out["conclusion"] = self._check_result(st)["conclusion"]
-        elif not kind.startswith("check:"):
+        if not kind.startswith("check:"):
             out["gate"] = self._gate_result(st)
         if kind.startswith("check:"):
             out.pop("version")

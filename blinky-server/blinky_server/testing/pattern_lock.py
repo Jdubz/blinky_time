@@ -8,8 +8,8 @@ reviews (``drums_human/*.drums.json`` with ``complete: true``) under each varian
 (the firmware's runtime ``set plvariant N``: 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate) ``runs``
 times on every chip at once (one speaker: both chips hear each playback), and keeps each run's
 raw capture, which carries every music-stream "m" object (test_session.SessionData). Nothing is
-scored here: the box has no numpy and stays light. Each run's capture is published for CI, which
-scores it with blinky-firmware's pattern lock scorer (its ``chip-pattern-lock.yml``).
+scored here: the box stays light. Each run's capture is published for blinky-firmware's C++
+scorer (its studies are C++ only since 2026-12-25; the Python scorer workflow was deleted).
 
 **A run** plays one track from its manifest seek offset to the end of the track, at least
 MIN_SECONDS of it: where less than that is left after the seek, the start moves back to
@@ -42,9 +42,8 @@ in flight: one run, at most one track (91-263 s on the 18 reviews of 2026-12-09)
 **Publishing.** Each unit's captures go, as one gzipped JSON, to the GitHub release
 ``chip-pl-<job id>`` of blinky_time (a prerelease made on the first upload; RELEASE_REPO),
 with every chip id replaced by its platform (the repository is public and chip ids stay off it,
-docs/TEST_BOX.md). After the last unit the job dispatches the scorer
-(``gh workflow run chip-pattern-lock.yml`` in blinky-firmware with the release's tag). A failed
-upload or dispatch is logged and recorded in the result (``publish``), never a failed job: the
+docs/TEST_BOX.md). A failed
+upload is logged and recorded in the result (``publish``), never a failed job: the
 captures stay in the server's data dir (``test-raw/<job id>/``, kept a month).
 
 **The variant is checked.** After each session's setup the job reads ``plVariant`` from every
@@ -83,15 +82,13 @@ REPORT_STALE_S = 10 * 60  # a runner silent this long has stopped (scripts/testb
 # Unfinished jobs that use the chips: the job waits for each before its next unit.
 BUSY_TEST_KINDS = ("hardware-checks", "staging", "dev-run")
 RELEASE_REPO = "Jdubz/blinky_time"
-SCORER_REPO = "Jdubz/blinky-firmware"
-SCORER_WORKFLOW = "chip-pattern-lock.yml"
 SCHEMA = "chip-pattern-lock/1"
 GH_TIMEOUT_S = 300
 
 
 def complete_reviews(track_dir: str) -> list[str]:
     """The tracks whose human drum review is complete (``drums_human/<track>.drums.json`` with
-    ``complete: true``: blinky-firmware's drum_errors_study.reviewed reads the same flag)."""
+    ``complete: true``)."""
     out = []
     for f in sorted((Path(track_dir) / "drums_human").glob("*.drums.json")):
         try:
@@ -502,7 +499,7 @@ async def publish(
         _ensure_release,
         tag,
         "Raw captures of the box's pattern lock measurement (blinky-server "
-        "testing/pattern_lock.py), scored in CI by blinky-firmware's chip-pattern-lock.yml.",
+        "testing/pattern_lock.py).",
     )
     if err:
         log.warning("pattern lock: %s not published: %s", name, err)
@@ -519,20 +516,6 @@ async def publish(
         log.warning("pattern lock: %s not published: %s", name, err)
         return {"error": err}
     return {"asset": name, "bytes": size}
-
-
-@durable.step
-async def dispatch(job_id: str) -> dict[str, Any]:
-    """The scorer, in blinky-firmware's CI, on the job's release."""
-    tag = release_tag(job_id)
-    r = await asyncio.to_thread(
-        _gh, "workflow", "run", SCORER_WORKFLOW, "-R", SCORER_REPO, "-f", f"release={tag}"
-    )
-    if r.returncode != 0:
-        err = f"gh workflow run: {(r.stderr or r.stdout).strip()[-500:]}"
-        log.warning("pattern lock: scorer not dispatched: %s", err)
-        return {"error": err}
-    return {"dispatched": f"{SCORER_REPO} {SCORER_WORKFLOW} release={tag}"}
 
 
 def _meta(
@@ -660,7 +643,5 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
         "units": done,
         "release": f"{RELEASE_REPO} {release_tag(job_id)}" if req.get("publish", True) else None,
     }
-    if req.get("publish", True):
-        out["scoring"] = await dispatch(job_id)
     jobs.report(100, "done")
     return out

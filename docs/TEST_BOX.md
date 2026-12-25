@@ -367,8 +367,8 @@ The pattern lock signal (blinky-firmware plan 4.27, #443) is judged on the real 
 
   A runner's item waits at most for the run in flight: one track, up to about 4.5 min with setup.
 - **Runtime:** about 4.1 h of audio for 4 variants × 2 runs, plus about 20 s of setup and syncs per run (144 runs), so about 5 h without yields.
-- **Where the captures go:** each run's raw captures (which carry every "m" object: `music`, "Recorded" above) go, as one gzipped JSON per run, to the prerelease `chip-pl-<job id>` of this repository. Chip ids are replaced by platforms there. After the last run the job dispatches blinky-firmware's `chip-pattern-lock.yml` with that release, which scores them in CI (the box has no numpy).
-  - A failed upload or dispatch is logged and recorded in the job's result, never a failed job. The captures stay in `test-raw/<job id>/` for a month, one file per unit and chip (`<track>-<n>-<chip>.json`, n the asset's NNN), listed in the unit's `raw`.
+- **Where the captures go:** each run's raw captures (which carry every "m" object: `music`, "Recorded" above) go, as one gzipped JSON per run, to the prerelease `chip-pl-<job id>` of this repository. Chip ids are replaced by platforms there, for blinky-firmware's C++ scorer.
+  - A failed upload is logged and recorded in the job's result, never a failed job. The captures stay in `test-raw/<job id>/` for a month, one file per unit and chip (`<track>-<n>-<chip>.json`, n the asset's NNN), listed in the unit's `raw`.
 
 ## What the chips hear
 

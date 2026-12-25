@@ -57,13 +57,12 @@ compose up -d --no-build --remove-orphans
 
 # 6. All healthy, running the images just built, and the api answers on its address only.
 deadline=$((SECONDS + 180))
-for svc in api worker checker studier; do
+for svc in api worker checker; do
   until [ "$(docker inspect -f '{{.State.Health.Status}}' "$(compose ps -q "$svc")" 2>/dev/null)" = healthy ]; do
     [ $SECONDS -lt $deadline ] || { echo "$svc did not become healthy" >&2; compose logs --tail 50 "$svc"; exit 1; }
     sleep 3
   done
-  image=worker; [ "$svc" = api ] && image=api   # one image for every worker
-  want=$(docker image inspect -f '{{.Id}}' "blinky-build-$image:latest")
+  want=$(docker image inspect -f '{{.Id}}' "blinky-build-${svc/checker/worker}:latest")   # one image for both workers
   got=$(docker inspect -f '{{.Image}}' "$(compose ps -q "$svc")")
   [ "$got" = "$want" ] || { echo "$svc runs image $got, not the one just built ($want)" >&2; exit 1; }
 done
