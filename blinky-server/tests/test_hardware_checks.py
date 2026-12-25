@@ -291,6 +291,35 @@ def test_part_a_fields_pass_when_streamed_and_in_range_and_the_tatum_may_be_abse
     assert row is not None and "tt" in row and row["tt"] is None and row["agt"] == 0.5
 
 
+PUMP_OK = {**NEW_OK, "dk": 2.5, "pmp": 0}
+
+
+@pytest.mark.parametrize(
+    ("rs", "why"),
+    [
+        ({**PUMP_OK, "dk": -0.5}, "a negative dip"),
+        ({**PUMP_OK, "pmp": 2}, "a pumping mark other than 0 or 1"),
+        ({**PUMP_OK, "dk": None}, "no kick event ever scored in the groove"),
+        ({**PUMP_OK, "pmp": None}, "the rule never measured in the groove"),
+        (
+            {**NEW_OK, "dk": 2.5},
+            "one of the pumping score's fields missing while the other streams",
+        ),
+    ],
+)
+def test_pumping_fields_fail_when_streamed_and_wrong(rs: dict[str, Any], why: str) -> None:
+    """The pumping score (blinky-firmware, 2026-12-25): checked when streamed."""
+    assert _verdicts(hw_synth.response(rs=rs))["rhythm signals"] == hc.NO, why
+
+
+def test_pumping_fields_pass_when_streamed_and_in_range() -> None:
+    assert _verdicts(hw_synth.response(rs=PUMP_OK))["rhythm signals"] == hc.YES
+    assert (
+        _verdicts(hw_synth.response(rs={**PUMP_OK, "dk": 0.0, "pmp": 1}))["rhythm signals"]
+        == hc.YES
+    )
+
+
 def test_a_null_field_is_kept_on_its_row_and_an_absent_one_is_not() -> None:
     data = {"m": {"ts": 1000, "lp": None, "rp": 0.5}, "a": {"l": 0.1}}
     row = hc._row(data, 0.0)
