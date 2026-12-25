@@ -22,10 +22,6 @@ with the corpus the commit pins (from the job) at corpus/, and writes its ``conc
 (success | failure) and each step's outcome and time into status.json. ``failed`` stays an
 infrastructure error: a job the image can't run as written, a toolchain mismatch, a timeout.
 
-A study job (kind ``study``, studies.py) runs the commit's own scripts/ci/tracker_study.sh in the
-same way on the corpus the job carries, with the repo's branch heads fetched too (before_after's
-base), and packs what it wrote into results.tar.gz, a failed study's too.
-
 The checkout it builds in is one persistent tree at a fixed path (BLINKY_BUILD_SRC), moved
 between commits with `git checkout`, so arduino-cli's sketch build directory (keyed by the
 sketch path) stays warm and unchanged files keep their mtimes: an incremental build
@@ -44,8 +40,8 @@ Configuration (environment):
   BLINKY_BUILD_OUTPUT     where scripts/build.sh writes, one directory per target
                           (default /tmp/blinky-build)
   BLINKY_BUILD_TIMEOUT    seconds per step (default 1800)
-  BLINKY_BUILD_ROLE       build, check or study: only those jobs (default: every job). Workers on
-                          one job volume need different roles and their own cache volumes
+  BLINKY_BUILD_ROLE       build or check: only those jobs (default: every job). Two workers on one
+                          job volume need different roles and their own cache volumes
   BLINKY_OFFCHIP          the off-chip gate's tools (default /opt/offchip; the off-chip image's
                           layout: renode/, qemu/, NRF52840.svd.gz, the S140 hex)
 """
@@ -58,17 +54,16 @@ import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import threading
 import time
 from pathlib import Path
 
-from . import checks, studies, toolchain
+from . import checks, toolchain
 from .gitutil import SAFE_CONFIG, safe_env
 from .jobs import BUILD_BENCH, JobStore
 
 HEARTBEAT_S = 10
-ROLES = ("", "build", "check", "study")  # BLINKY_BUILD_ROLE: every job, or only that sort
+ROLES = ("", "build", "check")  # BLINKY_BUILD_ROLE: every job, only builds, or only checks
 GATE_SCRIPT = "tests/offchip/gate.py"
 GATE_TIMEOUT_S = 20 * 60
 GATE_DETAIL_CHARS = 1500
@@ -159,11 +154,9 @@ class Worker:
                 log(f"heartbeat failed: {e}")
 
     def takes(self, kind):
-        """Whether this worker runs jobs of ``kind``: a build never waits behind a check, nor
-        either of them behind a study."""
-        if kind.startswith("check:"):
-            return self.cfg.role in ("", "check")
-        return self.cfg.role in ("", "study" if kind == studies.KIND else "build")
+        """Whether this worker runs jobs of ``kind``: a ``build`` worker never waits behind a
+        check, and a ``check`` worker never holds up a build."""
+        return not self.cfg.role or (self.cfg.role == "check") == kind.startswith("check:")
 
     def recover(self):
         """A job left `building` (or claimed and never started) by a dead worker failed.
@@ -199,8 +192,6 @@ class Worker:
         kind = self.store.kind(self.store.meta(job_id))
         if kind.startswith("check:"):
             self.check(job_id, kind.split(":", 1)[1])
-        elif kind == studies.KIND:
-            self.check(job_id, kind)
         else:
             self.build(job_id, bench=kind == BUILD_BENCH)
         return True
@@ -270,10 +261,9 @@ class Worker:
         self.store.set_status(job_id, state="building", started_at=time.time())
         log(f"{job_id}: check {job} of {sha[:12]}")
         steps, conclusion, err = [], None, None
-        run = self._study if job == studies.KIND else self._check
         with open(d / "build.log", "a", encoding="utf-8") as logf:
             try:
-                conclusion = run(d, sha, job, logf, steps)
+                conclusion = self._check(d, sha, job, logf, steps)
             except BuildFailed as e:
                 err = str(e)
             except Exception as e:  # noqa: BLE001 - every failure ends the job, with a reason
@@ -305,7 +295,11 @@ class Worker:
         diffs = toolchain.differences(want, self.baked)
         if diffs:
             raise BuildFailed("toolchain mismatch: rebuild the worker image. " + "; ".join(diffs))
-        self._corpus(d)
+        corpus = d / "corpus"
+        if not corpus.is_dir():
+            raise BuildFailed("the job has no corpus")
+        shutil.rmtree(src / "corpus", ignore_errors=True)
+        shutil.copytree(corpus, src / "corpus", symlinks=True)
         try:
             wf = yaml.safe_load((src / checks.WORKFLOW).read_text(encoding="utf-8"))
             plan = checks.plan(wf, job, self.image())
@@ -314,7 +308,21 @@ class Worker:
         except checks.Unsupported as e:
             raise BuildFailed(f"can't run as written: {e}") from None
         deadline = time.monotonic() + checks.job_timeout_s(wf, job, self.cfg.timeout)
-        base = self._check_env()
+        tmp = self.cfg.cache / "check-tmp"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        self.cfg.home.mkdir(parents=True, exist_ok=True)
+        base = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": str(self.cfg.home),
+            "TMPDIR": str(tmp),
+            "LANG": "C.UTF-8",
+            "CI": "true",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            **self.safe_directory(),
+        }
         failed = False
         for step in plan:
             if step.provided:
@@ -342,59 +350,6 @@ class Worker:
                           "seconds": round(time.monotonic() - t, 1)})
         return "failure" if failed else "success"
 
-    def _corpus(self, d):
-        """The job's corpus, at corpus/ in the checkout."""
-        if not (d / "corpus").is_dir():
-            raise BuildFailed("the job has no corpus")
-        shutil.rmtree(self.cfg.src / "corpus", ignore_errors=True)
-        shutil.copytree(d / "corpus", self.cfg.src / "corpus", symlinks=True)
-
-    def _check_env(self):
-        """The environment a check's or a study's commands start from, with an empty TMPDIR."""
-        tmp = self.cfg.cache / "check-tmp"
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
-        self.cfg.home.mkdir(parents=True, exist_ok=True)
-        return {
-            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-            "HOME": str(self.cfg.home),
-            "TMPDIR": str(tmp),
-            "LANG": "C.UTF-8",
-            "CI": "true",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": "/dev/null",
-            **self.safe_directory(),
-        }
-
-    def _study(self, d, sha, _job, logf, _steps):
-        """One tracker study (studies.py): its verdict is only whether the script succeeded."""
-        meta = self.store.meta(d.name)
-        try:
-            inputs = studies.environment(meta.get("inputs"))
-        except ValueError as e:
-            raise BuildFailed(f"the job's inputs: {e}") from None
-        logf.write(f"=== study of {sha} (job {d.name}) on corpus {meta.get('corpus')}: {inputs}\n")
-        logf.flush()
-        self.sync(d / "src", sha, logf, branches=True)
-        if not (self.cfg.src / studies.SCRIPT).is_file():
-            raise BuildFailed(f"this commit has no {studies.SCRIPT}: merge staging into its branch")
-        self._corpus(d)
-        env = self._check_env()
-        out = Path(env["TMPDIR"]) / "study"
-        out.mkdir()
-        try:
-            self._run(logf, ["bash", studies.SCRIPT, out], {**env, **inputs}, "study",
-                      timeout=studies.TIMEOUT_S)
-            return "success"
-        except StepFailed:
-            return "failure"
-        finally:
-            partial = d / f".{studies.RESULTS}.partial"
-            with tarfile.open(partial, "w:gz") as tar:
-                tar.add(out, arcname="study")
-            os.replace(partial, d / studies.RESULTS)
-
     def safe_directory(self):
         """Git config, as environment (protected, like -c), that trusts the checkout: its
         directory is root's (sticky, so a build can't swap .arduino: Dockerfile.worker) while
@@ -419,9 +374,8 @@ class Worker:
             raise BuildFailed(f"git {args[0]} failed: {r.stderr.strip()[:300]}")
         return r.stdout.strip()
 
-    def sync(self, job_src, sha, logf, branches=False):
-        """Move the persistent checkout to ``sha`` from the job's checkout (local, no network).
-        ``branches``: the repo's branch heads too, as origin/*, exactly as the job has them."""
+    def sync(self, job_src, sha, logf):
+        """Move the persistent checkout to ``sha`` from the job's checkout (local, no network)."""
         src = self.cfg.src
         src.mkdir(parents=True, exist_ok=True)
         if not (src / ".git").is_dir():
@@ -434,9 +388,7 @@ class Worker:
             elif p.exists():
                 p.unlink()
         self._git(logf, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
-                  "--no-write-fetch-head", *(["--prune"] if branches else []),
-                  str(Path(job_src).resolve()), "+HEAD:refs/build/head",
-                  *(["+refs/remotes/origin/*:refs/remotes/origin/*"] if branches else []))
+                  "--no-write-fetch-head", str(Path(job_src).resolve()), "+HEAD:refs/build/head")
         got = self._git(logf, "rev-parse", "refs/build/head")
         if got != sha:
             raise BuildFailed(f"job checkout is at {got}, not {sha}")

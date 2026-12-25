@@ -91,7 +91,7 @@ GH_TIMEOUT_S = 300
 
 def complete_reviews(track_dir: str) -> list[str]:
     """The tracks whose human drum review is complete (``drums_human/<track>.drums.json`` with
-    ``complete: true``: blinky-firmware's drum_errors_study.reviewed reads the same flag)."""
+    ``complete: true``)."""
     out = []
     for f in sorted((Path(track_dir) / "drums_human").glob("*.drums.json")):
         try:

@@ -9,8 +9,8 @@
 # TRUST (docs/DEV_LOOP.md, "Trust"); check_config.py refuses a config that loosens any of it:
 #   * the api builds only commits on the firmware repo's own branches (its mirror fetches refs/heads/*,
 #     never a commit by SHA), or bundles from the box. It runs no repository code.
-#   * the worker (builds), the checker (the PRs' heavy test jobs) and the studier (tracker studies) run the
-#     firmware's scripts with NO NETWORK, as uid 10001, with no capabilities, no new privileges, no docker socket and no host mounts (only two named volumes each), on the
+#   * the worker (builds) and the checker (the PRs' heavy test jobs) run the firmware's scripts with NO NETWORK, as uid 10001, with no capabilities,
+#     no new privileges, no docker socket and no host mounts (only two named volumes each), on the
 #     host's non-prod cores and capped on memory and PIDs. They hold no secret.
 #   * the api is published on one private address of the host only (build.env), behind a bearer token
 #     rendered from 1Password by deploy.sh.
@@ -18,7 +18,7 @@
 #
 # Every host-specific value comes from build.env (gitignored; build.env.example). The project, service,
 # network and volume names are load-bearing: they are the names the stack has always run under, so a
-# deploy recreates the same containers (blinky-build-{api,worker,checker,studier}-1) on the same volumes.
+# deploy recreates the same containers (blinky-build-api-1, blinky-build-worker-1, blinky-build-checker-1) on the same volumes.
 name: blinky-build
 
 x-fenced: &fenced
@@ -122,29 +122,7 @@ services:
       timeout: 10s
       retries: 3
 
-  # The same again, for tracker studies (about half an hour each, one at a time): a PR's check never waits
-  # behind one, and gets the CPUs first.
-  studier:
-    <<: *fenced
-    image: blinky-build-worker:latest
-    cpu_shares: 32   # builds and checks go first
-    environment:
-      BLINKY_BUILD_ROLE: study
-    network_mode: none   # ALWAYS, as the worker.
-    volumes:
-      - jobs:/jobs
-      - studycache:/cache
-    tmpfs: ["/tmp:size=2g"]
-    mem_limit: 10g
-    memswap_limit: 10g
-    pids_limit: 2048
-    healthcheck:
-      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time() - os.path.getmtime('/jobs/.worker/heartbeat-study') > 60)"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-# The api's network (the workers have none), labelled so docker-gc's network prune leaves it alone.
+# The api's network (the worker and the checker have none), labelled so docker-gc's network prune leaves it alone.
 networks:
   default:
     labels:
@@ -160,5 +138,3 @@ volumes:
     name: blinky-build-cache
   checkcache:
     name: blinky-build-check-cache
-  studycache:
-    name: blinky-build-study-cache

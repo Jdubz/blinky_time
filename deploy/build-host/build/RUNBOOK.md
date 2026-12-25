@@ -1,6 +1,6 @@
 # The firmware build service on the build host
 
-The build service (`build-service/`, the dev loop's builder: `docs/DEV_LOOP.md`) runs on the build host as the compose project `blinky-build`: the containers `blinky-build-api-1`, `blinky-build-worker-1` (builds), `blinky-build-checker-1` (the PRs' heavy test jobs) and `blinky-build-studier-1` (tracker studies), so a build never waits behind a check, nor either behind a study. The test box's `dev.py` and blinky-server's dev build path reach the api with `BLINKY_BUILD_URL` and `BLINKY_BUILD_TOKEN` from the box's `~/.config/blinky/build.env`.
+The build service (`build-service/`, the dev loop's builder: `docs/DEV_LOOP.md`) runs on the build host as the compose project `blinky-build`: the containers `blinky-build-api-1`, `blinky-build-worker-1` (builds) and `blinky-build-checker-1` (the PRs' heavy test jobs, so a build never waits behind one). The test box's `dev.py` and blinky-server's dev build path reach the api with `BLINKY_BUILD_URL` and `BLINKY_BUILD_TOKEN` from the box's `~/.config/blinky/build.env`.
 
 - **Deploys.** The pull deployer (`deploy/build-host/deployer/`; installed by `deploy/build-host/labels/RUNBOOK.md`, "Install", step 7) runs `deploy.sh` for every gated master commit that changes `build-service/` or this directory. "Gated" means CI green (including `Build service`) and a clean Claude review. No GitHub runner is involved.
 - **The sandbox.** `compose.yaml`'s header has the trust model. `check_config.py` refuses a config that loosens it, both in CI and in `deploy.sh` before every deploy. `verify.sh` checks the running containers.
@@ -28,13 +28,13 @@ The build service (`build-service/`, the dev loop's builder: `docs/DEV_LOOP.md`)
   3. Merge. The worker drops the old toolchain's build cache on start.
 - **What's running:** `docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' blinky-build-api-1` is the tree hash of `build-service/` it was built from (`git rev-parse <commit>:build-service`).
 - **Logs:**
-  - service logs: `docker compose -p blinky-build logs api worker checker studier`;
+  - service logs: `docker compose -p blinky-build logs api worker checker`;
   - one build's log: `GET /v1/builds/{id}` (`log_tail`), or `<id>/build.log` in the `blinky-build-jobs` volume.
 - **State:** four named volumes:
   - `blinky-build-mirror`: the git mirror, rebuilt from GitHub if lost;
   - `blinky-build-jobs`: builds and packages; the newest 200 are kept;
   - `blinky-build-cache`: the warm compile cache, safe to delete;
-  - `blinky-build-check-cache`, `blinky-build-study-cache`: the checker's and the studier's temporary files, safe to delete.
+  - `blinky-build-check-cache`: the checker's temporary files, safe to delete.
 
   None of them is precious. The only secret is the token, and it is in 1Password.
 - **Rotating the token:** update the 1Password item, run `./deploy.sh` by hand (a token change alone is not a commit, so the deployer won't do it), and update the box's `build.env`. `deploy.sh` builds whatever commit the clone is at, which is the last commit any service deployed or rolled back to, not necessarily the build service's: first `git -C ~/blinky-build-host checkout --detach <sha>` with the `build` service's `deployed` sha from `deployer.py --status`, or a hand deploy can downgrade the service.
