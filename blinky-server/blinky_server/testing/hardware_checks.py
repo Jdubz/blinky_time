@@ -744,17 +744,19 @@ FIELDS["plr"] = ("m", "plr")
 # streams it: S5 phase synchrony (plan 4.8: sy, the synchrony, and dph, its running signed offset in ms);
 # the onset verifier (vp, the last scored pick's hit score); the hi-hat grid (plan 4.16: tt, the tatum in
 # frames, tok, the last decision's period a tatum multiple, 0 or 1, and agt, S2's agreement with the
-# tatum's vote added).
+# tatum's vote added); the pumping score (plan 4.19, 2026-12-25: dk, the latest scored kick event's
+# pad-band dip in dB, and pmp, pumping in force, 0 or 1, null until 32 events are scored).
 S5_KEYS = ("sy", "dph")
 VER_KEYS = ("vp",)
 TATUM_KEYS = ("tt", "tok", "agt")
-for _group in (S5_KEYS, VER_KEYS, TATUM_KEYS):
+PUMP_KEYS = ("dk", "pmp")
+for _group in (S5_KEYS, VER_KEYS, TATUM_KEYS, PUMP_KEYS):
     FIELDS.update({k: ("m", k) for k in _group})
 # Range-checked but never required to be measured: a groove without a regular hat grid at the mic reads
 # no tatum, and the firmware's design is "absent, not wrong" (plan 4.16). Their measured shares are
 # reported.
 RS_MAY_BE_ABSENT = frozenset({"tt", "tok"})
-OPTIONAL_RS_GROUPS = (KE_KEYS, PL_KEYS, SF_KEYS, S5_KEYS, VER_KEYS, TATUM_KEYS)
+OPTIONAL_RS_GROUPS = (KE_KEYS, PL_KEYS, SF_KEYS, S5_KEYS, VER_KEYS, TATUM_KEYS, PUMP_KEYS)
 
 
 def _row(data: dict[str, Any], offset: float) -> dict[str, Any] | None:
@@ -1234,6 +1236,9 @@ RS_RANGES: dict[str, tuple[float, float]] = {
     "tt": (2.5, 20.5),
     "tok": (0.0, 1.0),
     "agt": (0.0, 1.0),
+    # PUMP_KEYS: dk is max(0, a level minus the window's trough), so >= 0 and finite; pmp is 0 or 1
+    "dk": (0.0, math.inf),
+    "pmp": (0.0, 1.0),
 }
 
 
