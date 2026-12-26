@@ -103,7 +103,7 @@ SERVER_PATHS = (
     "blinky-console/",  # the web UI the server serves
     "scripts/testbox/",  # this deployer and the units
     # The corpus submodule (a gitlink, so no trailing slash; blinky_time#357): the Spark
-    # client's default audio root, and the blinky_scoring the server imports. The repo has no
+    # client's default audio root, the labels, and the C++ scorer the deployer builds from it. The repo has no
     # firmware submodule since the 2026-11-24 decoupling; the server runs its own host tools
     # (blinky-server/hosttools/, #411).
     "corpus",
@@ -523,8 +523,58 @@ def init_submodules(slot: Path, sha: str) -> list[str]:
     return want
 
 
+# The C++ scorer every box run is scored with (blinky-corpus cpp/tools/blinky_score.cpp, its "run"
+# mode; blinky_server/testing/scorer.py runs it), built from the slot's corpus pin into the
+# slot's ignored /build/. Header-only C++17, g++ only (~0.3 s per 35 s run on the box).
+SCORER_SRC = Path("corpus/cpp/tools/blinky_score.cpp")
+SCORER_BIN = Path("build/blinky_score")
+SCORER_USER = Path("blinky-server/blinky_server/testing/scorer.py")  # a server that runs it
+SCORER_CXX = ("g++", "-std=c++17", "-O2")
+
+
+def build_scorer(slot: Path, sha: str, have: str | None) -> str | None:
+    """Build the slot's scorer when its corpus pin moved (or the binary is missing); returns the
+    pin it was built from, None for a commit whose server doesn't run it (one from before the
+    switch, a rollback's) and whose corpus has no C++ scorer. A server that runs it without the
+    source to build it raises: the slot isn't ready."""
+    if not (slot / SCORER_SRC).is_file():
+        if (slot / SCORER_USER).is_file():
+            raise RuntimeError(
+                f"{sha[:12]}: its server runs the C++ scorer but {SCORER_SRC} is missing"
+            )
+        return None
+    pin = run("git", "rev-parse", f"{sha}:corpus", cwd=slot).strip()
+    out = slot / SCORER_BIN
+    if have == pin and out.is_file():
+        return pin
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".new")
+    run(*SCORER_CXX, str(slot / SCORER_SRC), "-o", str(tmp), cwd=slot, timeout=600)
+    os.replace(tmp, out)  # never a half-written binary under the server
+    log(f"built the C++ scorer from corpus {pin[:12]}")
+    return pin
+
+
+def reconcile_scorer(slot: Path) -> None:
+    """build_scorer for the live slot, every pass. The deploy that brings the C++ scorer runs the
+    previous deploy.py, which never builds it, and every later pass stops early (the target is
+    deployed), so without this the server would run with no scorer until the next server commit.
+    A failed build is an ERROR, retried next pass, never raised: the pass must still deploy a
+    commit that fixes it. Until then every run fails loudly in scorer.binary()."""
+    marker = slot / MARKER
+    have = json.loads(marker.read_text()) if marker.exists() else {}
+    try:
+        sha = run("git", "rev-parse", "HEAD", cwd=slot).strip()
+        pin = build_scorer(slot, sha, have.get("scorer"))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        log(f"ERROR: building {slot.name}'s C++ scorer failed (retried next pass): {e}")
+        return
+    if pin and have.get("scorer") != pin:
+        marker.write_text(json.dumps({**have, "scorer": pin}) + "\n")
+
+
 def prepare(slot: Path, sha: str) -> None:
-    """Make `slot` a ready tree at `sha`: venv and console built from it."""
+    """Make `slot` a ready tree at `sha`: venv, console and C++ scorer built from it."""
     if not (slot / ".git").exists():
         run("git", "worktree", "add", "--quiet", "--detach", str(slot), sha, cwd=DEV_CLONE)
     # --force: the slot must be exactly `sha`, whatever an earlier process left in its tree.
@@ -540,6 +590,9 @@ def prepare(slot: Path, sha: str) -> None:
     }
     marker = slot / MARKER
     have = json.loads(marker.read_text()) if marker.exists() else {}
+    scorer = build_scorer(slot, sha, have.get("scorer"))
+    if scorer:
+        want["scorer"] = scorer
     server = slot / "blinky-server"
     py = server / "venv" / "bin" / "python"
     if have.get("pyproject") != want["pyproject"] or not py.exists():
@@ -600,6 +653,7 @@ def deploy_once(dry_run: bool = False) -> int:
         # Every pass, like the units: the deploy that brings this code runs the previous
         # deploy.py, which has no Alloy step, and a failed reload must be retried.
         reconcile_alloy_config(live)
+        reconcile_scorer(live)  # the same: the deploy that brings it runs the old deploy.py
         retire_legacy_slots(live)
     seen = (current, state.get("deployable"))
     if not dry_run and target in seen:

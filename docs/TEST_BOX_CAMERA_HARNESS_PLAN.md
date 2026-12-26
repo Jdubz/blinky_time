@@ -6,7 +6,7 @@ The box has one test chip driving an 8x8 WS2812 grid, and the camera sees the gr
 
 ## What the camera answers
 
-The serial stream already says when the firmware *detected* a hit (`TRANSIENT` lines, scored by `blinky_scoring` in the `corpus/` submodule, blinky-corpus). The camera adds three questions that serial can't answer:
+The serial stream already says when the firmware *detected* a hit (`TRANSIENT` lines, scored by blinky-corpus's C++ scorer in the `corpus/` submodule). The camera adds three questions that serial can't answer:
 
 1. **Does every detection light up?** (render fidelity) A detection the renderer drops, or a flash with no detection behind it, is invisible to serial scoring.
 2. **How late is the light, and how steady is that delay?** (render latency and jitter) From detection to photons, and from the sound to photons.

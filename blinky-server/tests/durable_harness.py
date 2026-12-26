@@ -188,11 +188,9 @@ workflows.discover_tracks = lambda d: [
     {"name": t, "audio_file": f"/fake/{t}.mp3", "ground_truth": None} for t in TRACKS
 ]
 workflows.load_track_manifest = lambda d: {}
-workflows._ground_truth = lambda track, duration_ms: None
 staging.track_seconds = lambda t: 100.0  # every fake track has room for music and pace
 workflows._play = fake_play
-workflows.score_device_run = lambda data, start, gt, **k: {"data": data}
-workflows.format_score_summary = lambda score: {"ok": True, "drums": {"drumF": 0.5}}
+workflows.scorer.score_run = lambda *a, **k: {"ok": True, "drums": {"drumF": 0.5}}
 
 
 async def fake_capture(device: Any, duration_ms: float, output: str) -> Any:

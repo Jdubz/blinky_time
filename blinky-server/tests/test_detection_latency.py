@@ -98,7 +98,7 @@ def test_a_run_counts_only_when_the_music_pins_its_check() -> None:
     )
     # The kick cut still comes first: its reason is the one given.
     assert "kickR50" in f({**pinned(89.6), "kickR50": 0.3})["why"]
-    # The Python scorer writes neither key (the box's scorer today): judged as before.
+    # A score from before the box ran the C++ scorer has neither key: judged on kickR50 alone.
     assert f(drums(0.8, 210.0, 212.0))["counted"] is True
     assert f({**drums(0.8, 210.0, 212.0), "lagCheckAmbiguous": None})["counted"] is True
 

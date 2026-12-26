@@ -279,9 +279,8 @@ async def dev_run(body: DevRunRequest) -> dict[str, Any]:
     """Targeted checks on test chips, in order, in one test session (dev mode only;
     testing/dev_run.py). Health and the final asserts set pass/fail; scores are reported.
     Returns a job_id; poll /api/test/jobs/{id}."""
-    from blinky_scoring.track_discovery import discover_tracks
-
     from ..testing.dev_run import dev_run as wf
+    from ..testing.tracks import discover_tracks
     from .routes_testing import _submit
 
     _require_box()

@@ -64,12 +64,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from blinky_scoring.track_discovery import discover_tracks, load_track_manifest
 from dbos import DBOS
 
 from ..paths import data_dir, firmware_dir
 from ..work import durable, jobs
 from . import box_mode
+from .tracks import discover_tracks, load_track_manifest
 from .workflows import _connected, _fleet, reserve, session, track_seconds, validation_run
 
 log = logging.getLogger(__name__)

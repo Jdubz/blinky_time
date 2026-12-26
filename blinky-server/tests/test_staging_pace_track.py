@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from blinky_scoring.track_discovery import discover_tracks, load_track_manifest
 
 from blinky_server.testing import audio_player, staging, strict_rules, workflows
+from blinky_server.testing.tracks import discover_tracks, load_track_manifest
 
 EDM = Path(__file__).resolve().parents[2] / "corpus" / "edm"
 
