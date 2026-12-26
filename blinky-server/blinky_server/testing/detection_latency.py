@@ -73,9 +73,9 @@ def run_offset(drums: dict[str, Any] | None) -> dict[str, Any]:
     if k is None or float(k) < MIN_KICK_R50:
         why = f"kickR50 {k} < {MIN_KICK_R50:g}: too few kicks detected for the music's check"
         return {"offset_ms": offset, "counted": False, "why": why}
-    why = _unpinned(drums)
-    if why:
-        return {"offset_ms": offset, "counted": False, "why": why}
+    unpinned = _unpinned(drums)
+    if unpinned:
+        return {"offset_ms": offset, "counted": False, "why": unpinned}
     return {"offset_ms": offset, "counted": True, "why": None}
 
 
