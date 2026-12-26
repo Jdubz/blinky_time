@@ -67,6 +67,71 @@ def test_a_run_counts_only_with_a_measured_lag_a_music_check_and_kicks_detected(
     assert f(drums(0.5, 210.0, 212.0))["counted"] is True  # the cut is inclusive
 
 
+def pinned(width: float | None, ambiguous: bool = False, **extra: Any) -> dict[str, Any]:
+    """A C++ scorer's drum score (kickR50 0.8, lag 210, check 212): the check's pin."""
+    return {
+        **drums(0.8, 210.0, 212.0),
+        "lagCheckWidthMs": width,
+        "lagCheckAmbiguous": ambiguous,
+        "lagCheckRunnerUpMs": None,
+        **extra,
+    }
+
+
+def test_a_run_counts_only_when_the_music_pins_its_check() -> None:
+    """The C++ scorer's lagCheckWidthMs and lagCheckAmbiguous (blinky-corpus cpp/blinky_scoring/
+    lag.h): a check the music doesn't pin is left out, with its offset and why."""
+    f = detection_latency.run_offset
+    assert f(pinned(21.3)) == {"offset_ms": 2.0, "counted": True, "why": None}
+    assert f(pinned(detection_latency.MAX_CHECK_WIDTH_MS))["counted"] is True  # inclusive
+    wide = f(pinned(89.6))
+    assert wide["offset_ms"] == 2.0 and wide["counted"] is False
+    assert wide["why"] == (
+        "the music's check doesn't pin the lag: its 95% interval is 89.6 ms wide (> 40)"
+    )
+    unbounded = f(pinned(None))
+    assert unbounded["counted"] is False and "unbounded" in unbounded["why"]
+    amb = f(pinned(3.0, ambiguous=True, lagCheckRunnerUpMs=310.0))
+    assert amb["counted"] is False
+    assert (
+        amb["why"] == "the music's check is ambiguous: another lag (310 ms) ties with it (McNemar)"
+    )
+    # The kick cut still comes first: its reason is the one given.
+    assert "kickR50" in f({**pinned(89.6), "kickR50": 0.3})["why"]
+    # The Python scorer writes neither key (the box's scorer today): judged as before.
+    assert f(drums(0.8, 210.0, 212.0))["counted"] is True
+    assert f({**drums(0.8, 210.0, 212.0), "lagCheckAmbiguous": None})["counted"] is True
+
+
+def test_the_cut_sits_between_pinned_and_plateau_runs() -> None:
+    """MAX_CHECK_WIDTH_MS's evidence (its comment): 1-21 ms on the ten tracks whose check repeats,
+    47-121 ms on techno-minimal-emotion. A one-track run of that track has nothing to count, so the
+    rule has no data instead of a failure."""
+    assert 21.3 < detection_latency.MAX_CHECK_WIDTH_MS < 47.0
+    # One nRF run of techno-minimal-emotion (job a61a7dd32dc8): offset -72.9 ms, width 102.
+    one = detection_latency.summarize(
+        [
+            {
+                "track": "techno-minimal-emotion",
+                "scores": {
+                    "CHIP": {
+                        "drums": {
+                            **drums(0.781, 255.0, 182.1),
+                            "lagCheckWidthMs": 102.0,
+                            "lagCheckAmbiguous": False,
+                            "lagCheckRunnerUpMs": None,
+                        }
+                    }
+                },
+            }
+        ]
+    )["CHIP"]
+    assert one["counted"] == 0 and one["median_ms"] is None
+    row = {r["rule"]: r for r in strict_rules.evaluate([], latency=one)}["detection_latency"]
+    assert row["status"] == strict_rules.NO_DATA
+    assert row["left_out"][0]["offset_ms"] == -72.9
+
+
 def test_the_calibration_runs_pass_and_only_the_two_sparse_tracks_are_left_out() -> None:
     got = detection_latency.summarize(results(CALIBRATION))["CHIP"]
     left = [r["track"] for r in got["runs"] if not r["counted"]]
