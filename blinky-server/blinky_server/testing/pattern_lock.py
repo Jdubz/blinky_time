@@ -67,7 +67,7 @@ row's entry carries its drum score (``drumF``) and detection latency per chip, a
 file names (``<track>-<n>-<config>-<chip>.json``), the asset's (``NNN-<track>-<config>-rR``)
 and the bundle's meta (``config``, ``settings``).
 
-**The shadow record** (``shadow``: blinky-firmware's plan 5.3h, Part C's infrastructure). Each
+**The shadow record** (``shadow``: blinky-firmware's plan 5.3i, Part C's infrastructure). Each
 session also sends ``set plshadow 1`` (runtime only: the restore after the run clears it), and the
 check reads ``plShadow`` 1 beside the variant. The chips then stream, beside each cycle record
 (plr), its shadow (pls: every expert's prediction and the lock's target events), and the raw
