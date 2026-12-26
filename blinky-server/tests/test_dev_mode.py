@@ -782,7 +782,7 @@ async def test_a_dev_run_in_dev_mode(
     await c.put("/api/box/mode", json={"mode": "dev"})
     monkeypatch.setattr(routes_dev, "default_track_dir", lambda: tmp_path)
     monkeypatch.setattr(
-        "blinky_scoring.track_discovery.discover_tracks",
+        "blinky_server.testing.tracks.discover_tracks",
         lambda d: [{"name": "techno"}, {"name": "dnb"}],
     )
     checks = [

@@ -10,11 +10,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal
 
-from blinky_scoring.track_discovery import discover_tracks
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from ..testing.audio_lock import is_audio_locked, release_audio_lock
+from ..testing.tracks import discover_tracks
 from ..work import durable, jobs
 from .deps import assert_test_box_rules, get_fleet, require_api_key
 

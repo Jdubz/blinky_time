@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from blinky_scoring.types import MusicState, SignalFrame, TestData, TransientEvent
+from .capture import MusicState, SignalFrame, TestData, TransientEvent
 
 log = logging.getLogger(__name__)
 

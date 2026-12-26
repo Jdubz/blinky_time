@@ -13,10 +13,9 @@ import logging
 import random
 from typing import TYPE_CHECKING, Any
 
-from blinky_scoring.types import TestData
-
 from ..device.protocol import json_object_from
 from .audio_player import PlaybackResult, play_audio
+from .capture import TestData
 from .test_session import SessionData, TestSession
 
 if TYPE_CHECKING:

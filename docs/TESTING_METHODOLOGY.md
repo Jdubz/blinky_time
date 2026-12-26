@@ -4,7 +4,7 @@
 
 Audio tests are loud and time-consuming. Use the minimum test tier needed to answer your current question. Never gather more data than the decision requires.
 
-The task is **drum-hit detection**: kicks and snares, wherever they fall in the bar (CLAUDE.md, "Task is Drum-Hit Detection"). Runs are scored on the `corpus/edm/` corpus (18 tracks) by `blinky_scoring` in the `corpus/` submodule (blinky-corpus). The primary numbers are the drum metrics: kick and snare recall at ±30/±50 ms (`kickR30`, `kickR50`, `snareR50`), the share of detections on a kick or snare (`onDrum`), and drum F (`drumF`). `snareR50` is provisional until the drum labels are validated (blinky-corpus#4). All-onset F1 against `.onsets_consensus.json` is a secondary number.
+The task is **drum-hit detection**: kicks and snares, wherever they fall in the bar (CLAUDE.md, "Task is Drum-Hit Detection"). Runs are scored on the `corpus/edm/` corpus (18 tracks) by blinky-corpus's C++ scorer in the `corpus/` submodule (`cpp/`; the box runs its `blinky_score` CLI, `blinky_server/testing/scorer.py`). The primary numbers are the drum metrics: kick and snare recall at ±30/±50 ms (`kickR30`, `kickR50`, `snareR50`), the share of detections on a kick or snare (`onDrum`), and drum F (`drumF`). `snareR50` is provisional until the drum labels are validated (blinky-corpus#4). All-onset F1 against `.onsets_consensus.json` is a secondary number.
 
 Device tests run on the test box's one chip (`TEST_BOX.md`). Every chip on the box is a test chip, so setup commands go straight to it; validation still resets the chip to defaults before each run.
 

@@ -561,6 +561,77 @@ def test_a_slot_from_an_older_deployer_keeps_its_firmware_checkout_and_links(
         assert _git(slot, "rev-parse", "HEAD") == sha
         assert (slot / "corpus" / "edm" / "x.txt").is_file()
     assert not any("arduino" in " ".join(c) for c in others)
+    assert not any(c[0] == "g++" for c in others)  # no C++ scorer in this corpus, none run
+
+
+def test_the_slot_builds_the_cpp_scorer_when_the_corpus_pin_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slot's C++ scorer is built from its corpus pin (g++, into build/), again only when the
+    pin moves, and a server that runs it can't be prepared without its source."""
+    for k, v in {
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),  # no user config (signing, hooks)
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "protocol.file.allow",  # local submodule URLs
+        "GIT_CONFIG_VALUE_0": "always",
+        "GIT_CONFIG_KEY_1": "init.defaultBranch",
+        "GIT_CONFIG_VALUE_1": "master",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+    }.items():
+        monkeypatch.setenv(k, v)
+    corpus = tmp_path / "blinky-corpus"
+    _repo(corpus, {"cpp/tools/blinky_score.cpp": "int main() {}\n"})
+    dev = tmp_path / "blinky_time"
+    scorer_py = "blinky-server/blinky_server/testing/scorer.py"
+    _repo(
+        dev,
+        {
+            "blinky-server/pyproject.toml": "[project]\n",
+            "blinky-console/package.json": "{}",
+            scorer_py: "\n",
+        },
+    )
+    _git(dev, "submodule", "add", "-q", str(corpus), "corpus")
+    _git(dev, "commit", "-qm", "corpus")
+    first = _git(dev, "rev-parse", "HEAD")
+    built: list[tuple[str, ...]] = []
+    real_run = deploy.run
+
+    def run(*cmd: str, **kw: Any) -> str:
+        if cmd[0] == "git":
+            return str(real_run(*cmd, **kw))
+        if cmd[0] == "g++":
+            built.append(cmd)
+            Path(cmd[cmd.index("-o") + 1]).write_text("binary")
+        return ""
+
+    monkeypatch.setattr(deploy, "run", run)
+    monkeypatch.setattr(deploy, "DEV_CLONE", dev)
+    slot = tmp_path / "blinky-deploy-a"
+    deploy.prepare(slot, first)
+    assert len(built) == 1 and built[0][:3] == deploy.SCORER_CXX
+    assert built[0][3] == str(slot / deploy.SCORER_SRC)
+    assert (slot / deploy.SCORER_BIN).read_text() == "binary"
+    deploy.prepare(slot, first)  # same pin, binary there: not rebuilt
+    assert len(built) == 1
+    # The pin moves: rebuilt.
+    (corpus / "cpp" / "tools" / "blinky_score.cpp").write_text("int main() { return 0; }\n")
+    _git(corpus, "commit", "-qam", "scorer 2")
+    _git(dev / "corpus", "pull", "-q", "origin", "master")
+    _git(dev, "commit", "-qam", "corpus pin")
+    deploy.prepare(slot, _git(dev, "rev-parse", "HEAD"))
+    assert len(built) == 2
+    # A server that runs the scorer, its corpus without one: the slot isn't ready.
+    _git(corpus, "rm", "-q", "cpp/tools/blinky_score.cpp")
+    _git(corpus, "commit", "-qm", "no scorer")
+    _git(dev / "corpus", "pull", "-q", "origin", "master")
+    _git(dev, "commit", "-qam", "corpus without a scorer")
+    with pytest.raises(RuntimeError, match="runs the C\\+\\+ scorer but"):
+        deploy.prepare(slot, _git(dev, "rev-parse", "HEAD"))
 
 
 def test_the_server_unit_signals_only_the_server_on_stop() -> None:

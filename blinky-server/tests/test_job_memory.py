@@ -34,7 +34,7 @@ from blinky_server.api.app import create_app
 from blinky_server.api.deps import set_fleet
 from blinky_server.device.device import DeviceState
 from blinky_server.firmware import deploy_pipeline
-from blinky_server.testing import pattern_lock, repetition, tempo, test_runner, workflows
+from blinky_server.testing import pattern_lock, test_runner, workflows
 from blinky_server.testing.audio_player import PlaybackResult
 from blinky_server.testing.test_session import TestSession
 from blinky_server.work import durable
@@ -141,13 +141,9 @@ async def box(
 
     tracks = [{"name": t, "audio_file": f"/fake/{t}.mp3", "ground_truth": None} for t in TRACKS]
     monkeypatch.setattr(workflows, "_play", play)
-    monkeypatch.setattr(workflows, "_ground_truth", lambda track, duration_ms: None)
-    monkeypatch.setattr(workflows, "score_device_run", lambda *a, **k: {})
     monkeypatch.setattr(
-        workflows, "format_score_summary", lambda s: {"drums": {"drumF": 0.5, "lagMs": 230}}
+        workflows.scorer, "score_run", lambda *a, **k: {"drums": {"drumF": 0.5, "lagMs": 230}}
     )
-    monkeypatch.setattr(tempo, "ground_truth_bpm", lambda f: None)
-    monkeypatch.setattr(repetition, "repetition_score", lambda *a, **k: {})
     monkeypatch.setattr(workflows, "kill_orphan_audio", none)
     monkeypatch.setattr(workflows, "stop_audio", none)
     monkeypatch.setattr(workflows, "acquire_audio_lock", lambda ids: True)

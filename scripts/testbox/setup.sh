@@ -142,7 +142,8 @@ clone_repo() {
   else
     as_user git clone "$REPO_URL" "$REPO_DIR" || return 1
   fi
-  # blinky-corpus at the commit this repo pins (#357): the server imports its blinky_scoring.
+  # blinky-corpus at the commit this repo pins (#357): its labels, and the C++ scorer the deployer
+  # builds (build-essential above has g++).
   ( cd "$REPO_DIR" && as_user git submodule update --init corpus )
 }
 

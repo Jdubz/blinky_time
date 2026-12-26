@@ -9,9 +9,9 @@ anything but the box's own test chip.
 
 **The scores** are the staging quality suite's (blinky-server testing/staging.py), one line per
 run in ``staging-scores.jsonl`` in the server's data dir: per track and chip, drum F, kick and
-snare recall (±50 ms), on-drum share, the octave-tolerant tempo error (testing/tempo.py) and
-where the scorer's lag came from, and repS (repetition consistency, label-free: blinky-server
-testing/repetition.py, against the corpus's per-track repetition maps). A line from before the
+snare recall (±50 ms), on-drum share, the octave-tolerant tempo error and where the scorer's lag
+came from, and repS (repetition consistency, label-free, against the corpus's per-track
+repetition maps): all from blinky-corpus's C++ scorer (cpp/blinky_scoring/run_scoring.h). A line from before the
 box scored repS has none: against it, repS is "not measured" and counts neither way.
 
 **Health and smoothness are metrics too**, so a pure smoothness win can qualify: the longest

@@ -9,10 +9,10 @@ import time
 from typing import Any
 
 import pytest
-from blinky_scoring.types import TestData, TransientEvent
 
 from blinky_server.testing import test_runner
 from blinky_server.testing.audio_player import PlaybackResult
+from blinky_server.testing.capture import TestData, TransientEvent
 from blinky_server.testing.test_session import TestSession
 
 

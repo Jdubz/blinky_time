@@ -1,59 +1,16 @@
 """What the stable proposals read from a staging quality suite (docs/DEV_LOOP.md, "Stable
-candidates from scores"): the tempo score, the health record, and one score line per run."""
+candidates from scores"): the health record and one score line per run. The tempo and repetition
+scores themselves are the C++ scorer's (blinky-corpus cpp/blinky_scoring/run_scoring.h, its tests)."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from blinky_server.testing import repetition, staging, tempo
-
-
-def states(periods: list[int | None], start_ms: float = 0.0) -> list[Any]:
-    return [
-        SimpleNamespace(timestamp_ms=start_ms + 16 * i, plp_period=p) for i, p in enumerate(periods)
-    ]
-
-
-def test_tempo_is_the_median_period_of_the_second_half_as_bpm() -> None:
-    # First half locking on at a wrong period, second half at 31 frames (121 BPM at 62.5 Hz).
-    got = tempo.tempo_score(states([45] * 50 + [31] * 50), 120.0)
-    assert got["bpm"] == pytest.approx(120.97, abs=0.01)
-    assert got["err"] == pytest.approx(0.0081, abs=1e-4)
-    assert got["acc2"] is True and got["frames"] == 50
-
-
-@pytest.mark.parametrize("bpm_period,ref", [(62, 120.0), (16, 120.0), (31, 60.0), (21, 60.0)])
-def test_half_double_and_triple_time_are_equally_valid(bpm_period: int, ref: float) -> None:
-    # 62 frames = 60.5 BPM (half of 121), 16 = 234 (double), 21 = 178.6 (triple of 60).
-    got = tempo.tempo_score(states([bpm_period] * 60), ref)
-    assert got["err"] < 0.04, got
-
-
-def test_a_wrong_tempo_reads_as_its_distance_to_the_nearest_level() -> None:
-    # 150 BPM against 120: 25% off 120, the nearest of 40, 60, 120, 240 and 360.
-    got = tempo.tempo_score(states([25] * 60), 120.0)
-    assert got["acc2"] is False
-    assert got["err"] == pytest.approx(0.25, abs=1e-3)
-
-
-def test_no_reference_or_too_few_frames_is_absent_with_the_reason_never_zero() -> None:
-    assert tempo.tempo_score(states([31] * 60), None) == {
-        "bpm": None,
-        "why": "no ground-truth tempo for this track",
-    }
-    got = tempo.tempo_score(states([31] * 10 + [None] * 50), 120.0)
-    assert got["bpm"] is None and "frames with a period" in got["why"]
-
-
-def test_the_reference_is_the_pattern_files_ground_truth_bpm(tmp_path: Path) -> None:
-    (tmp_path / "t.pattern_gt.json").write_text(json.dumps({"groundTruthBpm": 115.4}))
-    assert tempo.ground_truth_bpm(tmp_path / "t.mp3") == 115.4
-    assert tempo.ground_truth_bpm(tmp_path / "missing.mp3") is None
+from blinky_server.testing import staging
 
 
 def report(**extra: Any) -> dict[str, Any]:
@@ -112,91 +69,6 @@ def test_the_score_line_has_the_run_build_tempo_and_health() -> None:
             "beat_pace": {"status": "warn", "worst": 0.05, "mode": "warn"},
         },
     }
-
-
-def _map(tmp_path: Path, regions: list[list[int]]) -> str:
-    # A 2 s repeat over 60 s of 8 ms frames.
-    p = tmp_path / "t.json"
-    p.write_text(
-        json.dumps(
-            {"schema": 1, "lag_s": 2.0, "frame_s": 0.008, "n_frames": 7500, "regions": regions}
-        )
-    )
-    return str(p)
-
-
-def hits(start_ms: float, lag_ms: float, seek: float, strength=lambda n: 1.0) -> list[Any]:
-    """A 2 s bar of five hits over the 35 s window and one bar past it, as the chip reports
-    them (epoch ms: the audio start, plus the time into the window, plus the rig's lag)."""
-    bar = [0.0, 0.5, 0.75, 1.0, 1.5]
-    out = []
-    for n in range(18):
-        for h in bar:
-            t = n * 2.0 + h
-            out.append(
-                SimpleNamespace(timestamp_ms=start_ms + lag_ms + t * 1000, strength=strength(n))
-            )
-    return out
-
-
-def clocked_hits(start_ms: float, lag_ms: float, seek: float, strength=lambda n: 1.0) -> list[Any]:
-    """Hits on the track's clock that repeat only in the map's repeated region, as the chip
-    reports them (epoch ms: the audio start, plus the time into the window, plus the rig's
-    lag). Track time [20, 30) repeats with a 2 s lag (a five-hit bar from 20.1 s to 31.6 s,
-    the last bar the region's lag partner). Everywhere else in the window (seek 10, 35 s), hits
-    0.7 s apart, which never repeat at 2 s: a wrong seek puts them in the region. Two hits just
-    before the region (19.82, 19.90 s) repeat nowhere: a lag left out or applied twice moves
-    them, or the last bar, into the region."""
-    bar = [0.1, 0.5, 0.75, 1.0, 1.5]
-    times = [(20.0 + 2 * k + h, k) for k in range(6) for h in bar]
-    times += [(t, 0) for t in (19.82, 19.90)]
-    times += [(10.0 + 0.7 * i, 0) for i in range(14)]  # 10.0 .. 19.1
-    times += [(32.2 + 0.7 * i, 0) for i in range(18)]  # 32.2 .. 44.1
-    return [
-        SimpleNamespace(timestamp_ms=start_ms + lag_ms + (t - seek) * 1000, strength=strength(k))
-        for t, k in sorted(times)
-    ]
-
-
-def test_repetition_puts_detections_on_the_tracks_clock(tmp_path: Path) -> None:
-    # Only track time [20, 30) repeats: frames 2500..3750 of the 8 ms map.
-    track = {"seek": 10.0, "repetition": _map(tmp_path, [[2500, 3750]])}
-    det = clocked_hits(5e5, 220.0, 10.0)
-    got = repetition.repetition_score(det, 5e5, track, 35000.0, 220.0)
-    assert got["repS"] == pytest.approx(1.0) and got["rep"] == pytest.approx(1.0)
-    assert got["n"] >= 20 and got["lagS"] == 2.0
-    assert got["coverage"] == pytest.approx(10 / 33, abs=0.01)  # of [seek, end - lag]
-    # The lag or the seek wrong: detections off the track's clock, and they stop repeating.
-    for lag in (0.0, 440.0):  # left out, or applied twice
-        got = repetition.repetition_score(det, 5e5, track, 35000.0, lag)
-        assert got["rep"] < 0.97 and got["repS"] < 0.95, lag
-    for seek in (0.0, 20.0):
-        moved = {**track, "seek": seek}
-        got = repetition.repetition_score(det, 5e5, moved, 35000.0, 220.0)
-        assert got["rep"] is None or got["rep"] < 0.5, seek
-    # The same hits at alternating strengths per bar: every hit repeats, the strengths don't.
-    alt = clocked_hits(5e5, 220.0, 10.0, strength=lambda k: 0.5 if k % 2 else 1.0)
-    got = repetition.repetition_score(alt, 5e5, track, 35000.0, 220.0)
-    assert got["rep"] == pytest.approx(1.0) and got["repS"] < 0.7
-
-
-def test_repetition_without_a_map_a_lag_or_repeated_audio_is_absent_with_the_reason(
-    tmp_path: Path,
-) -> None:
-    det = hits(0.0, 0.0, 0.0)
-    assert repetition.repetition_score(det, 0.0, {"seek": 0}, 35000.0, 0.0) == {
-        "repS": None,
-        "why": "no repetition map for this track",
-    }
-    track = {"seek": 0.0, "repetition": _map(tmp_path, [[0, 7250]])}
-    assert repetition.repetition_score(det, 0.0, track, 35000.0, None)["why"] == (
-        "no lag for the run"
-    )
-    none = {"seek": 0.0, "repetition": _map(tmp_path, [])}
-    got = repetition.repetition_score(det, 0.0, none, 35000.0, 0.0)
-    assert (
-        got["repS"] is None and got["n"] == 0 and got["coverage"] == 0.0 and "too few" in got["why"]
-    )
 
 
 def test_a_reboot_in_health_or_at_the_end_is_recorded() -> None:

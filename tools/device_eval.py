@@ -6,12 +6,13 @@ blinky-server runs the same evaluation on the test box (`POST /api/test/validate
 but its serial transport is Linux-only. This runner covers a device on a
 Windows (or any) workstation's USB port. It reuses the server's code, so the
 numbers are directly comparable:
-  - track discovery and ground truth (`onsets_consensus` + human edits, cut
-    to the segment played: `segment_ground_truth`),
+  - track discovery (`testing/tracks.py`),
   - stream parsing (`TestSession`, with firmware-clock timestamps),
-  - scoring (`score_device_run`: drum metrics first — kick/snare recall, on-drum, drum F (#294) —
-    then onset F1/P/R at 50/70/100/150 ms, latency,
-    PLP metrics with `--stream`).
+  - scoring (`testing/scorer.py`: blinky-corpus's C++ scorer, `cpp/tools/blinky_score.cpp`, its
+    "run" mode, against the segment played: drum metrics first — kick/snare recall, on-drum,
+    drum F (#294) — then onset F1/P/R at 50/70/100/150 ms, latency, PLP metrics with `--stream`).
+    Build it first: `g++ -std=c++17 -O2 corpus/cpp/tools/blinky_score.cpp -o build/blinky_score`
+    (or name another build in BLINKY_SCORE).
 
 Timing: each track segment is cut to a WAV with ffmpeg (sample-accurate) and
 preceded by three sync clicks at irregular spacing after silence. The
@@ -67,17 +68,10 @@ import serial
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "blinky-server"))
-# blinky_server's package init puts blinky_scoring (the corpus submodule, #357) on the path.
+from blinky_server.testing import scorer  # noqa: E402
+from blinky_server.testing.capture import TestData  # noqa: E402
 from blinky_server.testing.test_session import TestSession  # noqa: E402
-
-from blinky_scoring.scoring import format_score_summary, score_device_run  # noqa: E402
-from blinky_scoring.track_discovery import (  # noqa: E402
-    discover_tracks,
-    load_ground_truth,
-    load_track_manifest,
-    segment_ground_truth,
-)
-from blinky_scoring.types import TestData  # noqa: E402
+from blinky_server.testing.tracks import discover_tracks, load_track_manifest  # noqa: E402
 
 CORPUS = REPO / "corpus" / "edm"  # the blinky-corpus submodule
 RATE = 44100
@@ -320,9 +314,6 @@ def main() -> int:
               f"{'sync':>5s} {'est':>5s} {'rate/s':>7s}")
         for track in tracks:
             seek = float(manifest.get(track["name"], {}).get("seekOffset", 0))
-            gt = segment_ground_truth(load_ground_truth(track["ground_truth"], track.get("human_edits"),
-                                                        track.get("drum_labels")),
-                                      seek, args.duration_ms)
             wav = tmpdir / f"{track['name']}.wav"
             build_wav(ffmpeg, track["audio_file"], seek, args.duration_ms, wav)
             for run in range(args.runs):
@@ -344,7 +335,9 @@ def main() -> int:
                 else:
                     music_start = play_start + MUSIC_AT_MS + lag
                     data = settle(data, args.settle_ms, music_start)
-                    summary = format_score_summary(score_device_run(data, music_start, gt, latency_ms=0.0))
+                    # The click-measured lag is the latency (0 from music start); ffplay played.
+                    summary = scorer.score_run(data, music_start, {**track, "seek": seek},
+                                               args.duration_ms, 0.0, "ffplay")
                     ot = summary["onsetTracking"]
                     est = summary["timing"]["latencyMs"]
                     dr = summary.get("drums") or {}

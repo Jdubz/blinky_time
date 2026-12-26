@@ -345,19 +345,25 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
     seen: list[Any] = []
 
     def fake_score(
-        data: Any, start: float, gt: Any, latency_ms: float | None = None, *, lag_search: Any
+        data: Any,
+        start: float,
+        track: Any,
+        segment_ms: float,
+        lag_ms: float | None,
+        player: str | None,
     ) -> Any:
-        seen.append((start, latency_ms, lag_search.prior_ms))
-        return {}
+        seen.append((start, lag_ms, player))
+        if player not in ("alsa", "ffplay"):
+            raise ValueError(f"unknown audio player {player!r}")  # as the scorer refuses it
+        return {"drums": {}}
 
-    monkeypatch.setattr(workflows, "score_device_run", fake_score)
-    monkeypatch.setattr(workflows, "format_score_summary", lambda s: {"drums": {}})
+    monkeypatch.setattr(workflows.scorer, "score_run", fake_score)
     monkeypatch.setattr(audio_player, "AUDIO_PATH_MS", 70.0)
     monkeypatch.delenv("BLINKY_AUDIO_PATH_MS", raising=False)
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.dac_start_ms, pb.start_measure = 1180.0, {"method": "alsa", "spread_ms": 0.5}
-    out = workflows._score("data", pb, None, "nrf52840")
-    assert seen[-1] == (1000.0, 250.0, 220.0)
+    out = workflows._score("data", pb, {}, 35000.0, "nrf52840")
+    assert seen[-1] == (1000.0, 250.0, "alsa")
     assert out["audioStart"] == {
         "player": "alsa",
         "measured": True,
@@ -369,26 +375,25 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
     }
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.start_measure = {"method": "ffplay", "error": "alsa player: busy"}
-    out = workflows._score("data", pb, None, "nrf52840")
+    out = workflows._score("data", pb, {}, 35000.0, "nrf52840")
     # The scorer searches, its tie-break prior ffplay's typical lag: ffplay played.
-    assert seen[-1] == (1000.0, None, 270.0)
+    assert seen[-1] == (1000.0, None, "ffplay")
     assert out["audioStart"]["measured"] is False and out["audioStart"]["player"] == "ffplay"
     assert out["audioStart"]["error"] == "alsa player: busy"
     # The ALSA player played but its timestamps weren't trusted: its own prior, not ffplay's.
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.start_measure = {"method": "alsa", "spread_ms": 14.2, "error": "timestamp spread"}
-    out = workflows._score("data", pb, None, "nrf52840")
-    assert seen[-1] == (1000.0, None, 220.0)
+    out = workflows._score("data", pb, {}, 35000.0, "nrf52840")
+    assert seen[-1] == (1000.0, None, "alsa")
     assert out["audioStart"]["measured"] is False and out["audioStart"]["player"] == "alsa"
     # A playback that doesn't say which player ran can't pick a prior: it raises, never guesses.
     with pytest.raises(ValueError, match="unknown audio player"):
-        workflows._score("data", PlaybackResult(True, 1000.0, 1.0), None, "nrf52840")
+        workflows._score("data", PlaybackResult(True, 1000.0, 1.0), {}, 35000.0, "nrf52840")
 
 
 def test_the_raw_capture_carries_the_measured_start() -> None:
-    from blinky_scoring.types import TestData
-
     from blinky_server.testing import test_runner
+    from blinky_server.testing.capture import TestData
 
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.dac_start_ms = 1150.0

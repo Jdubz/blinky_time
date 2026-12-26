@@ -129,8 +129,8 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v5
 
-    # The server scores with the corpus's blinky_scoring (#357). Its host tools are its own
-    # (hosttools/, 2026-11-24 decoupling), so only the corpus.
+    # The server scores with the corpus's C++ scorer (tests/test_scorer.py builds it). Its host
+    # tools are its own (hosttools/, 2026-11-24 decoupling), so only the corpus.
     - name: Corpus submodule
       working-directory: .
       run: git submodule update --init --depth 1 corpus

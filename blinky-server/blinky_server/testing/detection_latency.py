@@ -28,8 +28,8 @@ run on it alone failed the rule for nothing. The C++ scorer (blinky-corpus ``cpp
 lag.h``) reports how tightly the music pins its check: ``lagCheckWidthMs``, the width of the
 check's 95% bootstrap interval (null: unbounded), and ``lagCheckAmbiguous``, another lag in the
 check window that McNemar's test can't tell from the check's. A run counts only when its check
-is not ambiguous and its width is at most ``MAX_CHECK_WIDTH_MS``. The Python scorer doesn't
-write those keys; a drum score without them (the box's today) is judged as before.
+is not ambiguous and its width is at most ``MAX_CHECK_WIDTH_MS``. A drum score from before the
+box ran the C++ scorer (2026-12-25) has neither key and is judged on kickR50 alone.
 
 Every other run is listed with the reason, never dropped silently.
 
@@ -81,7 +81,7 @@ def run_offset(drums: dict[str, Any] | None) -> dict[str, Any]:
 
 def _unpinned(drums: dict[str, Any]) -> str | None:
     """Why the music's check doesn't pin the lag (the module docstring), or None when it does or
-    the scorer doesn't say (the Python scorer writes neither key)."""
+    the score doesn't say (one from before the box ran the C++ scorer has neither key)."""
     if drums.get("lagCheckAmbiguous") is True:
         ru = drums.get("lagCheckRunnerUpMs")
         other = f" ({ru:g} ms)" if isinstance(ru, int | float) else ""
