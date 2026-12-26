@@ -57,7 +57,9 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # 22: the deploy action runs firebase-tools@latest, which needs Node >= 22 since v16
+          # (2026-12-26: the daily deploy failed on 20).
+          node-version: '22'
 
       - name: Mirror stable firmware releases
         working-directory: .
@@ -105,7 +107,9 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # 22: the deploy action runs firebase-tools@latest, which needs Node >= 22 since v16
+          # (2026-12-26: the daily deploy failed on 20).
+          node-version: '22'
 
       - name: Mirror stable firmware releases
         working-directory: .
