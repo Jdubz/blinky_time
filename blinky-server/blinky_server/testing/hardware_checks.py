@@ -1412,7 +1412,7 @@ def _pl_shadows(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     shadowed = [(rec, sh) for rec, sh in pairs[first:] if sh is not None]
     missing = len(pairs) - first - len(shadowed)
     bad = [sh for rec, sh in shadowed if not _pls_ok(sh, rec)]
-    events = sum(len(sh[-1]) // 3 for _, sh in shadowed if isinstance(sh[-1], list))
+    events = sum(len(sh[-1]) // 3 for rec, sh in shadowed if _pls_ok(sh, rec))
     ok = bool(shadowed) and not alone and not missing and not bad
     ev = (
         f"{len(shadowed)} shadow records from cycle record {first + 1} on, {len(bad)} malformed, "
@@ -1755,10 +1755,11 @@ async def _response(device_ids: list[str]) -> dict[str, Any]:
         cap = await capture(devices, str(wav), stimulus.RESPONSE_S)
         # with the shadow still on: the pattern lock stage's cost and a strict-rules window
         after = dict(zip([d.id for d in devices], await _each(devices, _info), strict=True))
+        t_after = time.time()
     finally:
         await _each([d for d in devices if shadow.get(d.id)], lambda d: _shadow(d, False))
     loop = {
-        i: [strict_rules.window(v, time.time(), "response, plshadow on")]
+        i: [strict_rules.window(v, t_after, "response, plshadow on")]
         for i, v in after.items()
         if shadow[i]
     }

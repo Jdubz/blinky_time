@@ -1262,6 +1262,7 @@ def _own_apart(n: int, rec: list[Any], sh: list[Any]) -> list[Any]:
         (_sh_set(5, 21, [6, 4, 200]), 0, "an event of no kind"),
         (_sh_set(5, 21, [6, 1, 256]), 0, "a vp past 255"),
         (lambda n, r, sh: sh[:20], 0, "a shadow of 20 fields"),
+        (lambda n, r, sh: [] if n == 5 else sh, 0, "an empty shadow"),
         (lambda n, r, sh: None if n == 6 else sh, 0, "a record without its shadow after the first"),
         (_own_apart, 5, "K_gate's own bins not its expert's"),
         (_own_apart, 3, "K_snare's own bins not its expert's"),
