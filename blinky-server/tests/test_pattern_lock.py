@@ -532,3 +532,393 @@ def test_hardware_checks_accept_every_variant() -> None:
     from blinky_server.testing import hardware_checks, pattern_lock
 
     assert frozenset(pattern_lock.VARIANTS) == hardware_checks._PL_VARIANTS
+
+
+# -- configs (coupled rhythm plan part C) ---------------------------------------------------------
+
+CONFIGS = [
+    {"name": "full", "settings": {"plvariant": 5, "verifiervote": 2}},
+    {"name": "no-vv", "settings": {"plvariant": 5}},
+    {"name": "defaults", "settings": {}},  # the firmware's defaults: a row too
+]
+
+
+def test_configs_are_rows_rotated_and_named() -> None:
+    units = pattern_lock.unit_order(["a", "b"], [], 1, None, CONFIGS)
+    assert [(u["track"], u["config"]) for u in units] == [
+        ("a", "full"),
+        ("a", "no-vv"),
+        ("a", "defaults"),
+        ("b", "no-vv"),
+        ("b", "defaults"),
+        ("b", "full"),
+    ]
+    assert units[0]["settings"] == {"plvariant": 5, "verifiervote": 2} and "variant" not in units[0]
+    assert pattern_lock.row_name(units[0]) == "full"
+    assert pattern_lock.asset_name(7, units[0]) == "007-a-full-r1.json.gz"
+    # the configs replace the variants: what a variant request would run is ignored
+    assert pattern_lock.rows([0, 1], [7], CONFIGS)[0] == {
+        "config": "full",
+        "settings": {"plvariant": 5, "verifiervote": 2},
+    }
+
+
+def test_a_config_rows_raw_capture_carries_its_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """test-raw/<job>/<track>-<n>-<config>-<chip>.json; a variant row's name as before."""
+    from blinky_server.testing import workflows
+
+    monkeypatch.setattr(workflows, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(workflows, "DBOS", type("D", (), {"workflow_id": "job1"}))
+    assert workflows._raw_path("t a", 3, "AAAAAAAAAAAA").name == "t_a-3-AAAAAAAAAAAA.json"
+    got = workflows._raw_path("t a", 3, "AAAAAAAAAAAA", "no-vv")
+    assert got.name == "t_a-3-no-vv-AAAAAAAAAAAA.json" and got.parent.name == "job1"
+
+
+def _body(**kw: Any) -> dict[str, Any]:
+    return {"sha": "a" * 40, "device_ids": ["x"], "track_dir": "t", **kw}
+
+
+def test_the_request_takes_configs() -> None:
+    from blinky_server.api.routes_testing import PatternLockRequest
+
+    r = PatternLockRequest(**_body(configs=CONFIGS))
+    assert [c.name for c in r.configs or []] == ["full", "no-vv", "defaults"]
+    # floats and bools as given; a bool stays a bool, not 1
+    r = PatternLockRequest(
+        **_body(
+            configs=[{"name": "x", "settings": {"onsetpatternbias": 0.25, "plpfoldfrac": True}}]
+        )
+    )
+    assert (r.configs or [])[0].settings == {"onsetpatternbias": 0.25, "plpfoldfrac": True}
+    assert isinstance((r.configs or [])[0].settings["plpfoldfrac"], bool)
+
+
+@pytest.mark.parametrize(
+    ("configs", "extra", "why"),
+    [
+        ([], {}, "empty"),
+        ([{"name": "a", "settings": {}}, {"name": "A", "settings": {}}], {}, "twice"),
+        ([{"name": "a/b", "settings": {}}], {}, "must match"),
+        ([{"name": "", "settings": {}}], {}, "must match"),
+        ([{"name": "a", "settings": {"Plvariant": 1}}], {}, "registry setting's name"),
+        ([{"name": "a", "settings": {"set plvariant": 1}}], {}, "registry setting's name"),
+        ([{"name": "a", "settings": {"plvariant 1\nsave": 1}}], {}, "registry setting's name"),
+        ([{"name": "a", "settings": {"deviceid": 1}}], {}, "the device"),
+        ([{"name": "a", "settings": {"wifi_ssid": 1}}], {}, "the device"),
+        ([{"name": "a", "settings": {"blename": 1}}], {}, "the device"),
+        ([{"name": "a", "settings": {"bootloadermode": 1}}], {}, "the device"),
+        ([{"name": "a", "settings": {"saveall": 1}}], {}, "the device"),
+        ([{"name": "a", "settings": {"ledbrightness": 1}}], {}, "the device"),
+        ([{"name": "a", "settings": {"x": 1e-9}}], {}, "6 decimals"),
+        ([{"name": "a", "settings": {"x": "2"}}], {}, None),  # a string is no value
+        ([{"name": "a", "settings": {"x": None}}], {}, None),
+        (CONFIGS, {"variants": [0, 3]}, "replace variants"),
+        (CONFIGS, {"mem_biases": [7]}, "replace variants"),
+        ([{"name": f"c{i}", "settings": {}} for i in range(33)], {}, "at most"),
+    ],
+)
+def test_the_request_refuses_bad_configs(
+    configs: Any, extra: dict[str, Any], why: str | None
+) -> None:
+    from pydantic import ValidationError
+
+    from blinky_server.api.routes_testing import PatternLockRequest
+
+    with pytest.raises(ValidationError, match=why):
+        PatternLockRequest(**_body(configs=configs, **extra))
+
+
+def test_no_registry_setting_of_today_is_refused_by_name() -> None:
+    """The audio pipeline's settings (blinky-firmware SerialConsole::registerSettings,
+    2026-12-26) pass the name check; slotsaveconf is a confidence, not a save."""
+    for name in (
+        "plvariant", "plmembias", "verifiervote", "onsetpatternbias", "plpfoldfrac",
+        "beatgatetrust", "slotsaveconf", "slotseedblend", "onsetmaxframes", "audio_amp",
+        "peaktau", "bassflux",
+    ):  # fmt: skip
+        assert pattern_lock.refused_setting(name) is None, name
+
+
+@pytest.mark.parametrize(
+    ("value", "sent"),
+    [(True, "1"), (False, "0"), (2, "2"), (0.25, "0.25"), (1.0, "1"), (0.000001, "0.000001")],
+)
+def test_values_are_sent_as_set_takes_them(value: Any, sent: str) -> None:
+    assert pattern_lock.setting_value(value) == sent
+    assert pattern_lock.config_sets({"x": value}) == [f"set x {sent}"]
+
+
+REGISTRY = [
+    {"name": "plvariant", "value": 0, "type": "uint8", "cat": "tracker", "min": 0, "max": 7},
+    {"name": "verifiervote", "value": 0, "type": "uint8", "cat": "tracker", "min": 0, "max": 2},
+    {"name": "plpfoldfrac", "value": False, "type": "bool", "cat": "tracker", "min": 0, "max": 1},
+    {"name": "onsetpatternbias", "value": 0.3, "type": "float", "cat": "tracker", "min": 0.0,
+     "max": 2.0},
+    {"name": "hueshift", "value": 0.0, "type": "float", "cat": "effect", "min": 0.0, "max": 1.0},
+]  # fmt: skip
+
+
+class _RegistryChip:
+    """A chip with ``REGISTRY`` (``json settings``, a log line before it), ``get`` and ``set``;
+    ``lose``: sets of a name that are lost before one takes; ``sticky``: names a restore leaves
+    (a firmware bug the job must catch)."""
+
+    def __init__(
+        self, ident: str, lose: dict[str, int] | None = None, sticky: tuple[str, ...] = ()
+    ) -> None:
+        self.id, self.protocol, self.sent = ident, self, []
+        self.lose, self.sticky = dict(lose or {}), sticky
+        self.values = {e["name"]: e["value"] for e in REGISTRY}
+
+    async def send_command(self, cmd: str) -> str:
+        self.sent.append(cmd)
+        w = cmd.split()
+        if cmd == "json settings":
+            return "[12] ready=1\n" + json.dumps({"settings": REGISTRY})
+        if cmd == "restore_runtime_settings":
+            for e in REGISTRY:
+                if e["name"] not in self.sticky:
+                    self.values[e["name"]] = e["value"]
+            return "OK"
+        if w[0] == "set":
+            if self.lose.get(w[1], 0) > 0:
+                self.lose[w[1]] -= 1
+            else:
+                self.values[w[1]] = float(w[2])
+            return "OK"
+        if w[0] == "get":
+            v = self.values[w[1]]
+            text = ("on" if v else "off") if isinstance(v, bool) else f"{float(v):.3f}"
+            return f"{w[1]} = {text}  [tracker]"
+        return json.dumps({"version": "b1", "clipSamples": 4})
+
+
+@pytest.fixture
+def registry_chips(monkeypatch: pytest.MonkeyPatch) -> list[_RegistryChip]:
+    chips = [_RegistryChip("AAAAAAAAAAAAAAAA"), _RegistryChip("BBBBBBBBBBBBBBBB")]
+
+    async def connected(ids: list[str]) -> list[Any]:
+        return chips
+
+    async def sleep(s: float) -> None:
+        pass
+
+    monkeypatch.setattr(pattern_lock, "_connected", connected)
+    monkeypatch.setattr(pattern_lock.asyncio, "sleep", sleep)
+    return chips
+
+
+async def test_configs_are_checked_against_every_chips_registry(
+    registry_chips: list[_RegistryChip],
+) -> None:
+    """At the unit's start, on the build measured: after a reset, so the values read are the
+    defaults the run's restore must bring back."""
+    configs = [
+        {"name": "full", "settings": {"plvariant": 5, "verifiervote": 2, "plpfoldfrac": True}},
+        {"name": "bias", "settings": {"onsetpatternbias": 0.5}},
+    ]
+    r = await pattern_lock.check_settings.__wrapped__(["x", "y"], configs)
+    assert r == {
+        "defaults": {
+            c: {"onsetpatternbias": 0.3, "plpfoldfrac": False, "plvariant": 0, "verifiervote": 0}
+            for c in ("AAAAAAAAAAAA", "BBBBBBBBBBBB")
+        }
+    }
+    assert registry_chips[0].sent == ["restore_runtime_settings", "json settings"]
+
+
+@pytest.mark.parametrize(
+    ("settings", "why"),
+    [
+        ({"tatumperiod": 1}, "has no setting 'tatumperiod'"),  # a build without it
+        ({"hueshift": 0.5}, "category 'effect'"),  # a visual, not the audio pipeline
+        ({"verifiervote": 3}, "outside 0..2"),  # the firmware would clamp it to 2
+        ({"verifiervote": -1}, "outside 0..2"),
+        ({"verifiervote": 1.0}, "not an integer"),
+        ({"verifiervote": True}, "not an integer"),
+        ({"plpfoldfrac": 2}, "not a bool"),
+        ({"onsetpatternbias": 2.5}, "outside 0..2"),
+    ],
+)
+async def test_a_config_the_build_cant_take_is_refused(
+    registry_chips: list[_RegistryChip], settings: dict[str, Any], why: str
+) -> None:
+    r = await pattern_lock.check_settings.__wrapped__(["x"], [{"name": "c", "settings": settings}])
+    assert why in r["error"] and "c: " in r["error"], r
+
+
+async def test_an_unreadable_registry_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    chip = _RegistryChip("AAAAAAAAAAAAAAAA")
+
+    async def broken(cmd: str) -> str:
+        return "Unknown command"
+
+    chip.send_command = broken  # type: ignore[method-assign]
+
+    async def connected(ids: list[str]) -> list[Any]:
+        return [chip]
+
+    monkeypatch.setattr(pattern_lock, "_connected", connected)
+    r = await pattern_lock.check_settings.__wrapped__(["x"], CONFIGS[:1])
+    assert "json settings failed" in r["error"]
+
+
+@pytest.mark.parametrize(("lose", "ok"), [(0, True), (1, True), (2, True), (3, False)])
+async def test_a_lost_set_is_sent_again_and_one_never_applied_fails(
+    registry_chips: list[_RegistryChip], lose: int, ok: bool
+) -> None:
+    settings = {"plvariant": 5, "onsetpatternbias": 0.25, "plpfoldfrac": True}
+    for c in registry_chips:
+        for cmd in pattern_lock.config_sets(settings):  # the session's sets
+            await c.send_command(cmd)
+    b = registry_chips[1]
+    b.lose = {"verifiervote": 0}
+    b.values["plvariant"] = 0  # B's session set was lost; so are the next ``lose - 1``
+    b.lose["plvariant"] = lose - 1 if lose else 0
+    if lose == 0:
+        b.values["plvariant"] = 5
+    r = await pattern_lock.applied.__wrapped__(["x", "y"], settings)
+    assert r["ok"] is ok and r["clip"] == {"AAAAAAAAAAAA": 4, "BBBBBBBBBBBB": 4}
+    assert "AAAAAAAAAAAA" not in r["retries"] and "AAAAAAAAAAAA" not in r["off"]
+    if lose:
+        assert r["retries"]["BBBBBBBBBBBB"] == min(lose, pattern_lock.SETTING_APPLY_TRIES - 1)
+    if not ok:
+        assert r["off"] == {"BBBBBBBBBBBB": {"plvariant": 0.0}}
+
+
+async def test_the_restore_is_read_back_and_a_setting_left_over_fails(
+    registry_chips: list[_RegistryChip],
+) -> None:
+    defaults = {"AAAAAAAAAAAA": {"verifiervote": 0, "onsetpatternbias": 0.3}}
+    defaults["BBBBBBBBBBBB"] = dict(defaults["AAAAAAAAAAAA"])
+    for c in registry_chips:
+        c.values.update(verifiervote=2, onsetpatternbias=1.0)
+        await c.send_command("restore_runtime_settings")
+    assert (await pattern_lock.restored.__wrapped__(["x", "y"], defaults))["ok"] is True
+    registry_chips[1].sticky = ("verifiervote",)
+    registry_chips[1].values["verifiervote"] = 2
+    r = await pattern_lock.restored.__wrapped__(["x", "y"], defaults)
+    assert r == {"ok": False, "off": {"BBBBBBBBBBBB": {"verifiervote": 2.0}}}
+    # sent again before giving up
+    assert (
+        registry_chips[1].sent.count("restore_runtime_settings")
+        == 1 + pattern_lock.SETTING_APPLY_TRIES - 1
+    )
+
+
+def test_each_config_row_reports_drum_f_and_detection_latency() -> None:
+    """From the C++ scorer's drum score (validation_run's scores): per run and chip, then per
+    config and chip over its runs."""
+
+    def drums(f: float, check: float | None, k: float = 0.8) -> dict[str, Any]:
+        return {
+            "drums": {
+                "drumF": f,
+                "lagSource": "measured",
+                "lagMs": 230.0,
+                "lagCheckMs": check,
+                "kickR50": k,
+                "lagCheckWidthMs": 10.0,
+            }
+        }
+
+    r1 = {"scores": {"AAAAAAAAAAAA": drums(0.6, 232.0), "BBBBBBBBBBBB": drums(0.5, 226.0)}}
+    r2 = {"scores": {"AAAAAAAAAAAA": drums(0.7, 236.0), "BBBBBBBBBBBB": drums(0.3, 200.0, 0.2)}}
+    s1, s2 = pattern_lock.row_scores(r1), pattern_lock.row_scores(r2)
+    assert s1["AAAAAAAAAAAA"]["drumF"] == 0.6
+    assert s1["AAAAAAAAAAAA"]["detection_latency"] == {
+        "offset_ms": 2.0,
+        "counted": True,
+        "why": None,
+    }
+    assert s2["BBBBBBBBBBBB"]["detection_latency"]["counted"] is False  # too few kicks
+    assert pattern_lock.row_scores(None) == {}
+    st = {"plvariant": 5}
+    units = [
+        {"track": "a", "config": "full", "settings": st, "run": 1, "scores": s1},
+        {"track": "b", "config": "full", "settings": st, "run": 1, "scores": s2},
+        {"track": "a", "config": "none", "settings": {}, "run": 1, "scores": {}},
+        {"track": "a", "variant": 3, "run": 1},  # never in a configs job; ignored
+    ]
+    rows = pattern_lock.config_summary(units)
+    assert set(rows) == {"full", "none"} and rows["full"]["runs"] == 2
+    a, b = rows["full"]["chips"]["AAAAAAAAAAAA"], rows["full"]["chips"]["BBBBBBBBBBBB"]
+    assert a["drumF"] == [0.6, 0.7] and a["drumF_mean"] == 0.65
+    assert a["detection_latency"]["median_ms"] == 4.0 and a["detection_latency"]["counted"] == 2
+    assert b["detection_latency"]["median_ms"] == -4.0 and b["detection_latency"]["counted"] == 1
+    assert [x["track"] for x in b["detection_latency"]["runs"]] == ["a", "b"]
+    assert rows["none"]["chips"] == {}
+
+
+def test_a_config_rows_bundle_names_it(chips: Any) -> None:
+    meta = {
+        "job": "j1",
+        "unit": {"track": "t", "config": "full", "settings": {"plvariant": 5}, "run": 1},
+        "config": "full",
+        "settings": {"plvariant": 5},
+        "device_ids": [],
+    }
+    out = pattern_lock.bundle(meta, None, {})
+    assert out["config"] == "full" and out["settings"] == {"plvariant": 5}
+    assert out["unit"]["config"] == "full"
+
+
+async def test_the_route_submits_configs_without_the_variants(box: Any) -> None:
+    c, _, got = box
+    body = {"sha": SHA, "device_ids": ["grid", "s3"], "track_dir": "/tmp", "configs": CONFIGS}
+    r = await c.post("/api/test/pattern-lock", json=body)
+    assert r.status_code == 200, r.text
+    req = got[0][1]
+    assert req["configs"] == CONFIGS and "variants" not in req and "mem_biases" not in req
+    for bad in (
+        {"configs": []},
+        {"configs": [CONFIGS[0], CONFIGS[0]]},
+        {"configs": [{"name": "x", "settings": {"wifissid": 1}}]},
+        {"configs": CONFIGS, "variants": [0]},
+    ):
+        r = await c.post("/api/test/pattern-lock", json={**body, **bad})
+        assert r.status_code == 422, (bad, r.text)
+    assert len(got) == 1
+
+
+async def test_a_variant_request_is_submitted_as_before(box: Any) -> None:
+    """The old path's request, key for key: no ``configs`` key added."""
+    c, _, got = box
+    body = {
+        "sha": SHA,
+        "device_ids": ["grid"],
+        "track_dir": "/tmp",
+        "variants": [6],
+        "mem_biases": [7, 0],
+    }
+    assert (await c.post("/api/test/pattern-lock", json=body)).status_code == 200
+    assert set(got[0][1]) == {
+        "sha", "source", "device_ids", "track_dir", "track_names", "variants", "mem_biases",
+        "runs", "min_s", "publish",
+    }  # fmt: skip
+    assert got[0][1]["variants"] == [6] and got[0][1]["mem_biases"] == [7, 0]
+
+
+async def test_a_refused_config_ends_the_job_before_anything_is_set_or_played(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first unit's registry check fails the job: no session, no run (its error names the
+    build)."""
+
+    async def check(ids: list[str], configs: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"error": "configs refused: full: AAAAAAAAAAAA's build has no setting 'x'"}
+
+    def session(*a: Any, **k: Any) -> Any:
+        raise AssertionError("no session for a refused config")
+
+    monkeypatch.setattr(pattern_lock, "check_settings", check)
+    monkeypatch.setattr(pattern_lock, "session", session)
+    unit = {"track": "t", "config": "full", "settings": {"x": 1}, "run": 1}
+    r = await pattern_lock._config_unit(
+        {"configs": [{"name": "full", "settings": {"x": 1}}]}, ["x"], 1, unit, {}, "b9"
+    )
+    assert r == {
+        "error": "configs refused: full: AAAAAAAAAAAA's build has no setting 'x' (build b9)"
+    }

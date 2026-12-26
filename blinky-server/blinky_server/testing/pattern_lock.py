@@ -49,6 +49,23 @@ captures stay in the server's data dir (``test-raw/<job id>/``, kept a month).
 **The variant is checked.** After each session's setup the job reads ``plVariant`` from every
 chip's ``json info``; a chip that doesn't report the requested variant (firmware without the
 signal, or a refused command) ends the job with an error rather than measuring K four times.
+
+**Configs** (coupled rhythm plan part C: the full system and its leave-one-outs). Instead of
+``variants``, a job may give ``configs``: [{name, settings: {setting: value}}], one row each, the
+settings sent as ``set <name> <value>`` after the session's ``restore_runtime_settings``, as the
+variant is. Only the firmware's runtime settings of the audio pipeline are allowed: the request
+refuses a name that isn't a registry name, or that names the device, networking, the bootloader or
+flash (``refused_setting``), and each config unit first reads every chip's registry (``json
+settings``, just after ``restore_runtime_settings``: its values are the defaults) and refuses a
+name the build doesn't know, one outside SETTING_CATEGORIES, a value of the wrong type or outside
+the setting's range (the firmware would clamp it silently). The job never sends ``save``: a
+``set`` changes RAM only. After the setup every chip's ``get <name>`` must read back the value
+(sent again, then the unit fails), and after the run's ``restore_runtime_settings`` the default
+(sent again, then the job fails: a setting left over would change the next row). Each config
+row's entry carries its drum score (``drumF``) and detection latency per chip, and the result's
+``rows`` the same per config over its runs. The config's name is in the unit, the raw captures'
+file names (``<track>-<n>-<config>-<chip>.json``), the asset's (``NNN-<track>-<config>-rR``)
+and the bundle's meta (``config``, ``settings``).
 """
 
 from __future__ import annotations
@@ -57,7 +74,9 @@ import asyncio
 import gzip
 import json
 import logging
+import math
 import re
+import statistics
 import subprocess
 import tempfile
 import time
@@ -68,7 +87,7 @@ from dbos import DBOS
 
 from ..paths import data_dir, firmware_dir
 from ..work import durable, jobs
-from . import box_mode
+from . import box_mode, detection_latency
 from .tracks import discover_tracks, load_track_manifest
 from .workflows import _connected, _fleet, reserve, session, track_seconds, validation_run
 
@@ -99,6 +118,117 @@ RELEASE_REPO = "Jdubz/blinky_time"
 SCHEMA = "chip-pattern-lock/1"
 GH_TIMEOUT_S = 300
 
+# -- configs -------------------------------------------------------------------------------------
+# A config's name: in file and asset names, so a safe set of characters.
+CONFIG_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$")
+MAX_CONFIGS = 32
+MAX_CONFIG_SETTINGS = 16
+# A registry setting's name (SettingsRegistry::handleCommand copies at most 31 characters).
+SETTING_NAME = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
+# The registry categories a config may set: the audio pipeline's (blinky-firmware
+# SerialConsole::registerSettings). The generators' visuals change nothing measured here; a new
+# category is refused until it is added.
+SETTING_CATEGORIES = frozenset({"audio", "tracker", "slots"})
+# Never set, whatever a build's registry says: the device and its identity, networking, the
+# bootloader, flash and the LEDs. Prefixes, and words anywhere in the name. No registry setting
+# of 2026-12-26 matches (the slot cache's ``slotsaveconf`` is a confidence, not a save).
+REFUSED_PREFIXES = (
+    "device", "id", "name", "ble", "bt", "wifi", "net", "mac", "ip", "ota", "boot", "dfu",
+    "save", "flash", "persist", "led", "bright", "serial", "usb", "config", "wipe", "reset",
+)  # fmt: skip
+REFUSED_WORDS = (
+    "wifi", "ssid", "bluetooth", "bootloader", "password", "passwd", "secret", "token",
+    "identity", "deviceid", "firmware",
+)  # fmt: skip
+INT_TYPES = frozenset({"uint8", "int8", "uint16", "uint32"})
+SETTING_APPLY_TRIES = 3  # reads of ``get``, the set sent again before each one after the first
+SETTING_POLL_S = 0.5
+# The registry prints a float to 3 decimals (SettingsRegistry::printSettingValue).
+FLOAT_READ_TOL = 0.0005 + 1e-6
+
+
+def refused_setting(name: str) -> str | None:
+    """Why a config may never set ``name`` (the request's check, before any chip is asked), or
+    None."""
+    if not SETTING_NAME.match(name):
+        return f"{name!r} is not a registry setting's name ({SETTING_NAME.pattern})"
+    if name.startswith(REFUSED_PREFIXES) or any(w in name for w in REFUSED_WORDS):
+        return f"{name!r} may name the device, networking, the bootloader, flash or the LEDs"
+    return None
+
+
+def setting_value(v: Any) -> str:
+    """A value as ``set`` takes it: a bool 1/0 (SettingsRegistry::parseBool), an int as is, a
+    float with up to 6 decimals."""
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, int):
+        return str(v)
+    return f"{float(v):.6f}".rstrip("0").rstrip(".") or "0"
+
+
+def check_value(v: Any) -> str | None:
+    """Why a value can't be sent (the request's check), or None."""
+    if isinstance(v, int):  # a bool too
+        return None
+    if not isinstance(v, float) or not math.isfinite(v):
+        return f"{v!r} is not a finite number or a bool"
+    if abs(float(setting_value(v)) - v) > 1e-12 * max(1.0, abs(v)):
+        return f"{v!r} has more than 6 decimals"
+    return None
+
+
+def fits(entry: dict[str, Any], v: Any) -> str | None:
+    """Why ``v`` doesn't fit a registry entry (``json settings``: type, min, max), or None. The
+    firmware clamps an out-of-range value silently, so it is refused here."""
+    t = entry.get("type")
+    if t == "bool":
+        if isinstance(v, bool) or v in (0, 1):
+            return None
+        return f"{v!r} is not a bool"
+    if t in INT_TYPES:
+        if isinstance(v, bool) or not isinstance(v, int):
+            return f"{v!r} is not an integer ({t})"
+    elif t == "float":
+        if isinstance(v, bool):
+            return f"{v!r} is not a number (float)"
+    else:
+        return f"unknown type {t!r}"
+    lo, hi = entry.get("min"), entry.get("max")
+    if not isinstance(lo, int | float) or not isinstance(hi, int | float):
+        return f"no range ({lo!r}, {hi!r})"
+    if not lo <= v <= hi:
+        return f"{v!r} is outside {lo:g}..{hi:g}"
+    return None
+
+
+def read_value(reply: str, name: str) -> float | None:
+    """``get <name>``'s value (``name = v  [cat]``), a bool as 1/0; None when unreadable."""
+    m = re.search(rf"^{re.escape(name)}\s*=\s*(\S+)", reply, re.M)
+    if not m:
+        return None
+    word = m.group(1).lower()
+    if word in ("on", "true"):
+        return 1.0
+    if word in ("off", "false"):
+        return 0.0
+    try:
+        return float(word)
+    except ValueError:
+        return None
+
+
+def same_value(got: float | None, want: Any) -> bool:
+    if got is None:
+        return False
+    w = float(want)
+    tol = FLOAT_READ_TOL if not isinstance(want, bool | int) else 1e-9
+    return abs(got - w) <= tol
+
+
+def config_sets(settings: dict[str, Any]) -> list[str]:
+    return [f"set {k} {setting_value(v)}" for k, v in settings.items()]
+
 
 def complete_reviews(track_dir: str) -> list[str]:
     """The tracks whose human drum review is complete (``drums_human/<track>.drums.json`` with
@@ -120,9 +250,16 @@ def run_window(duration_s: float, seek_s: float, min_s: float = MIN_SECONDS) -> 
     return start, float(duration_s) - start
 
 
-def rows(variants: list[int], mem_biases: list[int] | None = None) -> list[dict[str, Any]]:
+def rows(
+    variants: list[int],
+    mem_biases: list[int] | None = None,
+    configs: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """What one unit runs: {variant}, and for K_mem one row per bias ({variant, mem_bias}), in
-    the variants' order (K_mem's rows where K_mem is listed). No biases: K_mem at the default."""
+    the variants' order (K_mem's rows where K_mem is listed). No biases: K_mem at the default.
+    With ``configs`` (the variants then unused): one row per config, {config, settings}."""
+    if configs:
+        return [{"config": c["name"], "settings": dict(c["settings"])} for c in configs]
     out: list[dict[str, Any]] = []
     for v in variants:
         if v == MEM_VARIANT:
@@ -133,16 +270,22 @@ def rows(variants: list[int], mem_biases: list[int] | None = None) -> list[dict[
 
 
 def row_name(row: dict[str, Any]) -> str:
-    """A row's label: the variant's name, K_mem's with its bias (K_mem b7)."""
+    """A row's label: the variant's name, K_mem's with its bias (K_mem b7); a config's name."""
+    if "config" in row:
+        return str(row["config"])
     name = VARIANTS.get(row["variant"], str(row["variant"]))
     return f"{name} b{row['mem_bias']}" if "mem_bias" in row else name
 
 
 def unit_order(
-    tracks: list[str], variants: list[int], runs: int, mem_biases: list[int] | None = None
+    tracks: list[str],
+    variants: list[int],
+    runs: int,
+    mem_biases: list[int] | None = None,
+    configs: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Pass-major: every (track, row) once per run, the rows rotated per track (``rows``)."""
-    rs = rows(variants, mem_biases)
+    rs = rows(variants, mem_biases, configs)
     out = []
     for run in range(1, runs + 1):
         for i, t in enumerate(tracks):
@@ -179,7 +322,13 @@ async def plan(req: dict[str, Any]) -> dict[str, Any]:
             "manifest_seek": manifest.get(name, {}).get("seekOffset", 0),
             "track_s": dur,
         }
-    units = unit_order(names, list(req["variants"]), int(req["runs"]), req.get("mem_biases"))
+    units = unit_order(
+        names,
+        list(req.get("variants") or []),
+        int(req["runs"]),
+        req.get("mem_biases"),
+        req.get("configs"),
+    )
     return {"devices": devices, "tracks": tracks, "units": units}
 
 
@@ -396,6 +545,162 @@ async def restore(device_ids: list[str]) -> dict[str, int | None]:
     return clip
 
 
+@durable.step
+async def check_settings(device_ids: list[str], configs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Every config against every chip's registry, on the build the unit measures: each chip is
+    reset (``restore_runtime_settings``) and its ``json settings`` read, so the values read are
+    the defaults. {defaults: {chip: {setting: value}}} for every setting a config names, or
+    {error}: a name the build doesn't know, one outside SETTING_CATEGORIES, or a value of the
+    wrong type or outside the setting's range, on any chip."""
+    from ..device.protocol import json_object_from
+
+    names = sorted({k for c in configs for k in c["settings"]})
+    defaults: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+    for d in await _connected(device_ids):
+        short = d.id[:12]
+        try:
+            await d.protocol.send_command("restore_runtime_settings")
+            got, _ = json_object_from(await d.protocol.send_command("json settings"), "settings")
+            reg = {e.get("name"): e for e in got["settings"] if isinstance(e, dict)}
+        except (TimeoutError, ConnectionError, ValueError, TypeError) as e:
+            return {"error": f"{short}: json settings failed: {e}"}
+        if not reg:
+            return {"error": f"{short}: json settings unreadable (no registry)"}
+        defaults[short] = {}
+        for c in configs:
+            for k, v in c["settings"].items():
+                ent = reg.get(k)
+                if ent is None:
+                    errors.append(f"{c['name']}: {short}'s build has no setting {k!r}")
+                    continue
+                if ent.get("cat") not in SETTING_CATEGORIES:
+                    errors.append(
+                        f"{c['name']}: {k!r} is in category {ent.get('cat')!r}, not one of "
+                        f"{sorted(SETTING_CATEGORIES)}"
+                    )
+                    continue
+                why = fits(ent, v)
+                if why:
+                    errors.append(f"{c['name']}: {k} {why} on {short}")
+        for k in names:
+            if k in reg:
+                defaults[short][k] = reg[k].get("value")
+    if errors:
+        return {"error": "configs refused: " + "; ".join(dict.fromkeys(errors))}
+    return {"defaults": defaults}
+
+
+async def _read_back(d: Any, want: dict[str, Any], resend: list[str]) -> dict[str, Any]:
+    """Each setting's ``get`` on one chip until all read ``want`` (SETTING_APPLY_TRIES reads,
+    ``resend`` sent before each read after the first). {setting: value read} of those still
+    off ({} when all read back), and the sends made again."""
+    off: dict[str, Any] = {}
+    for i in range(SETTING_APPLY_TRIES):
+        if i:
+            for c in resend:
+                try:
+                    await d.protocol.send_command(c)
+                except (TimeoutError, ConnectionError) as e:
+                    log.warning("pattern lock: %s on %s failed: %s", c, d.id[:12], e)
+            await asyncio.sleep(SETTING_POLL_S)
+        off = {}
+        for k, v in want.items():
+            try:
+                got = read_value(str(await d.protocol.send_command(f"get {k}")), k)
+            except (TimeoutError, ConnectionError) as e:
+                log.warning("pattern lock: get %s on %s failed: %s", k, d.id[:12], e)
+                got = None
+            if not same_value(got, v):
+                off[k] = got
+        if not off:
+            return {"off": {}, "resent": i}
+        log.warning("pattern lock: %s reads %s, not %s", d.id[:12], off, want)
+    return {"off": off, "resent": SETTING_APPLY_TRIES - 1}
+
+
+@durable.step
+async def applied(device_ids: list[str], settings: dict[str, Any]) -> dict[str, Any]:
+    """After the session's sets: every chip's ``get`` reads each setting back (the sets sent
+    again, SETTING_APPLY_TRIES reads), and its clipped mic samples since boot (``clip``). {ok,
+    off: {chip: {setting: read}}, retries: {chip: sends made again}, clip}."""
+    from ..device.protocol import json_object_from
+
+    clip: dict[str, int | None] = {}
+    off: dict[str, dict[str, Any]] = {}
+    retries: dict[str, int] = {}
+    for d in await _connected(device_ids):
+        short = d.id[:12]
+        r = await _read_back(d, settings, config_sets(settings))
+        if r["off"]:
+            off[short] = r["off"]
+        if r["resent"]:
+            retries[short] = r["resent"]
+        try:
+            info, _ = json_object_from(await d.protocol.send_command("json info"), "version")
+            clip[short] = info.get("clipSamples")
+        except (ValueError, TimeoutError, ConnectionError) as e:
+            log.warning("pattern lock: json info on %s failed: %s", short, e)
+            clip[short] = None
+    return {"ok": not off, "off": off, "retries": retries, "clip": clip}
+
+
+@durable.step
+async def restored(device_ids: list[str], defaults: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """After the run's ``restore_runtime_settings``: every chip's ``get`` reads each setting the
+    config set at its default (``check_settings``), ``restore_runtime_settings`` sent again
+    otherwise. {ok, off: {chip: {setting: read}}}."""
+    off: dict[str, dict[str, Any]] = {}
+    for d in await _connected(device_ids):
+        short = d.id[:12]
+        want = {k: v for k, v in (defaults.get(short) or {}).items() if v is not None}
+        r = await _read_back(d, want, ["restore_runtime_settings"])
+        if r["off"]:
+            off[short] = r["off"]
+    return {"ok": not off, "off": off}
+
+
+def row_scores(result: dict[str, Any] | None) -> dict[str, Any]:
+    """Per chip, a run's drum F and detection latency (the C++ scorer's drum score:
+    ``detection_latency.run_offset``)."""
+    out: dict[str, Any] = {}
+    for short, s in sorted(((result or {}).get("scores") or {}).items()):
+        drums = (s or {}).get("drums")
+        out[short] = {
+            "drumF": (drums or {}).get("drumF"),
+            "detection_latency": detection_latency.run_offset(drums),
+        }
+    return out
+
+
+def config_summary(units: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per config and chip, over its runs: the mean drum F and every run's, and the detection
+    latency (the median offset of the runs that count, detection_latency.summarize's rule)."""
+    out: dict[str, Any] = {}
+    for u in units:
+        if "config" not in u:
+            continue
+        row = out.setdefault(u["config"], {"settings": u["settings"], "runs": 0, "chips": {}})
+        row["runs"] += 1
+        for short, sc in (u.get("scores") or {}).items():
+            chip = row["chips"].setdefault(short, {"drumF": [], "latency": []})
+            chip["drumF"].append(sc.get("drumF"))
+            chip["latency"].append(
+                {"track": u["track"], "run": u["run"], **sc["detection_latency"]}
+            )
+    for row in out.values():
+        for chip in row["chips"].values():
+            fs = [f for f in chip["drumF"] if isinstance(f, int | float)]
+            chip["drumF_mean"] = round(statistics.fmean(fs), 4) if fs else None
+            counted = [x["offset_ms"] for x in chip["latency"] if x["counted"]]
+            chip["detection_latency"] = {
+                "median_ms": round(statistics.median(counted), 1) if counted else None,
+                "counted": len(counted),
+                "runs": chip.pop("latency"),
+            }
+    return out
+
+
 def _platforms(device_ids: list[str]) -> dict[str, str]:
     """Chip id -> its public name: its platform, numbered when two share one."""
     fleet = _fleet()
@@ -437,6 +742,8 @@ def release_tag(job_id: str) -> str:
 
 def asset_name(n: int, unit: dict[str, Any]) -> str:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", unit["track"])
+    if "config" in unit:
+        return f"{n:03d}-{safe}-{unit['config']}-r{unit['run']}.json.gz"
     b = f"b{unit['mem_bias']}" if "mem_bias" in unit else ""
     return f"{n:03d}-{safe}-v{unit['variant']}{b}-r{unit['run']}.json.gz"
 
@@ -566,13 +873,19 @@ def _meta(
     req: dict[str, Any], p: dict[str, Any], unit: dict[str, Any], version: str | None
 ) -> dict[str, Any]:
     t = p["tracks"][unit["track"]]
+    if "config" in unit:
+        row: dict[str, Any] = {"config": unit["config"], "settings": unit["settings"]}
+    else:
+        row = {
+            "variant_name": VARIANTS.get(unit["variant"]),
+            **({"mem_bias": unit["mem_bias"]} if "mem_bias" in unit else {}),
+        }
     return {
         "job": str(DBOS.workflow_id),
         "sha": req["sha"],
         "version": version,
         "unit": unit,
-        "variant_name": VARIANTS.get(unit["variant"]),
-        **({"mem_bias": unit["mem_bias"]} if "mem_bias" in unit else {}),
+        **row,
         "seek_s": t["seek"],
         "manifest_seek_s": t["manifest_seek"],
         "duration_ms": t["duration_ms"],
@@ -616,6 +929,8 @@ async def _unit(
                 return {"error": fw["error"]}
             version = fw["version"]
             track = p["tracks"][unit["track"]]
+            if "config" in unit:
+                return await _config_unit(req, devices, n, unit, track, version)
             bias = unit.get("mem_bias")
             sets = [f"set plvariant {unit['variant']}"]
             if bias is not None:
@@ -653,11 +968,64 @@ async def _unit(
     }
 
 
+async def _config_unit(
+    req: dict[str, Any],
+    devices: list[str],
+    n: int,
+    unit: dict[str, Any],
+    track: dict[str, Any],
+    version: str | None,
+) -> dict[str, Any]:
+    """``_unit``'s body for a config row (inside its reserve, on the build of ``sha``): every
+    config checked against the chips' registry, the session with the row's sets, each read back
+    (and a ``plvariant`` in ``json info``, ``variant``), the run, then the defaults read back
+    after the restore. {version, result, ...} or {error}."""
+    chk = await check_settings(devices, req["configs"])
+    if "error" in chk:
+        return {"error": f"{chk['error']} (build {version})"}
+    settings = unit["settings"]
+    sets = config_sets(settings)
+    result: dict[str, Any] | None = None
+    async with session(devices, sets, reserved=True, purpose="the pattern lock measurement"):
+        a = await applied(devices, settings)
+        if a["ok"] and "plvariant" in settings:
+            # The registry holds the set at once; the signal applies it at its next cycle
+            # report: waited for in ``json info``, as for a variant row.
+            v = await variant(devices, int(settings["plvariant"]), settings.get("plmembias"))
+            if not v["ok"]:
+                a = {**a, "ok": False, "off": {"json info": v["got"]}}
+        if a["ok"]:
+            # The config's name in the raw capture's file name (test-raw/<job>/
+            # <track>-<n>-<config>-<chip>.json): n is the unit's, as for a variant row.
+            result = await validation_run(
+                devices, track, n, track["duration_ms"], 0.0, True, unit["config"]
+            )
+    clip = clipped(a.get("clip") or {}, await restore(devices) or {})
+    defaults = {
+        k: {s: v for s, v in d.items() if s in settings} for k, d in chk["defaults"].items()
+    }
+    back = await restored(devices, defaults)
+    if not a["ok"]:
+        return {"error": f"{unit['config']}: settings read back {a['off']} after {sets}"}
+    if not back["ok"]:
+        return {
+            "error": f"{unit['config']}: not back at the defaults after restore_runtime_settings: "
+            f"{back['off']} (want {defaults})"
+        }
+    return {
+        "version": version,
+        "result": result,
+        **({"setting_retries": a["retries"]} if a["retries"] else {}),
+        "clipped": clip,
+    }
+
+
 @durable.workflow("test.pattern-lock")
 async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
     """req: sha, source (staging, the default, or gh_dev_build), device_ids, track_dir, track_names (None: every complete review), variants,
-    mem_biases (K_mem's biases, one row each; None: the default), runs, min_s, publish (True;
-    False keeps the captures on the box only)."""
+    mem_biases (K_mem's biases, one row each; None: the default), or configs ([{name,
+    settings}], one row each, instead of the variants), runs, min_s, publish (True; False keeps
+    the captures on the box only)."""
     p = await plan(req)
     if "error" in p:
         return {"status": "error", "message": p["error"]}
@@ -684,6 +1052,10 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
             "clipped": r.get("clipped") or {},
             "raw": sorted(((result or {}).get("raw_capture_path") or {}).values()),
         }
+        if "config" in unit:
+            if r.get("setting_retries"):
+                entry["setting_retries"] = r["setting_retries"]
+            entry["scores"] = row_scores(result)
         if req.get("publish", True):
             meta = {**_meta(req, p, unit, version), "clipped": entry["clipped"]}
             entry["publish"] = await publish(job_id, n, meta, result)
@@ -695,5 +1067,7 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
         "units": done,
         "release": f"{RELEASE_REPO} {release_tag(job_id)}" if req.get("publish", True) else None,
     }
+    if req.get("configs"):
+        out["rows"] = config_summary(done)
     jobs.report(100, "done")
     return out

@@ -223,9 +223,12 @@ def track_seconds(track: dict[str, Any]) -> float:
     return audio_seconds(track["audio_file"])
 
 
-def _raw_path(track: str, run: int, device: str) -> Path:
-    """Where a run's raw capture goes (rule 4: bulk data is a file, not a step result)."""
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{track}-{run}-{device}")
+def _raw_path(track: str, run: int, device: str, label: str | None = None) -> Path:
+    """Where a run's raw capture goes (rule 4: bulk data is a file, not a step result):
+    ``<track>-<run>-<device>.json``, or with ``label`` (a pattern lock config's name)
+    ``<track>-<run>-<label>-<device>.json``."""
+    parts = [track, str(run), *([label] if label else []), device]
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", "-".join(parts))
     d = data_dir() / "test-raw" / str(DBOS.workflow_id)
     d.mkdir(parents=True, exist_ok=True)
     return d / f"{safe}.json"
@@ -284,8 +287,10 @@ async def validation_run(
     duration_ms: float,
     settle_ms: float,
     persist_raw: bool,
+    label: str | None = None,
 ) -> dict[str, Any] | None:
-    """One run of one track on every device. None when playback failed (the run is skipped)."""
+    """One run of one track on every device. None when playback failed (the run is skipped).
+    ``label``: in the raw captures' file names (``_raw_path``)."""
     if run > 1:
         await asyncio.sleep(INTER_RUN_GAP_S)
     devices, playback, recordings = await _play(device_ids, track, duration_ms)
@@ -305,7 +310,7 @@ async def validation_run(
         # blinky-corpus run_scoring.h.
         scores[device.id[:12]] = _score(data, playback, track, duration_ms, device.platform)
         if persist_raw:
-            path = _raw_path(track["name"], run, device.id[:12])
+            path = _raw_path(track["name"], run, device.id[:12], label)
             capture = _serialize_raw_capture(
                 data,
                 playback.audio_start_time_ms,
