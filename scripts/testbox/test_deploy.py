@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 import time
@@ -632,6 +633,44 @@ def test_the_slot_builds_the_cpp_scorer_when_the_corpus_pin_moves(
     _git(dev, "commit", "-qam", "corpus without a scorer")
     with pytest.raises(RuntimeError, match="runs the C\\+\\+ scorer but"):
         deploy.prepare(slot, _git(dev, "rev-parse", "HEAD"))
+
+
+def test_every_pass_builds_the_live_slots_scorer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deploy that brings the scorer runs the old deploy.py, which doesn't build it: the next
+    pass (the new deploy.py) builds it for the live slot, once, and a failure is logged, not
+    raised."""
+    slot = tmp_path / "slot"
+    (slot / deploy.SCORER_SRC).parent.mkdir(parents=True)
+    (slot / deploy.SCORER_SRC).write_text("int main() {}\n")
+    (slot / deploy.MARKER).write_text(json.dumps({"pyproject": "p", "console": "c"}) + "\n")
+    built: list[str] = []
+    logged: list[str] = []
+    fail = {"g++": False}
+
+    def run(*cmd: str, **kw: Any) -> str:
+        if cmd[:2] == ("git", "rev-parse"):
+            return "head\n" if cmd[2] == "HEAD" else "pin1\n"
+        if cmd[0] == "g++":
+            if fail["g++"]:
+                raise RuntimeError("g++ -> 1: no space left")
+            built.append(cmd[-1])
+            Path(cmd[-1]).write_text("binary")
+        return ""
+
+    monkeypatch.setattr(deploy, "run", run)
+    monkeypatch.setattr(deploy, "log", logged.append)
+    deploy.reconcile_scorer(slot)
+    assert len(built) == 1 and (slot / deploy.SCORER_BIN).read_text() == "binary"
+    marker = json.loads((slot / deploy.MARKER).read_text())
+    assert marker == {"pyproject": "p", "console": "c", "scorer": "pin1"}
+    deploy.reconcile_scorer(slot)  # built from this pin: nothing to do
+    assert len(built) == 1
+    (slot / deploy.SCORER_BIN).unlink()
+    fail["g++"] = True
+    deploy.reconcile_scorer(slot)  # logged, never raised
+    assert logged[-1].startswith("ERROR: building slot's C++ scorer failed"), logged
 
 
 def test_the_server_unit_signals_only_the_server_on_stop() -> None:

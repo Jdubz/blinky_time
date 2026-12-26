@@ -555,6 +555,24 @@ def build_scorer(slot: Path, sha: str, have: str | None) -> str | None:
     return pin
 
 
+def reconcile_scorer(slot: Path) -> None:
+    """build_scorer for the live slot, every pass. The deploy that brings the C++ scorer runs the
+    previous deploy.py, which never builds it, and every later pass stops early (the target is
+    deployed), so without this the server would run with no scorer until the next server commit.
+    A failed build is an ERROR, retried next pass, never raised: the pass must still deploy a
+    commit that fixes it. Until then every run fails loudly in scorer.binary()."""
+    marker = slot / MARKER
+    have = json.loads(marker.read_text()) if marker.exists() else {}
+    try:
+        sha = run("git", "rev-parse", "HEAD", cwd=slot).strip()
+        pin = build_scorer(slot, sha, have.get("scorer"))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        log(f"ERROR: building {slot.name}'s C++ scorer failed (retried next pass): {e}")
+        return
+    if pin and have.get("scorer") != pin:
+        marker.write_text(json.dumps({**have, "scorer": pin}) + "\n")
+
+
 def prepare(slot: Path, sha: str) -> None:
     """Make `slot` a ready tree at `sha`: venv, console and C++ scorer built from it."""
     if not (slot / ".git").exists():
@@ -635,6 +653,7 @@ def deploy_once(dry_run: bool = False) -> int:
         # Every pass, like the units: the deploy that brings this code runs the previous
         # deploy.py, which has no Alloy step, and a failed reload must be retried.
         reconcile_alloy_config(live)
+        reconcile_scorer(live)  # the same: the deploy that brings it runs the old deploy.py
         retire_legacy_slots(live)
     seen = (current, state.get("deployable"))
     if not dry_run and target in seen:
