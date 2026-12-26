@@ -247,6 +247,8 @@ def test_a_schema_bump_retires_unfinished_workflows_loudly(tmp_path: Path) -> No
         "hardware-checks-s3",
         # The box's pattern lock measurement: a run per unit, each published.
         "pattern-lock",
+        # Its configs (coupled rhythm plan part C): a row per config, each set and read back.
+        "pattern-lock-configs",
         "capture-pcm",  # the chips' mics, a WAV per track and chip
     ],
 )
@@ -318,6 +320,27 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
                 "units": [
                     (u["track"], u["variant"], u["run"], u["played"], u["publish"].get("asset"))
                     for u in res["units"]
+                ],
+            }
+        if workflow == "pattern-lock-configs":  # each config row once, named everywhere
+            assert res["status"] == "ok", res
+            units = res["units"]
+            assert {u["config"] for u in units} == {"full", "no-vv"}, units
+            for u in units:
+                assert "variant" not in u and u["publish"]["asset"].count(u["config"]) == 1, u
+                assert all(f"-{u['config']}-" in Path(r).name for r in u["raw"]), u["raw"]
+                assert set(u["scores"]) == {"dev-a", "dev-b"}, u
+                assert all(sc["drumF"] == 0.5 for sc in u["scores"].values()), u
+            rows = res["rows"]
+            assert set(rows) == {"full", "no-vv"} and rows["full"]["runs"] == 3, rows
+            chip = rows["full"]["chips"]["dev-a"]
+            assert chip["drumF_mean"] == 0.5 and chip["detection_latency"]["counted"] == 0, chip
+            res = {
+                "version": res["version"],
+                "rows": rows,
+                "units": [
+                    (u["track"], u["config"], u["run"], u["played"], u["publish"].get("asset"))
+                    for u in units
                 ],
             }
         if workflow == "capture-pcm":  # each track once, its files written; the job id differs
