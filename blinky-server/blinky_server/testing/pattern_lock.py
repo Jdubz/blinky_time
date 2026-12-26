@@ -66,6 +66,15 @@ row's entry carries its drum score (``drumF``) and detection latency per chip, a
 ``rows`` the same per config over its runs. The config's name is in the unit, the raw captures'
 file names (``<track>-<n>-<config>-<chip>.json``), the asset's (``NNN-<track>-<config>-rR``)
 and the bundle's meta (``config``, ``settings``).
+
+**The shadow record** (``shadow``: blinky-firmware's plan 5.3h, Part C's infrastructure). Each
+session also sends ``set plshadow 1`` (runtime only: the restore after the run clears it), and the
+check reads ``plShadow`` 1 beside the variant. The chips then stream, beside each cycle record
+(plr), its shadow (pls: every expert's prediction and the lock's target events), and the raw
+captures carry it as they carry every "m" field; blinky-firmware's ``chip_pl --shadow`` replays it.
+A firmware without the setting reports no plShadow and fails the unit. On config rows
+``plshadow: true`` joins each config's settings (``shadowed``), checked, read back and restored as
+they are.
 """
 
 from __future__ import annotations
@@ -250,6 +259,17 @@ def run_window(duration_s: float, seek_s: float, min_s: float = MIN_SECONDS) -> 
     return start, float(duration_s) - start
 
 
+def shadowed(configs: list[dict[str, Any]] | None, shadow: bool) -> list[dict[str, Any]] | None:
+    """The configs with ``plshadow: 1`` in each one's settings when the job asks for the shadow
+    record (a config's own plshadow kept): set, read back and restored like the rest."""
+    if not configs or not shadow:
+        return configs
+    return [
+        {**c, "settings": {**c["settings"], "plshadow": c["settings"].get("plshadow", True)}}
+        for c in configs
+    ]
+
+
 def rows(
     variants: list[int],
     mem_biases: list[int] | None = None,
@@ -327,7 +347,7 @@ async def plan(req: dict[str, Any]) -> dict[str, Any]:
         list(req.get("variants") or []),
         int(req["runs"]),
         req.get("mem_biases"),
-        req.get("configs"),
+        shadowed(req.get("configs"), bool(req.get("shadow"))),
     )
     return {"devices": devices, "tracks": tracks, "units": units}
 
@@ -452,14 +472,18 @@ VARIANT_RESENDS = 2
 
 
 @durable.step
-async def variant(device_ids: list[str], want: int, bias: int | None = None) -> dict[str, Any]:
+async def variant(
+    device_ids: list[str], want: int, bias: int | None = None, shadow: bool = False
+) -> dict[str, Any]:
     """Every chip's ``plVariant`` from ``json info``: {chip: variant or None}, ``ok``, and
     ``retries``: for each chip not on ``want`` at the first read, what it reported at each set
     sent again (VARIANT_RESENDS, the first at once, the next halfway through VARIANT_APPLY_S). A
     chip still off after VARIANT_APPLY_S of reads fails the unit. ``clip``: each chip's clipped
     mic samples since boot, before the track (``clipped`` takes the growth). With ``bias`` (K_mem)
     a chip's state is [plVariant, plMemBias], both wanted and both sent again (a firmware without
-    plmembias reports no plMemBias, and fails the unit)."""
+    plmembias reports no plMemBias, and fails the unit). With ``shadow`` plShadow 1 joins the
+    state ([plVariant, plMemBias if bias, plShadow]), and ``set plshadow 1`` the sets sent again (a
+    firmware without the shadow record reports no plShadow, and fails the unit)."""
     from ..device.protocol import json_object_from
 
     clip: dict[str, int | None] = {}
@@ -468,15 +492,28 @@ async def variant(device_ids: list[str], want: int, bias: int | None = None) -> 
         try:
             info, _ = json_object_from(await d.protocol.send_command("json info"), "version")
             clip[d.id[:12]] = info.get("clipSamples")
-            if bias is None:
+            if bias is None and not shadow:
                 return info.get("plVariant")
-            return [info.get("plVariant"), info.get("plMemBias")]
+            state = [info.get("plVariant")]
+            if bias is not None:
+                state.append(info.get("plMemBias"))
+            if shadow:
+                state.append(info.get("plShadow"))
+            return state
         except (ValueError, TimeoutError, ConnectionError) as e:
             log.warning("pattern lock: json info on %s failed: %s", d.id[:12], e)
             return None
 
-    goal: Any = want if bias is None else [want, bias]
-    sets = [f"set plvariant {want}"] + ([f"set plmembias {bias}"] if bias is not None else [])
+    goal: Any = (
+        want
+        if bias is None and not shadow
+        else [want, *([bias] if bias is not None else []), *([1] if shadow else [])]
+    )
+    sets = [
+        f"set plvariant {want}",
+        *([f"set plmembias {bias}"] if bias is not None else []),
+        *(["set plshadow 1"] if shadow else []),
+    ]
 
     devices = await _connected(device_ids)
     got: dict[str, Any] = {d.id[:12]: await read(d) for d in devices}
@@ -886,6 +923,7 @@ def _meta(
         "version": version,
         "unit": unit,
         **row,
+        **({"shadow": True} if req.get("shadow") else {}),
         "seek_s": t["seek"],
         "manifest_seek_s": t["manifest_seek"],
         "duration_ms": t["duration_ms"],
@@ -932,13 +970,16 @@ async def _unit(
             if "config" in unit:
                 return await _config_unit(req, devices, n, unit, track, version)
             bias = unit.get("mem_bias")
+            shadow = bool(req.get("shadow"))
             sets = [f"set plvariant {unit['variant']}"]
             if bias is not None:
                 sets.append(f"set plmembias {bias}")
+            if shadow:
+                sets.append("set plshadow 1")
             async with session(
                 devices, sets, reserved=True, purpose="the pattern lock measurement"
             ):
-                v = await variant(devices, unit["variant"], bias)
+                v = await variant(devices, unit["variant"], bias, shadow)
                 if v["ok"]:
                     # Run number n, the unit's (its asset's NNN): the raw capture's file name
                     # (test-raw/<job>/<track>-<n>-<chip>.json) is then the unit's own, where
@@ -951,6 +992,11 @@ async def _unit(
         finally:
             _recording.discard(job_id)
     if not v["ok"]:
+        if shadow:
+            return {
+                "error": f"{v['got']} after {sets}: does {version} carry the pattern lock's "
+                "shadow record (plshadow)?"
+            }
         if bias is not None:
             return {
                 "error": f"[plVariant, plMemBias] {v['got']} after {sets}: does {version} "
@@ -980,7 +1026,7 @@ async def _config_unit(
     config checked against the chips' registry, the session with the row's sets, each read back
     (and a ``plvariant`` in ``json info``, ``variant``), the run, then the defaults read back
     after the restore. {version, result, ...} or {error}."""
-    chk = await check_settings(devices, req["configs"])
+    chk = await check_settings(devices, shadowed(req["configs"], bool(req.get("shadow"))) or [])
     if "error" in chk:
         return {"error": f"{chk['error']} (build {version})"}
     settings = unit["settings"]
@@ -1025,7 +1071,8 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
     """req: sha, source (staging, the default, or gh_dev_build), device_ids, track_dir, track_names (None: every complete review), variants,
     mem_biases (K_mem's biases, one row each; None: the default), or configs ([{name,
     settings}], one row each, instead of the variants), runs, min_s, publish (True; False keeps
-    the captures on the box only)."""
+    the captures on the box only), shadow (False; True: set plshadow 1, every capture carries the
+    shadow record)."""
     p = await plan(req)
     if "error" in p:
         return {"status": "error", "message": p["error"]}
