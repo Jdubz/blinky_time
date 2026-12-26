@@ -352,6 +352,69 @@ async def test_k_mems_bias_is_checked_and_sent_again(
         assert v["got"]["AAAAAAAAAAAA"] != [6, 0]
 
 
+class _ShadowStateChip:
+    """A chip on K_gate whose plshadow set takes (``has``), or a firmware without the setting
+    (no plShadow in json info)."""
+
+    def __init__(self, has: bool) -> None:
+        self.id, self.has, self.shadow, self.sent = "AAAAAAAAAAAAAAAA", has, 0, []
+        self.protocol = self
+
+    async def send_command(self, cmd: str) -> str:
+        self.sent.append(cmd)
+        if cmd == "set plshadow 1" and self.has:
+            self.shadow = 1
+        if cmd.startswith("set "):
+            return "OK"
+        info: dict[str, Any] = {"version": "b1", "plVariant": 5}
+        if self.has:
+            info["plShadow"] = self.shadow
+        return json.dumps(info)
+
+
+@pytest.mark.parametrize("has", [True, False])
+async def test_the_shadow_record_is_checked_and_sent_again(
+    monkeypatch: pytest.MonkeyPatch, has: bool
+) -> None:
+    """With ``shadow`` the state is [plVariant, plShadow]: a chip not on plShadow 1 is sent the
+    sets again, and a firmware without the setting fails the unit."""
+    chip = _ShadowStateChip(has)
+
+    async def connected(ids: list[str]) -> list[Any]:
+        return [chip]
+
+    async def sleep(s: float) -> None:
+        pass
+
+    monkeypatch.setattr(pattern_lock, "_connected", connected)
+    monkeypatch.setattr(pattern_lock.asyncio, "sleep", sleep)
+    v = await pattern_lock.variant.__wrapped__(["x"], 5, None, True)
+    assert v["ok"] is has
+    assert "set plshadow 1" in chip.sent and "set plvariant 5" in chip.sent
+    assert v["got"]["AAAAAAAAAAAA"] == ([5, 1] if has else [5, None])
+    # without shadow the state stays the plain variant (a job from before the parameter)
+    chip2 = _ShadowStateChip(has)
+    monkeypatch.setattr(pattern_lock, "_connected", lambda ids: _one(chip2))
+    v2 = await pattern_lock.variant.__wrapped__(["x"], 5)
+    assert v2["ok"] and v2["got"]["AAAAAAAAAAAA"] == 5 and chip2.sent == ["json info"]
+
+
+async def _one(chip: Any) -> list[Any]:
+    return [chip]
+
+
+def test_the_meta_says_the_shadow_was_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    monkeypatch.setattr(pattern_lock, "DBOS", types.SimpleNamespace(workflow_id="job-1"))
+    p = {"tracks": {"t": {"seek": 1.0, "manifest_seek": 1.0, "duration_ms": 90000, "track_s": 120.0}},
+         "devices": ["grid"]}  # fmt: skip
+    unit = {"track": "t", "variant": 5, "run": 1}
+    with_shadow = pattern_lock._meta({"sha": "s", "shadow": True}, p, unit, "b1")
+    without = pattern_lock._meta({"sha": "s"}, p, unit, "b1")
+    assert with_shadow["shadow"] is True and "shadow" not in without
+
+
 def test_clipping_is_the_growth_over_the_run_and_unknown_is_not_zero() -> None:
     """A chip whose counter couldn't be read, or went back (a reboot), is None, never "none"."""
     before = {"nrf": 61912, "s3": 5, "gone": 3, "reboot": 900}
@@ -503,7 +566,10 @@ async def test_the_route_submits_with_the_defaults(box: Any) -> None:
     assert name == "pattern_lock"
     assert req["variants"] == [0, 1, 2, 3] and req["runs"] == 2 and req["min_s"] == 90.0
     assert req["publish"] is True and req["device_ids"] == ["grid", "s3"]
-    assert req["source"] == "staging"
+    assert req["source"] == "staging" and "shadow" not in req
+    r = await c.post("/api/test/pattern-lock", json={**body, "variants": [5], "shadow": True})
+    assert r.status_code == 200 and got[-1][1]["shadow"] is True
+    got.pop()
     # K_soft (4) and K_gate (5): the variants are the firmware's, accepted like the rest
     r = await c.post("/api/test/pattern-lock", json={**body, "variants": [3, 4, 5]})
     assert r.status_code == 200 and got[1][1]["variants"] == [3, 4, 5]
@@ -541,6 +607,19 @@ CONFIGS = [
     {"name": "no-vv", "settings": {"plvariant": 5}},
     {"name": "defaults", "settings": {}},  # the firmware's defaults: a row too
 ]
+
+
+def test_the_shadow_record_joins_every_configs_settings() -> None:
+    """With ``shadow`` each config row also sets plshadow (a config's own value kept), so the
+    config path checks it against the registry, reads it back and restores it like the rest."""
+    got = pattern_lock.shadowed([*CONFIGS, {"name": "off", "settings": {"plshadow": False}}], True)
+    assert got is not None
+    assert [c["settings"].get("plshadow") for c in got] == [True, True, True, False]
+    assert got[0]["settings"] == {"plvariant": 5, "verifiervote": 2, "plshadow": True}
+    assert CONFIGS[0]["settings"] == {"plvariant": 5, "verifiervote": 2}  # not changed in place
+    assert pattern_lock.shadowed(CONFIGS, False) is CONFIGS
+    assert pattern_lock.shadowed(None, True) is None
+    assert pattern_lock.config_sets(got[0]["settings"])[-1] == "set plshadow 1"
 
 
 def test_configs_are_rows_rotated_and_named() -> None:

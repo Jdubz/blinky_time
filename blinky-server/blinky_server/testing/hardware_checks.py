@@ -740,6 +740,11 @@ FIELDS.update({k: ("m", k) for k in PL_KEYS})
 SF_KEYS = ("sf",)
 FIELDS.update({k: ("m", k) for k in SF_KEYS})
 FIELDS["plr"] = ("m", "plr")
+# The cycle record's shadow (blinky-firmware's plan 5.3h, Part C's infrastructure; reported only),
+# on the line of its record while the runtime setting plshadow is on (the response phase turns it on
+# on firmware that reports plShadow): [cycle, frame, backQ, pQ, memBias, gate, 6 x (len, "mask"),
+# from, to, dropped, [back, kind, vp, ...]] (PatternLockSignal::writeShadow), checked by _pl_shadows.
+FIELDS["pls"] = ("m", "pls")
 # blinky-firmware's part A ports (2026-12-24, reported only), each checked like KE_KEYS on firmware that
 # streams it: S5 phase synchrony (plan 4.8: sy, the synchrony, and dph, its running signed offset in ms);
 # the onset verifier (vp, the last scored pick's hit score); the hi-hat grid (plan 4.16: tt, the tatum in
@@ -1338,6 +1343,85 @@ def _pl_records(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
                     "late": len(late), "fold_on": fold_on}  # fmt: skip
 
 
+# PatternLockSignal::Shadow: its six experts (K_snare's, K_soft's and K_mem's predictions, then the
+# memories F, S3 and C alone), the report's LATE frames, the events kept, and the variants whose
+# prediction is an expert (the record's own must be it; K_gate and K_q by their gate bits).
+PLS_EXPERTS = 6
+PLS_FIELDS = 6 + 2 * PLS_EXPERTS + 4
+PLS_LATE = 5
+PLS_EVENTS = 32
+_PLS_OWN = {3: 0, 4: 1, 6: 2}  # K_snare, K_soft, K_mem
+_PLS_GATED = {5: 1, 7: 2}  # K_gate, K_q: their gate bit (set: K_soft's)
+
+
+def _pls_ok(v: Any, rec: Any) -> bool:
+    """One shadow beside its record (a well-formed plr): PLS_FIELDS fields, integers where integers
+    go, the record's cycle, frame, backQ and pQ, the predictions' 1-264 bins and the memories'
+    0-264 (_hex_mask), the events' window ending PLS_LATE frames before the report, its events as
+    triples (kind 1-3, vp -1-255), and the record's own bins its variant's expert's."""
+    if not isinstance(v, list) or len(v) != PLS_FIELDS:
+        return False
+
+    def is_int(x: Any) -> bool:
+        return isinstance(x, int) and not isinstance(x, bool)
+
+    ints = [*v[:6], *v[6 : 6 + 2 * PLS_EXPERTS : 2], *v[-4:-1]]
+    if not all(is_int(x) for x in ints):
+        return False
+    cyc, frame, bq, pq, bias, gate = v[:6]
+    lens = v[6 : 6 + 2 * PLS_EXPERTS : 2]
+    masks = v[7 : 7 + 2 * PLS_EXPERTS : 2]
+    _, to, dropped, events = v[-4:]
+    if [cyc, frame, bq, pq] != [rec[0], rec[2], rec[3], rec[4]]:
+        return False
+    if not (0 <= bias <= 16 and 0 <= gate <= 3 and to == frame - PLS_LATE and dropped >= 0):
+        return False
+    if any(
+        n < (1 if e < 3 else 0) or _hex_mask(m, n) is None
+        for e, (n, m) in enumerate(zip(lens, masks, strict=True))
+    ):
+        return False
+    if not isinstance(events, list) or len(events) % 3 or len(events) > 3 * PLS_EVENTS:
+        return False
+    if not all(is_int(x) for x in events):
+        return False
+    if any(
+        not 1 <= k <= 3 or not -1 <= p <= 255
+        for k, p in zip(events[1::3], events[2::3], strict=True)
+    ):
+        return False
+    var = rec[1]
+    own = _PLS_OWN.get(var)
+    if var in _PLS_GATED:
+        own = 1 if gate & _PLS_GATED[var] else 0
+    return own is None or (
+        lens[own] == rec[6] and _hex_mask(masks[own], lens[own]) == _hex_mask(rec[7], rec[6])
+    )
+
+
+def _pl_shadows(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+    """The shadow records (pls) on a capture that carries them: each on a line with a well-formed
+    record and well formed beside it (_pls_ok); once the first has come, one beside every record
+    after it (the shadow follows its record from the report after plshadow was set)."""
+    rows = ctx["rows"]
+    alone = sum(1 for r in rows if r.get("pls") is not None and r.get("plr") is None)
+    pairs = [
+        (r["plr"], r.get("pls")) for r in rows if r.get("plr") is not None and _plr_ok(r["plr"])
+    ]
+    first = next((i for i, (_, s) in enumerate(pairs) if s is not None), len(pairs))
+    shadowed = [(rec, sh) for rec, sh in pairs[first:] if sh is not None]
+    missing = len(pairs) - first - len(shadowed)
+    bad = [sh for rec, sh in shadowed if not _pls_ok(sh, rec)]
+    events = sum(len(sh[-1]) // 3 for _, sh in shadowed if isinstance(sh[-1], list))
+    ok = bool(shadowed) and not alone and not missing and not bad
+    ev = (
+        f"{len(shadowed)} shadow records from cycle record {first + 1} on, {len(bad)} malformed, "
+        f"{missing} records without one, {alone} without their record; {events} events"
+    )
+    return ok, ev, {"shadows": len(shadowed), "first": first, "malformed": bad[:2], "missing": missing,
+                    "alone": alone, "events": events}  # fmt: skip
+
+
 RS_PRESENT = 0.95  # share of the capture's lines carrying every key (null or a value)
 RS_MEASURED = 0.5  # share of the groove's late lines with a value, per key
 
@@ -1396,12 +1480,17 @@ def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         "measured": measured,
         "lp": lp,
     }
-    # the cycle record joins the check on firmware that streams it
+    # the cycle record joins the check on firmware that streams it, its shadow while it is on
     if any(r.get("plr") is not None for r in rows):
         rok, rev, rdet = _pl_records(ctx)
         ok = ok and rok
         ev += f"; {rev}"
         details["records"] = rdet
+    if any(r.get("pls") is not None for r in rows):
+        sok, sev, sdet = _pl_shadows(ctx)
+        ok = ok and sok
+        ev += f"; {sev}"
+        details["shadows"] = sdet
     return ok, ev, details
 
 
@@ -1618,11 +1707,61 @@ def _capture_path() -> Path:
     return d / "response.json"
 
 
+# json info rsStageUs's index of the pattern lock's cycle work (AudioTracker::RS_STAGE_PATTERN_LOCK)
+RS_STAGE_PATTERN_LOCK = 7
+
+
+async def _shadow(device: Any, on: bool) -> bool:
+    """``set plshadow`` on firmware that has the pattern lock's shadow record (json info plShadow):
+    whether the chip has it. The response phase runs with it on, so its stream carries every
+    expert of the lock (pls, checked by _pl_shadows) and the strict rules' window after it covers
+    the extra work."""
+    info = await _info(device)
+    if "plShadow" not in info:
+        return False
+    await _reply(device, f"set plshadow {1 if on else 0}")
+    return True
+
+
+def _pl_stage(info: dict[str, Any]) -> dict[str, Any]:
+    """The pattern lock stage's cost from json info (us: the mean per frame, the longest frame, the
+    code's own; the last closed 5 s window), and the shadow's state."""
+
+    def at(key: str) -> Any:
+        v = info.get(key)
+        return (
+            v[RS_STAGE_PATTERN_LOCK]
+            if isinstance(v, list) and len(v) > RS_STAGE_PATTERN_LOCK
+            else None
+        )
+
+    return {
+        "plShadow": info.get("plShadow"),
+        "plsBytes": info.get("plsBytes"),
+        "us": at("rsStageUs"),
+        "max_us": at("rsStageMaxUs"),
+        "clean_us": at("rsStageCleanUs"),
+    }
+
+
 async def _response(device_ids: list[str]) -> dict[str, Any]:
     t0 = time.monotonic()
     devices = await _chips(device_ids)
     wav = await asyncio.to_thread(stimulus.ensure, "response", data_dir() / "stimuli")
-    cap = await capture(devices, str(wav), stimulus.RESPONSE_S)
+    shadow = dict(
+        zip([d.id for d in devices], await _each(devices, lambda d: _shadow(d, True)), strict=True)
+    )
+    try:
+        cap = await capture(devices, str(wav), stimulus.RESPONSE_S)
+        # with the shadow still on: the pattern lock stage's cost and a strict-rules window
+        after = dict(zip([d.id for d in devices], await _each(devices, _info), strict=True))
+    finally:
+        await _each([d for d in devices if shadow.get(d.id)], lambda d: _shadow(d, False))
+    loop = {
+        i: [strict_rules.window(v, time.time(), "response, plshadow on")]
+        for i, v in after.items()
+        if shadow[i]
+    }
     if not cap.get("played"):
         return {
             "checks": [],
@@ -1635,6 +1774,7 @@ async def _response(device_ids: list[str]) -> dict[str, Any]:
     meta: dict[str, Any] = {}
     for d in devices:
         checks, meta[d.id] = judge_response(d.id, cap)
+        meta[d.id]["pattern_lock_stage"] = _pl_stage(after[d.id])
         out += checks
     return {
         "checks": out,
@@ -1642,6 +1782,7 @@ async def _response(device_ids: list[str]) -> dict[str, Any]:
         "meta": meta,
         "capture": str(path),
         "seconds": round(time.monotonic() - t0, 1),
+        "loop": loop,
     }
 
 

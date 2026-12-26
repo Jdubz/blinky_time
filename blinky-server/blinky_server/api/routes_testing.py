@@ -143,6 +143,12 @@ class PatternLockRequest(BaseModel):
     runs: int = Field(2, ge=1, le=10)
     min_s: float = Field(90.0, ge=10.0, description="A run's least length (s)")
     publish: bool = Field(True, description="Captures to blinky_time's release; CI scores them")
+    shadow: bool = Field(
+        False,
+        description="set plshadow 1 for every run: each capture carries the pattern lock's shadow "
+        "record (pls: every expert's prediction and the lock's events per cycle; blinky-firmware "
+        "plan 5.3h), for its C++ replay (chip_pl --shadow)",
+    )
 
     @model_validator(mode="after")
     def _variants(self) -> PatternLockRequest:
@@ -394,6 +400,8 @@ async def pattern_lock(body: PatternLockRequest) -> dict[str, Any]:
     except deploy_pipeline.DeployError as e:
         raise HTTPException(400, str(e)) from e
     req = {**body.model_dump(), "device_ids": [d.id for d in devices]}
+    if not body.shadow:
+        del req["shadow"]  # the request of before the shadow record, unchanged
     if body.configs is None:
         del req["configs"]  # the request of before configs, unchanged
     else:
