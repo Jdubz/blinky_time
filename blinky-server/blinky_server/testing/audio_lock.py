@@ -29,6 +29,26 @@ _PLAYER = re.compile(r"ffplay|alsa_play\.py")
 UNREADABLE_GRACE_S = 5.0
 
 
+def _boot_id() -> str:
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        return f.read().strip()
+
+
+def _holder_gone(info: dict[str, Any]) -> bool:
+    """The holder is dead: no such process, or the lock is from another boot. /tmp survives a
+    reboot, and after a power cut the server can come back with the very pid its old lock names:
+    it would take itself for the holder and wait for ever. A lock without a boot (another
+    implementation's) is judged by its pid alone."""
+    boot = info.get("boot")
+    if boot is not None and boot != _boot_id():
+        return True
+    try:
+        os.kill(info["pid"], 0)  # Check existence
+    except OSError as e:
+        return e.errno == errno.ESRCH  # EPERM: it exists, owned by another user
+    return False
+
+
 def _read_holder() -> dict[str, Any]:
     """The lock's holder info. FileNotFoundError: no lock. ValueError: a lock file that names
     no holder (empty, partly written, not JSON, no integer pid)."""
@@ -96,6 +116,7 @@ def acquire_audio_lock(device_ids: list[str] | None = None) -> bool:
         fd = os.open(LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         info = {
             "pid": os.getpid(),
+            "boot": _boot_id(),
             "ports": device_ids or [],
             "started": __import__("datetime").datetime.now().isoformat(),
         }
@@ -114,15 +135,10 @@ def acquire_audio_lock(device_ids: list[str] | None = None) -> bool:
                 if _clear_unreadable(e):
                     return acquire_audio_lock(device_ids)
                 return False
-            try:
-                os.kill(info["pid"], 0)  # Check existence
-            except OSError as e:
-                if e.errno == errno.ESRCH:
-                    # No such process — stale lock, remove and retry once
-                    with contextlib.suppress(OSError):
-                        os.unlink(LOCK_PATH)
-                    return acquire_audio_lock(device_ids)
-                # EPERM = process exists but owned by another user — lock is valid
+            if _holder_gone(info):  # stale: remove and retry
+                with contextlib.suppress(OSError):
+                    os.unlink(LOCK_PATH)
+                return acquire_audio_lock(device_ids)
             # Process alive — lock legitimately held
             log.warning(
                 "Audio lock held by PID %d on %s (started %s)",
@@ -156,15 +172,10 @@ def is_audio_locked() -> tuple[bool, dict[str, Any] | None]:
             if _clear_unreadable(e):
                 return False, None
             return True, {"unreadable": str(e)}
-        try:
-            os.kill(info["pid"], 0)
-        except OSError as e:
-            if e.errno == errno.ESRCH:
-                # Stale lock — dead process
-                with contextlib.suppress(OSError):
-                    os.unlink(LOCK_PATH)
-                return False, None
-            # EPERM = process exists, lock is valid
+        if _holder_gone(info):
+            with contextlib.suppress(OSError):
+                os.unlink(LOCK_PATH)
+            return False, None
         return True, info
     except FileNotFoundError:
         return False, None

@@ -1,0 +1,19 @@
+# /etc/systemd/system/blinky-speaker.service: at boot, before blinky-server opens a chip, power-cycle
+# the Pi's USB ports if the USB speaker didn't come up (scripts/testbox/speaker_power.py,
+# docs/TEST_BOX.md "After a power cut"). Installed and enabled by scripts/testbox/deploy.py (and
+# setup.sh); edit the .in file. Don't start it by hand while the server runs: a cycle drops the chips.
+[Unit]
+Description=Bring the test box's USB speaker back after a power cut
+After=local-fs.target systemd-udevd.service
+Before=blinky-server.service
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@USER@
+ExecStart=/usr/bin/python3 @DEPLOY_DIR@/scripts/testbox/speaker_power.py
+TimeoutStartSec=4min
+SyslogIdentifier=blinky-speaker
+
+[Install]
+WantedBy=multi-user.target

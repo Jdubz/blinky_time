@@ -46,6 +46,23 @@ def data_dir() -> Path:
     return _data_dir
 
 
+def write_durable(path: Path, data: str | bytes) -> None:
+    """Write a file that is whole on disk when this returns: a step that records its path must
+    not outlive the file in a power cut (the work store syncs its record at once, while a plain
+    write sits in the page cache for up to 30 s and the file would come back empty)."""
+    tmp = path.with_name(path.name + ".part")
+    with open(tmp, "wb") as f:
+        f.write(data.encode() if isinstance(data, str) else data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)  # the rename too
+    finally:
+        os.close(fd)
+
+
 def firmware_dir() -> Path:
     """Uploaded firmware + metadata. Stable across reboots so a device
     stuck in DFU bootloader can auto-recover even after a power cycle."""

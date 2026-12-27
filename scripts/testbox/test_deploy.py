@@ -380,6 +380,7 @@ def test_a_unit_added_by_a_commit_is_installed_on_the_next_pass(
         "blinky-pr-checks.service",
         "blinky-pr-checks.timer",
         "blinky-boot-report.service",
+        "blinky-speaker.service",
     ]
     assert events == [
         "unit blinky-pr-queue.service",
@@ -387,11 +388,13 @@ def test_a_unit_added_by_a_commit_is_installed_on_the_next_pass(
         "unit blinky-pr-checks.service",
         "unit blinky-pr-checks.timer",
         "unit blinky-boot-report.service",
+        "unit blinky-speaker.service",
         "systemctl daemon-reload",
         "systemctl enable --now blinky-pr-queue.timer",
         "systemctl enable --now blinky-pr-checks.timer",
         # A boot unit is enabled, not started: the link may still be on a slot without it.
         "systemctl enable blinky-boot-report.service",
+        "systemctl enable blinky-speaker.service",
     ]
     assert (units / "blinky-server.service").read_text() == "old\n"
     events.clear()

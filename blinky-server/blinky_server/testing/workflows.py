@@ -22,7 +22,7 @@ from typing import Any
 
 from dbos import DBOS
 
-from ..paths import data_dir
+from ..paths import data_dir, write_durable
 from ..work import durable, jobs
 from . import detection_latency, leds, scorer
 from .audio_lock import acquire_audio_lock, release_audio_lock
@@ -317,7 +317,7 @@ async def validation_run(
                 playback.clock.get(device.id),
                 playback.audio_start(device.platform),
             )
-            path.write_text(json.dumps(capture))
+            await asyncio.to_thread(write_durable, path, json.dumps(capture))
             raw[device.id[:12]] = str(path)
     result: dict[str, Any] = {
         "track": track["name"],

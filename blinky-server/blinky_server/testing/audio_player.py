@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -93,6 +94,18 @@ def audio_path_ms(platform: str | None = None) -> float | None:
     if raw.lower() == "none":
         return None
     return float(raw)
+
+
+def speaker_missing(asoundrc: Path | None = None, proc: Path = Path("/proc/asound")) -> str | None:
+    """The name of the default card ~/.asoundrc picks when the kernel doesn't have it (unplugged,
+    or it didn't come back after a power cut), else None. None too without such a line: a host
+    whose card isn't named has nothing to look for, and play_audio still says when it can't open."""
+    rc = asoundrc or Path.home() / ".asoundrc"
+    try:
+        m = re.search(r"^\s*defaults\.pcm\.!?card\s+(\S+)", rc.read_text(), re.M)
+    except FileNotFoundError:
+        return None
+    return None if m is None or (proc / m.group(1)).exists() else m.group(1)
 
 
 class SpeakerError(RuntimeError):

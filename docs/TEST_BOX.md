@@ -36,7 +36,7 @@ Owner-stated and checked on 2026-11-23. Don't change this section from guesses; 
 | LEDs | An 8x8 WS2812 grid, data from **D10** through the Debug Mate's D10 header pin (a direct trace to the socket in Seeed's netlist). The grid has its own external 5 V supply. No level shifter. |
 | Grid wiring | Data enters at the bottom-right LED (seen from the front); each row runs right to left, rows go bottom to top, no serpentine. Firmware orientation 5, `HORIZONTAL_ROTATED_180` ([blinky-firmware#46](https://github.com/Jdubz/blinky-firmware/pull/46), in stable releases since b230). |
 | Camera | OmniVision OV5647 (Camera Module v1 class) on the Pi's CSI port. Rolling shutter, fixed focus; 640×480 binned at up to 67.5 fps (measured 2026-10-27). Capture and analysis: `scripts/testbox/camera/` (system Python, `python3-picamera2`); the plan and bench numbers: `TEST_BOX_CAMERA_HARNESS_PLAN.md`. |
-| Speaker | JBL Pebbles (USB-powered, USB audio, ALSA card name `Pebbles`), plugged into the Pi directly, not into the switched hub, so a port cycle or hub reset can't cut it mid-run. |
+| Speaker | JBL Pebbles (USB-powered, USB audio, ALSA card name `Pebbles`), plugged into the Pi directly, not into the switched hub, so a port cycle or hub reset can't cut it mid-run. If it doesn't come back after a power cut: "After a power cut". |
 
 Firmware-side details of the chip and grid: blinky-firmware's [HARDWARE.md](https://github.com/Jdubz/blinky-firmware/blob/master/docs/HARDWARE.md).
 
@@ -418,6 +418,17 @@ The box has 8 GB and 2 GB of zram swap, shared by blinky-server and the Claude s
 - **Per-process metrics:** Alloy's process exporter (`alloy/testbox.alloy`, `job="process"`) ships `namedprocess_namegroup_memory_bytes{memtype="resident"|"swapped"}`, `namedprocess_namegroup_cpu_seconds_total` and `namedprocess_namegroup_num_procs` in six groups: `blinky-server`, `audio-player` (ffplay, `alsa_play.py`), `alloy`, `claude` (Claude Code's node processes), `git` (git, gh) and `other`. blinky-server's own `process_resident_memory_bytes` and `python_gc_*` are in `job="blinky-server"`.
 - **Persistent journal:** `journald-persistent.conf`, installed by setup.sh as `/etc/systemd/journald.conf.d/90-blinky-persistent.conf`: `/var/log/journal`, 256 MB at most, synced every 30 s, so a reset keeps the previous boot's log (`journalctl -b -1`).
 - **Boot report:** `blinky-boot-report.service` (`boot_report.py`, a oneshot the deployer installs and enables for the boots after it) logs one line at every boot, in Loki as `{unit="blinky-boot-report.service"} | logfmt`: `kind` is `clean` (the previous boot's journal ends with journald stopping), `watchdog` (it doesn't, and the SoC's reset status `vcgencmd get_rsts` has a watchdog bit), `power-loss` (it doesn't, without one), or `unknown` (no journal of the previous boot). It also gives `rsts`, the device tree's `power_reset`, `vcgencmd get_throttled`, the previous boot's last entry and whether a shutdown began. A clean reboot resets through the watchdog too, so the journal decides "clean". There is no alert on any of this.
+
+## After a power cut
+
+The box comes back by itself and its jobs go on where they were (2026-12-26, after a power cut left the USB speaker off the bus for two hours).
+
+- **The speaker.** After that cut the Pebbles never attached: the kernel logged no connect and no error on its port until it was unplugged and plugged back in. Everything else on USB came back, and the Pi's supply was fine (5 A, no over-current, no undervoltage). `blinky-speaker.service` (`speaker_power.py`) now does the replug in software. At boot, before blinky-server starts, it waits 20 s for the card `~/.asoundrc` names. If it's missing, it cuts the USB power for 10 s, then for 30 s.
+- **All four USB ports lose power together** (the Pi 5 has one switch for them), so the hub and the chips drop off too. That is why it runs only before the server. `speaker_power.py --cycle` runs one cycle on the bench: stop blinky-server first. The log is `journalctl -u blinky-speaker`.
+- **A job waits for the speaker.** A pattern-lock or PCM capture job that finds it missing says so in its progress, looks again every minute, and then plays the interrupted track again. The hardware checks and the staging suite end with a rig error, and their runners try again.
+- **Captures are on disk before their step is recorded** (`paths.write_durable`), so a finished track's file can't come back empty.
+- **The audio lock names its boot.** `/tmp` survives a reboot, and the server can come back with the pid its old lock names.
+- **What this can't do:** the track that was playing is played again from its start. Only a UPS avoids that.
 
 ## Alerts
 

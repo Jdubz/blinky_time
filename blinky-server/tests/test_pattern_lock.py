@@ -131,8 +131,16 @@ def quiet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from blinky_server.api import routes_firmware
 
     monkeypatch.setattr(pattern_lock.jobs, "active", active)
+    monkeypatch.setattr(pattern_lock.audio_player, "speaker_missing", lambda: None)
     monkeypatch.setattr(routes_firmware, "_deploy_active", deploy_active)
     return state
+
+
+async def test_it_waits_for_a_missing_speaker(
+    quiet: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pattern_lock.audio_player, "speaker_missing", lambda: "Pebbles")
+    assert "Pebbles" in str(await pattern_lock._busy())
 
 
 async def test_it_runs_when_the_box_is_free(quiet: dict[str, Any]) -> None:
