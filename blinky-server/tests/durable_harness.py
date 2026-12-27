@@ -37,7 +37,7 @@ from blinky_server.testing import (
     staging,
     workflows,
 )
-from blinky_server.testing.audio_player import PlaybackResult
+from blinky_server.testing.audio_player import PlaybackResult, SpeakerError
 from blinky_server.work import durable
 
 TRACKS = ["alpha", "bravo", "charlie"]
@@ -149,8 +149,28 @@ plays = 0
 setup_drain = False
 
 
+# NO_SPEAKER=N: the speaker is missing until the job has looked for it N times.
+missing_looks = int(os.environ.get("NO_SPEAKER", "0"))
+
+
+def fake_speaker_missing() -> str | None:
+    global missing_looks
+    if missing_looks <= 0:
+        return None
+    missing_looks -= 1
+    effect("no speaker")
+    return "Pebbles"
+
+
+pattern_lock.audio_player.speaker_missing = fake_speaker_missing
+if missing_looks:
+    pattern_lock.YIELD_POLL_S = 0.05
+
+
 async def fake_play(device_ids: list[str], track: dict[str, Any], duration_ms: float) -> Any:
     global plays
+    if missing_looks > 0:  # the resumed unit finds no speaker, as on 2026-12-26
+        raise SpeakerError("the speaker (plughw) can't be opened: [Errno 19] No such device")
     plays += 1
     effect(f"play {track['name']} start")
     if kill == f"crash:{plays}":

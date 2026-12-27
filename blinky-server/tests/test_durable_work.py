@@ -377,6 +377,41 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
     assert plays(cut) == expected
 
 
+@pytest.mark.parametrize("workflow", ["pattern-lock", "pattern-lock-configs", "capture-pcm"])
+def test_a_job_resumed_without_the_speaker_waits_for_it(tmp_path: Path, workflow: str) -> None:
+    """2026-12-26: a power cut mid-track, and the speaker didn't come back with the box. The job
+    resumes inside that unit, waits while the speaker is missing, then plays the same unit and
+    every one after it: nothing skipped, nothing recorded without sound."""
+
+    def run(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "tests.durable_harness", args[0], str(tmp_path), *args[1:]],
+            cwd=SERVER,
+            env={
+                **os.environ,
+                "XDG_DATA_HOME": str(tmp_path / "data"),
+                "WORKFLOW": workflow,
+                **env,
+            },
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+
+    assert run("start", "crash:2").returncode == 9
+    before = plays(tmp_path)
+    r = run("resume", NO_SPEAKER="3")
+    assert r.returncode == 0, r.stderr[-3000:]
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    assert res["status"] == "ok", res
+    done = res.get("units") or res["tracks"]
+    assert len(done) == (3 if workflow == "capture-pcm" else 6), res
+    assert all(u.get("played", True) for u in done), res
+    assert (tmp_path / "effects.log").read_text().count("no speaker") == 3
+    # the unit the cut interrupted is the first one played again
+    assert plays(tmp_path)[len(before)] == before[-1]
+
+
 # Each durable workflow and the test that kills it mid-unit and checks it resumes (#325). A new
 # workflow without an entry here fails CI: durable work is only durable once a restart is shown.
 RESTART_TESTS = {

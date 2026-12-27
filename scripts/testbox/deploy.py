@@ -82,11 +82,13 @@ UNITS = (
     "blinky-pr-checks.timer",
     # One journal line per boot: how the previous boot ended (boot_report.py, "Memory and logs").
     "blinky-boot-report.service",
+    # At boot, before the server: USB power cycled if the speaker is missing.
+    "blinky-speaker.service",
 )
 # Units enabled when first installed, besides the timers (which are also started): the boot
-# report runs at every boot from the next one on. Not started at install: install_units runs
+# report and the speaker check run at every boot from the next one on. Not started at install: install_units runs
 # before the link moves, so ~/blinky-deploy may still be a slot without its script.
-ENABLE_ON_INSTALL = ("blinky-boot-report.service",)
+ENABLE_ON_INSTALL = ("blinky-boot-report.service", "blinky-speaker.service")
 # Alloy (the box's telemetry forwarder to the central LGTM stack): its config ships in the slot and
 # is installed verbatim when it differs, then Alloy reloads (SIGHUP). setup.sh installs Alloy itself
 # and /etc/default/alloy (the push endpoints, from the box's private

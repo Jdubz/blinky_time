@@ -35,7 +35,8 @@ staging.py, pr_queue.py). Before each unit it yields (``turn``): while the box i
 switching to it, while a hardware test, a staging suite, a dev run or a deploy is unfinished, or
 while a runner reports a waiting item that is ready (a built PR or staging head), or any item of
 the staging runner (its quality suite and stable-proposal runs are submittable whenever
-reported), as long as that runner still reports (REPORT_STALE_S). It checks again every
+reported), as long as that runner still reports (REPORT_STALE_S). It also waits while the
+speaker is missing (audio_player.speaker_missing), then goes on where it was. It checks again every
 YIELD_POLL_S, in a durable sleep. The longest a runner's item can wait for this job is the unit
 in flight: one run, at most one track (91-263 s on the 18 reviews of 2026-12-09) plus its setup.
 
@@ -96,7 +97,7 @@ from dbos import DBOS
 
 from ..paths import data_dir, firmware_dir
 from ..work import durable, jobs
-from . import box_mode, detection_latency
+from . import audio_player, box_mode, detection_latency
 from .tracks import discover_tracks, load_track_manifest
 from .workflows import _connected, _fleet, reserve, session, track_seconds, validation_run
 
@@ -120,6 +121,7 @@ MEM_BIAS_DEFAULT = 7
 MEM_BIAS_MAX = 16
 MIN_SECONDS = 90.0  # a run's least length (the fold's ~13 s fill, then the lock's 3 hits)
 YIELD_POLL_S = 60.0  # how often a yielding job looks again
+SPEAKER_TRIES = 3  # a unit's goes at a speaker that is there but won't open, YIELD_POLL_S apart
 REPORT_STALE_S = 10 * 60  # a runner silent this long has stopped (scripts/testbox/staging.py)
 # Unfinished jobs that use the chips: the job waits for each before its next unit.
 BUSY_TEST_KINDS = ("hardware-checks", "staging", "dev-run")
@@ -371,6 +373,9 @@ async def _busy() -> str | None:
             return f"a {kind} job runs"
     if await _deploy_active():
         return "a deploy runs"
+    if card := audio_player.speaker_missing():
+        log.warning("waiting: the speaker (%s) is missing; replug it", card)
+        return f"the speaker ({card}) is missing: replug it"
     return None
 
 
@@ -385,6 +390,17 @@ async def turn(label: str) -> None:
     while (why := await busy()) is not None:
         jobs.report(None, f"yielding before {label}: {why}")
         await DBOS.sleep_async(YIELD_POLL_S)
+
+
+async def speaker_failed(e: audio_player.SpeakerError, tries: int) -> dict[str, Any]:
+    """A unit whose playback found no speaker (a power cut resumes the job inside the unit, past
+    ``turn``): {held}, so the job goes back to its turn, which waits while the card is missing,
+    and does the unit again; {error} once SPEAKER_TRIES goes have failed."""
+    if tries >= SPEAKER_TRIES:
+        return {"error": f"{e} ({tries} tries)"}
+    jobs.report(None, f"{e}; trying again")
+    await DBOS.sleep_async(YIELD_POLL_S)
+    return {"held": True}
 
 
 def _versions(device_ids: list[str]) -> dict[str, str | None]:
@@ -1082,10 +1098,15 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
     done: list[dict[str, Any]] = []
     for n, unit in enumerate(units, 1):
         label = f"{unit['track']} {row_name(unit)} run {unit['run']}"
+        tries = 0
         while True:
             await turn(f"{n}/{len(units)} ({label})")
             jobs.report(100 * (n - 1) // len(units), f"{n}/{len(units)}: {label}")
-            r = await _unit(req, p, n, unit, version)
+            try:
+                r = await _unit(req, p, n, unit, version)
+            except audio_player.SpeakerError as e:
+                tries += 1
+                r = await speaker_failed(e, tries)
             if "held" not in r:
                 break
         if "error" in r:

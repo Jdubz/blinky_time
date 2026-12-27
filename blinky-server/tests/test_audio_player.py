@@ -458,3 +458,13 @@ def test_the_box_is_calibrated_so_runs_are_scored_at_the_measured_lag(
     pb.dac_start_ms = 1170.0
     assert pb.measured_lag_ms() == 170.0 + audio_player.AUDIO_PATH_MS
     assert "note" not in pb.audio_start()
+
+
+def test_the_speaker_is_missing_when_asoundrc_names_a_card_the_kernel_lacks(tmp_path: Path) -> None:
+    rc, proc = tmp_path / ".asoundrc", tmp_path / "asound"
+    proc.mkdir()
+    assert audio_player.speaker_missing(rc, proc) is None  # no .asoundrc: nothing named
+    rc.write_text("defaults.pcm.!card Pebbles\n")
+    assert audio_player.speaker_missing(rc, proc) == "Pebbles"
+    (proc / "Pebbles").mkdir()
+    assert audio_player.speaker_missing(rc, proc) is None

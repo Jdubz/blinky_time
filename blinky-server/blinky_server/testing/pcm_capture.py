@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import io
 import json
 import logging
 import re
@@ -30,10 +31,10 @@ from typing import Any
 
 from dbos import DBOS
 
-from ..paths import data_dir
+from ..paths import data_dir, write_durable
 from ..work import durable, jobs
 from . import pattern_lock
-from .audio_player import play_audio
+from .audio_player import SpeakerError, play_audio
 from .workflows import _connected, reserve
 
 log = logging.getLogger(__name__)
@@ -96,11 +97,13 @@ async def _collect(queue: asyncio.Queue[dict[str, Any] | None], into: Samples) -
 
 def write_wav(path: Path, samples: Samples) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(path), "wb") as w:
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(RATE)
         w.writeframes(bytes(samples.data))
+    write_durable(path, out.getvalue())
 
 
 async def record(devices: list[Any], track: dict[str, Any]) -> dict[str, Any]:
@@ -138,6 +141,8 @@ async def capture(
     names = pattern_lock._platforms([d.id for d in devices])
     try:
         r = await record(devices, track)
+    except SpeakerError:
+        raise  # the job waits for it (pattern_lock.speaker_failed)
     except (RuntimeError, TimeoutError, ConnectionError) as e:
         return {"error": str(e) or type(e).__name__}
     pb = r["playback"]
@@ -149,8 +154,10 @@ async def capture(
         path = data_dir() / "pcm" / str(DBOS.workflow_id) / f"{safe}-{names[dev]}.wav"
         info = {"wav": str(path), **samples.summary()}
         await asyncio.to_thread(write_wav, path, samples)
-        path.with_suffix(".json").write_text(
-            json.dumps({**meta, "track": name, "chip": names[dev], "rate": RATE, **info})
+        await asyncio.to_thread(
+            write_durable,
+            path.with_suffix(".json"),
+            json.dumps({**meta, "track": name, "chip": names[dev], "rate": RATE, **info}),
         )
         if info["error"] or info["lost"]:
             log.warning(
@@ -204,10 +211,15 @@ async def capture_pcm(req: dict[str, Any]) -> dict[str, Any]:
     units = p["units"]
     for n, unit in enumerate(units, 1):
         name = unit["track"]
+        tries = 0
         while True:
             await pattern_lock.turn(f"{n}/{len(units)} ({name})")
             jobs.report(100 * (n - 1) // len(units), f"{n}/{len(units)}: {name}")
-            r = await _track(req, p, name, version)
+            try:
+                r = await _track(req, p, name, version)
+            except SpeakerError as e:
+                tries += 1
+                r = await pattern_lock.speaker_failed(e, tries)
             if "held" not in r:
                 break
         if "error" in r:

@@ -87,3 +87,15 @@ async def test_the_unlock_endpoint_keeps_it_while_a_player_runs(
     got = await routes_testing.force_release_audio_lock()
     assert got["status"] == "warning", got
     assert lock.exists()
+
+
+def test_a_lock_from_another_boot_is_stale_even_with_our_pid(lock: Path) -> None:
+    """After a power cut the server can get the pid its old lock names (/tmp survives)."""
+    old = {"pid": os.getpid(), "ports": [], "boot": "another-boot"}
+    lock.write_text(json.dumps(old))
+    assert audio_lock.is_audio_locked() == (False, None)
+    lock.write_text(json.dumps(old))
+    assert audio_lock.acquire_audio_lock(["dev"])
+    assert json.loads(lock.read_text())["boot"] == audio_lock._boot_id()
+    assert not audio_lock.acquire_audio_lock(["dev"])  # this boot's: held
+    audio_lock.release_audio_lock()
