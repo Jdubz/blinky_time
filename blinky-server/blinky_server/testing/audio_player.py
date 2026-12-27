@@ -3,9 +3,11 @@
 The player (``alsa_play.py``) decodes exactly the segment asked for with ffmpeg and writes it
 to ALSA, and it measures when the first sample reached the DAC from ALSA's own timestamps
 (that module has the method and its sources). ``audio_start_time_ms`` stays the moment the
-player was spawned; ``dac_start_ms`` is the measured start. If that player can't play (no
-libasound, the device won't open), ffplay plays the file as before and the run says the start
-wasn't measured (``start_measure["error"]``), never silently.
+player was spawned; ``dac_start_ms`` is the measured start. If the speaker won't open (unplugged,
+no libasound), ``play_audio`` raises SpeakerError: ffplay would exit 0 with no sound card, and
+the run would record silence as music (2026-12-26: 70 runs, after a power cut left the USB
+speaker off the bus). Only a decode failure goes to ffplay, and the run then says the start
+wasn't measured (``start_measure["error"]``).
 
 Why: the drum scorer needs the lag from the audio start to the detections. Spawning ffplay
 isn't sound: on the test box the detections came 235-360 ms after the spawn, varying run to
@@ -91,6 +93,11 @@ def audio_path_ms(platform: str | None = None) -> float | None:
     if raw.lower() == "none":
         return None
     return float(raw)
+
+
+class SpeakerError(RuntimeError):
+    """The speaker can't be opened: nothing can be heard, so no run may go on. A rig fault, never
+    the firmware's."""
 
 
 @dataclass
@@ -208,8 +215,9 @@ async def play_audio(
 
     Kills any previously playing audio first. The subprocess is tracked
     globally so it can be killed on cancellation, server shutdown, or
-    when a new test starts. The ALSA player plays it; if that one can't (nothing was played),
-    ffplay does, unmeasured and flagged (``start_measure["error"]``).
+    when a new test starts. Raises SpeakerError when the speaker can't be opened. If the ALSA
+    player can't decode the file, ffplay plays it, unmeasured and flagged
+    (``start_measure["error"]``).
     """
     # Kill any previous playback — only one audio at a time
     await stop_audio()
@@ -232,6 +240,9 @@ async def play_audio(
     err = events.get("error")
     if code == EXIT_NOTHING_PLAYED:
         reason = (err or {}).get("error") or "nothing played"
+        if (err or {}).get("stage") == "open":
+            log.error("the speaker (%s) can't be opened: %s", PCM_DEVICE, reason)
+            raise SpeakerError(f"the speaker ({PCM_DEVICE}) can't be opened: {reason}")
         log.warning("[FALLBACK] audio player: %s; playing with ffplay, start not measured", reason)
         fb = await _play_ffplay(audio_file, duration_ms, seek_sec)
         fb.start_measure["error"] = f"alsa player: {reason}"

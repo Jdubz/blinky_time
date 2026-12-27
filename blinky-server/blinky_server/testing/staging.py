@@ -240,6 +240,10 @@ async def music_and_pace(
                         )
                         break
             await asyncio.sleep(1.0)
+        # Silence must not be judged as the chip's fault: result() raises SpeakerError itself when
+        # the speaker never opened.
+        if player.done() and not (pb := player.result()).success:
+            raise audio_player.SpeakerError(f"the music stopped: {pb.error}")
     finally:
         await stop_audio()
         player.cancel()
