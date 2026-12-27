@@ -740,7 +740,7 @@ FIELDS.update({k: ("m", k) for k in PL_KEYS})
 SF_KEYS = ("sf",)
 FIELDS.update({k: ("m", k) for k in SF_KEYS})
 FIELDS["plr"] = ("m", "plr")
-# The cycle record's shadow (blinky-firmware's plan 5.3h, Part C's infrastructure; reported only),
+# The cycle record's shadow (blinky-firmware's plan 5.3i, Part C's infrastructure; reported only),
 # on the line of its record while the runtime setting plshadow is on (the response phase turns it on
 # on firmware that reports plShadow): [cycle, frame, backQ, pQ, memBias, gate, 6 x (len, "mask"),
 # from, to, dropped, [back, kind, vp, ...]] (PatternLockSignal::writeShadow), checked by _pl_shadows.

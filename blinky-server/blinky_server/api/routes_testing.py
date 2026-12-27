@@ -147,7 +147,7 @@ class PatternLockRequest(BaseModel):
         False,
         description="set plshadow 1 for every run: each capture carries the pattern lock's shadow "
         "record (pls: every expert's prediction and the lock's events per cycle; blinky-firmware "
-        "plan 5.3h), for its C++ replay (chip_pl --shadow)",
+        "plan 5.3i), for its C++ replay (chip_pl --shadow)",
     )
 
     @model_validator(mode="after")

@@ -272,7 +272,7 @@ def test_raw_capture_carries_the_music_stream_in_columns() -> None:
 
 
 def test_raw_capture_carries_the_shadow_record_beside_its_cycle_record() -> None:
-    """The pattern lock's shadow record (pls, blinky-firmware plan 5.3h) reaches the raw capture
+    """The pattern lock's shadow record (pls, blinky-firmware plan 5.3i) reaches the raw capture
     as any "m" field does: its own column, the value as sent, on its record's line; None on the
     lines without one."""
     from blinky_server.testing import test_runner
