@@ -76,7 +76,7 @@ from ..firmware import deploy_pipeline
 from ..paths import data_dir, firmware_dir
 from ..work import durable, jobs
 from . import box_config, leds, stimulus, strict_rules
-from .audio_player import kill_orphan_audio, play_audio, stop_audio
+from .audio_player import SpeakerError, kill_orphan_audio, play_audio, stop_audio
 from .test_runner import _configure_device, _start_streaming, _stop_streaming, _sync_clock
 from .workflows import _connected, _fleet, lit, reserve
 
@@ -822,10 +822,15 @@ async def capture(devices: list[Any], wav: str | None, seconds: float) -> dict[s
             await asyncio.sleep(seconds)
             result["played"] = True
         else:
-            pb = await play_audio(wav)
-            result["start_ms"] = pb.audio_start_time_ms
-            result["played"] = pb.success
-            result["play_error"] = pb.error
+            try:
+                pb = await play_audio(wav)
+            except SpeakerError as e:  # a rig error (the callers'), not the firmware's
+                result["played"] = False
+                result["play_error"] = str(e)
+            else:
+                result["start_ms"] = pb.audio_start_time_ms
+                result["played"] = pb.success
+                result["play_error"] = pb.error
             await asyncio.sleep(1.0)  # the stimulus' tail through the lag
     finally:
         await _stop_streaming(devices)

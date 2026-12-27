@@ -52,7 +52,7 @@ BUFFER_US = 200_000  # ALSA buffer: room for this process to be late without an 
 CHUNK_FRAMES = 2400  # 50 ms per write
 MEASURE_N = 40  # estimates (one per write) summarised: the first ~2 s
 MIN_ESTIMATES = 5
-EXIT_NOTHING_PLAYED = 2  # the caller may play the file another way
+EXIT_NOTHING_PLAYED = 2  # stage "open": no speaker; "decode": the caller may play it another way
 EXIT_FAILED_PLAYING = 3
 
 # alsa/pcm.h

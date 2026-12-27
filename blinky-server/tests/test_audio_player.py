@@ -1,9 +1,10 @@
-"""The audio player: the measured DAC start, its checks, and the explicit ffplay fallback."""
+"""The audio player: the measured DAC start, its checks, a missing speaker, the ffplay fallback."""
 
 from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import inspect
 import json
 import shutil
 import sys
@@ -13,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from blinky_server.testing import alsa_play, audio_player
+from blinky_server.testing import alsa_play, audio_player, hardware_checks, staging
 from blinky_server.testing.audio_player import PlaybackResult
 
 
@@ -96,10 +97,51 @@ async def test_an_untrustworthy_start_is_flagged_not_used(
     assert pb.measured_lag_ms() is None
 
 
-async def test_nothing_played_falls_back_to_ffplay_flagged(
+async def test_a_speaker_that_wont_open_is_an_error_never_ffplay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffplay_calls: list[Any]
 ) -> None:
-    stub = _stub(tmp_path, [{"event": "error", "stage": "open", "error": "busy"}], code=2)
+    err = {"event": "error", "stage": "open", "error": "[Errno 19] open plughw: No such device"}
+    monkeypatch.setattr(audio_player, "_PLAYER", _stub(tmp_path, [err], code=2))
+    with pytest.raises(audio_player.SpeakerError, match="No such device"):
+        await audio_player.play_audio("x.mp3")
+    assert not ffplay_calls
+
+
+async def test_a_hardware_check_reports_a_missing_speaker_as_not_played(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def no_speaker(*a: Any, **k: Any) -> PlaybackResult:
+        raise audio_player.SpeakerError("the speaker (plughw) can't be opened")
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(hardware_checks, "play_audio", no_speaker)
+    monkeypatch.setattr(hardware_checks, "kill_orphan_audio", nothing)
+    monkeypatch.setattr(hardware_checks, "stop_audio", nothing)
+    cap = await hardware_checks.capture([], "x.wav", 1.0)
+    assert cap["played"] is False and "can't be opened" in cap["play_error"]
+
+
+async def test_music_and_pace_ends_with_a_missing_speaker(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_speaker(*a: Any, **k: Any) -> PlaybackResult:
+        raise audio_player.SpeakerError("the speaker (plughw) can't be opened")
+
+    async def nothing(*a: Any, **k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(staging, "play_audio", no_speaker)
+    monkeypatch.setattr(staging, "stop_audio", nothing)
+    monkeypatch.setattr(staging, "_connected", nothing)
+    step = inspect.unwrap(staging.music_and_pace)
+    with pytest.raises(audio_player.SpeakerError):
+        await step([], {"audio_file": "x", "seek": 0.0}, {"music_seconds": 0, "pace_seconds": 0})
+
+
+async def test_an_undecodable_file_falls_back_to_ffplay_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffplay_calls: list[Any]
+) -> None:
+    stub = _stub(tmp_path, [{"event": "error", "stage": "decode", "error": "busy"}], code=2)
     monkeypatch.setattr(audio_player, "_PLAYER", stub)
     pb = await audio_player.play_audio("x.mp3", duration_ms=1000, seek_sec=3)
     assert ffplay_calls == [("x.mp3", 1000, 3)]
