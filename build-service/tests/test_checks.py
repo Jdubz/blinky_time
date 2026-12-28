@@ -2,6 +2,8 @@
 plan of a job's steps, the api's trust for the commit and its corpus pin, and the worker."""
 
 import json
+import threading
+import time
 
 import pytest
 import yaml
@@ -239,3 +241,50 @@ def test_untrusted_worker_fields_are_typed_and_capped(service, remote):
     v = service.store.view(b["id"])
     assert v["conclusion"] == "failure"
     assert v["steps"] == [{"name": "x" * 200, "outcome": "failure", "seconds": None}]
+
+
+def cancel(client, job_id):
+    return client.req("POST", f"/v1/checks/{job_id}/cancel", b"", "application/json")
+
+
+def test_a_cancelled_queued_check_never_runs_and_is_not_reused(client, remote, checker):
+    _, b = post_check(client, remote.tip)
+    assert cancel(client, b["id"]) == (200, {"id": b["id"], "cancelled": True})
+    assert cancel(client, b["id"])[1]["cancelled"]  # again: harmless
+    _, again = post_check(client, remote.tip)
+    assert again["id"] != b["id"]
+    assert checker.run_once() and checker.run_once()
+    v = client.req("GET", f"/v1/checks/{b['id']}")[1]
+    assert v["state"] == "failed" and v["conclusion"] is None and v["steps"] == []
+    assert v["error"].startswith("cancelled")
+    assert client.req("GET", f"/v1/checks/{again['id']}")[1]["conclusion"] == "success"
+    assert cancel(client, again["id"])[1]["cancelled"] is False  # it has its verdict
+    assert post_check(client, remote.tip)[1]["id"] == again["id"]
+
+
+def test_a_running_check_ends_soon_after_its_cancel(client, remote, checker):
+    first = "        test -f corpus/edm/track.json\n"
+    slow = WORKFLOW.replace(first, "        touch started; sleep 60\n" + first, 1)
+    assert slow != WORKFLOW
+    remote.commit_file(".github/workflows/pr-validation.yml", slow, "slow gate")
+    remote.push()
+    _, b = post_check(client, remote.head())
+    t = threading.Thread(target=checker.run_once)
+    t0 = time.monotonic()
+    t.start()
+    for _ in range(600):
+        if (checker.cfg.src / "started").exists():
+            break
+        time.sleep(0.05)
+    assert cancel(client, b["id"])[1]["cancelled"]
+    t.join(15)
+    assert not t.is_alive() and time.monotonic() - t0 < 50
+    v = client.req("GET", f"/v1/checks/{b['id']}")[1]
+    assert v["state"] == "failed" and v["conclusion"] is None
+    assert v["error"].startswith("cancelled")
+
+
+def test_only_a_check_can_be_cancelled(client, remote):
+    _, b = client.post_sha(remote.tip)
+    assert cancel(client, b["id"])[0] == 404 and cancel(client, "nothing")[0] == 404
+    assert client.req("GET", f"/v1/builds/{b['id']}")[1]["state"] == "queued"

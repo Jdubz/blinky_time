@@ -4,6 +4,7 @@
   <jobs>/<id>/job.json     {id, sha, repo, source, kind, created_at}     (api, for the worker)
   <jobs>/<id>/src/         a checkout of sha with history                (api; worker removes it)
   <jobs>/<id>/corpus/      a check's corpus, the tree the commit pins    (api; worker removes it)
+  <jobs>/<id>/cancel       nobody needs this check any more              (api; empty)
   <jobs>/<id>/claim        the worker took it (O_EXCL)                   (worker)
   <jobs>/<id>/status.json  {state, version, error, ...}                  (worker, atomic)
   <jobs>/<id>/build.log    the build's output                            (worker)
@@ -290,6 +291,8 @@ class JobStore:
             meta = self.meta(job_id)
             if not meta or meta.get("sha") != sha or self.kind(meta) != kind:
                 continue
+            if self.cancelled(job_id):  # ending, or ended without a verdict
+                continue
             st = self.status(job_id) or {}
             state = st.get("state")
             if state == "done" and kind.startswith("check:") and st.get("conclusion") != "success":
@@ -299,6 +302,29 @@ class JobStore:
             elif state in ("queued", "building"):
                 inflight = job_id
         return done or inflight
+
+    def cancel(self, job_id):
+        """Ask the worker to drop a check: a queued one ends when its turn comes, a running one
+        within a second, both ``failed`` ("cancelled"), which is no verdict. Returns whether the
+        check was still to end. Walks to the job directory as ``read_file`` does (no symlink)."""
+        if (self.status(job_id) or {}).get("state") not in ("queued", "building"):
+            return False
+        root = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            d = os.open(job_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+            try:
+                os.close(os.open("cancel", os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                                 0o644, dir_fd=d))
+            except FileExistsError:
+                pass
+            finally:
+                os.close(d)
+        finally:
+            os.close(root)
+        return True
+
+    def cancelled(self, job_id):
+        return "cancel" in (list_dir(self.root, job_id) or [])
 
     def incoming(self, job_id):
         d = self.root / ".incoming" / job_id

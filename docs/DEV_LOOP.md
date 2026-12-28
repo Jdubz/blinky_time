@@ -83,6 +83,7 @@ Code reads the location from config and never has a default address.
     3. The box posts `success`, or `failure` naming the step with the log's tail in a PR comment. GitHub's job passes or fails with it.
     - **No verdict, GitHub runs the tests itself:** nothing answers the request in a few minutes, the service is down or refuses, or the image can't run the job as written (status `error`). A problem here slows a PR down; it never passes or fails one.
     - **The tested tree is the merged one:** the ruleset requires an up-to-date branch, so the head's tree is what the merge produces.
+    - **A head nobody needs is dropped** (2026-12-28): checks run one at a time, about 30 minutes each, and GitHub waits 44. When a PR is pushed over, merged or closed, the box cancels its check (`POST /v1/checks/{id}/cancel`). Before, firmware#627's last head waited 35 minutes behind two of its own old ones, and its tests ran twice.
     - **Builds don't wait:** the checks have their own worker (`checker`, the same sandbox).
     - A PR's `pull_request` workflow comes from the PR itself, so a PR from a branch of the repo can already edit a job's condition or steps; the owner's review is the guard, as before.
     - `tracker-harness-nn` stays on GitHub: 3 to 5 minutes, and the image lacks its compiler.
