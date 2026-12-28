@@ -277,7 +277,7 @@ The stream is captured (debug + fast, and the detection events) on the host cloc
 | level | `a.l` | +0.1 at kick and snare hits | 0.68 vs 0.02, 0.43 vs 0.01 |
 | energy | `m.e` | +0.05 at kick and snare hits | 0.58 vs 0.30, 0.49 vs 0.30 |
 | flux | `m.rflux` | ×3 at kick and snare hits | 0.71 vs 0.02, 0.17 vs 0.002 |
-| hfc | `m.hfc` | ×3 at snare and hat hits | 125 vs 0.09, 2.6 vs 0.04 |
+| hfc | `m.hfc` | ×3 at snare and hat hits ("between" ends 40 ms, the lag's tolerance, before the next hit) | 125 vs 0.09, 2.6 vs 0.04 |
 | centroid | `m.cent` | at snares and at hats ≥ 2× at kicks | kicks 5, snares 31, hats 45 |
 | rolloff | `m.roll` | at hats ≥ 2× at kicks, +1 | kicks 1.3, hats 37 |
 | tempo | `m.bpm` | median over the groove's last 12 s within 6% of 120 BPM, or of 60 or 240 | 119.9 |

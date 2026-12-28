@@ -1008,12 +1008,19 @@ def _on_off(
 ) -> tuple[float | None, float | None]:
     """Mean of ``key`` in the windows at the hits and half a period later (between hits)."""
 
-    def mean_at(cs: list[float]) -> float | None:
-        v = [x for c in cs for x in _vals(rows, key, c + ON_WINDOW_MS[0], c + ON_WINDOW_MS[1])]
+    def mean_in(a: float, b: float) -> float | None:
+        v = [x for h in hits for x in _vals(rows, key, h + lag + a, h + lag + b)]
         return statistics.fmean(v) if v else None
 
-    on = [h + lag for h in hits]
-    return mean_at(on), mean_at([c + half for c in on])
+    return mean_in(*ON_WINDOW_MS), mean_in(*between_window(half))
+
+
+def between_window(half: float) -> tuple[float, float]:
+    """The window between hits ``2 * half`` ms apart, from each hit: as long as the one at a hit, but
+    ended LAG_TOL_MS before the next hit. The lag is only known to that tolerance, so a window that ran
+    closer read the next hit as "between". Among the hats (250 ms apart) it ended 5 ms before the next
+    one, which failed the nRF52840's hfc check on unchanged firmware (blinky-firmware#556, #615)."""
+    return half + ON_WINDOW_MS[0], min(half + ON_WINDOW_MS[1], 2 * half - LAG_TOL_MS)
 
 
 @dataclass(frozen=True)

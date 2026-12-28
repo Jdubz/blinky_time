@@ -121,6 +121,20 @@ def test_the_render_reference_sits_after_the_burst_and_before_the_next_hit() -> 
         hc.render_quiet_window(200.0)  # hits too close: it would overlap this hit's window
 
 
+def test_the_between_window_ends_the_lags_tolerance_before_the_next_hit() -> None:
+    """A lag wrong by its whole tolerance still reads no hit as "between", for every kind of hit; the
+    kicks' and snares' window keeps its full length."""
+    for kind in ("kick", "snare", "hat"):
+        period = hc._sec(kind).period * 1000
+        a, b = hc.between_window(period / 2)
+        assert a > 0 and b - a >= 100 and b + hc.LAG_TOL_MS <= period
+    assert hc.between_window(250.0) == (230.0, 370.0)
+    # hats 250 ms apart, each lit for its first 20 ms, read with the lag 40 ms late
+    rows = [{"t": float(t), "hfc": 1.0 if t % 250 < 20 else 0.0} for t in range(0, 6000, 5)]
+    _on, between = hc._on_off(rows, [250.0 * i for i in range(20)], "hfc", 40.0, 125.0)
+    assert between == 0.0
+
+
 def _with_burst_tail(cap: dict[str, Any], act: float, start_s: float, end_s: float) -> None:
     """Fire's burst as the box streams it: frame activity held at ``act`` from ``start_s`` to
     ``end_s`` after every kick and snare hit of their own sections."""
