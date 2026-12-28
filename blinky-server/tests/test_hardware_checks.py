@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import sys
 import wave
 from pathlib import Path
@@ -119,6 +120,38 @@ def test_the_render_reference_sits_after_the_burst_and_before_the_next_hit() -> 
         assert a > hc.ON_WINDOW_MS[1] and b == period + hc.ON_WINDOW_MS[0]
     with pytest.raises(ValueError, match="no quiet window"):
         hc.render_quiet_window(200.0)  # hits too close: it would overlap this hit's window
+
+
+def _pulse_ctx(held_ms: float, says: float | None) -> dict[str, Any]:
+    """Every kick and snare heard on time, its pulse (0.6, decaying 150 ms) risen ``held_ms`` later as
+    if it had risen when heard, and the chip saying it held it ``says`` ms (None: old firmware)."""
+    t0, lag = 1000.0, 200.0
+    hits = sorted(h for k in ("kick", "snare") for h in hc._hits_ms(t0, hc._sec(k)))
+    rows, t = [], hits[0]
+    while t < hits[-1] + 1000:
+        since = [t - lag - h for h in hits if t - lag - h >= held_ms]
+        rows.append({"t": t, "p": 0.6 * math.exp(-min(since) / 150) if since else 0.0})
+        t += 16
+    ons = [h + lag for h in hits]
+    held = [] if says is None else [says] * len(ons)
+    return {"rows": rows, "onsets": ons, "held": held, "t0": t0, "lag": lag}
+
+
+def test_the_pulse_is_judged_from_when_the_chip_sent_the_hit() -> None:
+    judge = next(f.judge for f in hc.FEATURES if f.name == "pulse")
+    on = {
+        k: judge(_pulse_ctx(*k))[2]["kick"][0] for k in [(0, None), (32, 32), (32, None), (96, 96)]
+    }
+    # a held hit's window starts when it was sent: only its decay so far is missing, not empty frames
+    assert on[(32, 32)] == pytest.approx(on[(0, None)] * math.exp(-32 / 150), abs=0.03)
+    assert on[(32, None)] < on[(32, 32)] - 0.05
+    # a delay past the vote's own is only excused HELD_MAX_MS of it
+    assert on[(96, 96)] < on[(32, 32)] - 0.05
+    # and a pulse that never rises still fails
+    flat = _pulse_ctx(32, 32)
+    for r in flat["rows"]:
+        r["p"] = 0.1
+    assert not judge(flat)[0]
 
 
 def test_the_between_window_ends_the_lags_tolerance_before_the_next_hit() -> None:

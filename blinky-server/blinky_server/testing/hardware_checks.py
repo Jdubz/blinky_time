@@ -791,7 +791,9 @@ async def capture(devices: list[Any], wav: str | None, seconds: float) -> dict[s
         for d, sync in zip(devices, syncs, strict=True)
     }
     queues = {d.id: d.subscribe_stream() for d in devices}
-    got: dict[str, dict[str, list[Any]]] = {d.id: {"rows": [], "onsets": []} for d in devices}
+    got: dict[str, dict[str, list[Any]]] = {
+        d.id: {"rows": [], "onsets": [], "held": []} for d in devices
+    }
 
     async def drain(dev: str, q: asyncio.Queue[dict[str, Any] | None]) -> None:
         while True:
@@ -810,6 +812,8 @@ async def capture(devices: list[Any], wav: str | None, seconds: float) -> dict[s
                     got[dev]["rows"].append(row)
             elif msg.get("type") == "transient" and data.get("timestampMs") is not None:
                 got[dev]["onsets"].append(float(data["timestampMs"]) + off)
+                # how much later than that the chip confirmed and sent it (blinky-firmware#615)
+                got[dev]["held"].append(float(data.get("heldMs") or 0))
 
     tasks = [asyncio.create_task(drain(i, q)) for i, q in queues.items()]
     result: dict[str, Any] = {"offsets": offsets}
@@ -955,6 +959,7 @@ async def _audio(device_ids: list[str]) -> dict[str, Any]:
 # -- 4. response -------------------------------------------------------------------------------
 
 LAG_RANGE_MS = (100, 900)  # the playback's start to the detections (~220 ms with the ALSA player)
+HELD_MAX_MS = 48.0  # the vote holds a hit 2 frames of 16 ms; one more for a late update
 LAG_TOL_MS = 40  # a detection within this of a hit (shifted by the lag) matches it
 ON_WINDOW_MS = (-20, 120)  # a feature's samples "at a hit": from just before to 120 ms after
 DEFAULT_LAG_MS = 300.0
@@ -1004,15 +1009,25 @@ def _near(sorted_xs: list[float], x: float, tol: float) -> bool:
 
 
 def _on_off(
-    rows: list[dict[str, Any]], hits: list[float], key: str, lag: float, half: float
+    rows: list[dict[str, Any]],
+    hits: list[float],
+    key: str,
+    lag: float,
+    half: float,
+    held: Callable[[float], float] | None = None,
 ) -> tuple[float | None, float | None]:
-    """Mean of ``key`` in the windows at the hits and half a period later (between hits)."""
+    """Mean of ``key`` in the windows at the hits and half a period later (between hits). ``held``:
+    how much later than it heard a hit the chip sent it; the window at that hit starts so much later
+    (the one between hits doesn't move)."""
 
-    def mean_in(a: float, b: float) -> float | None:
-        v = [x for h in hits for x in _vals(rows, key, h + lag + a, h + lag + b)]
+    def mean_in(a: float, b: float, late: Callable[[float], float] | None) -> float | None:
+        v = []
+        for h in hits:
+            at = h + lag + (late(h) if late else 0.0)
+            v += _vals(rows, key, at + a, at + b)
         return statistics.fmean(v) if v else None
 
-    return mean_in(*ON_WINDOW_MS), mean_in(*between_window(half))
+    return mean_in(*ON_WINDOW_MS, held), mean_in(*between_window(half), None)
 
 
 def between_window(half: float) -> tuple[float, float]:
@@ -1031,19 +1046,38 @@ class Feature:
     judge: Callable[[dict[str, Any]], tuple[bool, str, dict[str, Any]]]
 
 
-def _ctx_onoff(ctx: dict[str, Any], key: str, kind: str) -> tuple[float | None, float | None]:
+def _held_at(ctx: dict[str, Any], hit: float) -> float:
+    """How long the chip held the detection nearest ``hit`` before sending it (ms): 0 with none within
+    the lag's tolerance or from firmware that doesn't say, and at most HELD_MAX_MS, so a delay past the
+    vote's own still counts against the check."""
+    near = [
+        (abs(t - hit - ctx["lag"]), h)
+        for t, h in zip(ctx["onsets"], ctx.get("held") or [], strict=False)
+        if abs(t - hit - ctx["lag"]) <= LAG_TOL_MS
+    ]
+    return min(min(near)[1], HELD_MAX_MS) if near else 0.0
+
+
+def _ctx_onoff(
+    ctx: dict[str, Any], key: str, kind: str, when_sent: bool = False
+) -> tuple[float | None, float | None]:
     sec = _sec(kind)
     half = (sec.period or stimulus.BEAT_S) * 500
-    return _on_off(ctx["rows"], _hits_ms(ctx["t0"], sec), key, ctx["lag"], half)
+    held = (lambda h: _held_at(ctx, h)) if when_sent else None
+    return _on_off(ctx["rows"], _hits_ms(ctx["t0"], sec), key, ctx["lag"], half, held)
 
 
 def _diff_rule(
-    key: str, kinds: tuple[str, ...], min_diff: float = 0.0, min_ratio: float = 0.0
+    key: str,
+    kinds: tuple[str, ...],
+    min_diff: float = 0.0,
+    min_ratio: float = 0.0,
+    when_sent: bool = False,
 ) -> Callable[[dict[str, Any]], tuple[bool, str, dict[str, Any]]]:
     def judge(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
         ok, parts, data = True, [], {}
         for kind in kinds:
-            on, off = _ctx_onoff(ctx, key, kind)
+            on, off = _ctx_onoff(ctx, key, kind, when_sent)
             data[kind] = [_rnd(on), _rnd(off)]
             if on is None or off is None:
                 ok = False
@@ -1605,8 +1639,9 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         "pulse",
         "m.p",
-        "pulse 0.1 higher at kick and snare hits than between",
-        _diff_rule("p", ("kick", "snare"), min_diff=0.1),
+        # from when the chip sent each hit: the pulse can't rise before the vote has confirmed it
+        "pulse 0.1 higher at kick and snare hits (from when each was sent) than between",
+        _diff_rule("p", ("kick", "snare"), min_diff=0.1, when_sent=True),
     ),
     Feature(
         "level",
@@ -1685,7 +1720,13 @@ def judge_response(
     t0 = float(cap["start_ms"])
     rows = sorted(got["rows"], key=lambda r: float(r["t"]))
     lag, source, matched, hits = find_lag(got["onsets"], rows, t0)
-    ctx = {"rows": rows, "onsets": got["onsets"], "t0": t0, "lag": lag}
+    ctx = {
+        "rows": rows,
+        "onsets": got["onsets"],
+        "held": got.get("held") or [],
+        "t0": t0,
+        "lag": lag,
+    }
     out = []
     for f in FEATURES:
         try:
