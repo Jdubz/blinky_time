@@ -397,6 +397,8 @@ def _serialize_raw_capture(
         if t_sec < 0:
             continue
         entry: dict[str, Any] = {"t": round(t_sec, 4), "strength": round(t.strength, 3)}
+        if t.held_ms is not None:  # t + heldMs: when the chip sent it
+            entry["heldMs"] = t.held_ms
         # T1.4/T1.5 — only emit when firmware provided them (b145+).
         if t.gate_mask is not None:
             entry["gateMask"] = t.gate_mask

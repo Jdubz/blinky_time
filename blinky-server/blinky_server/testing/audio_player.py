@@ -51,7 +51,8 @@ MAX_SPREAD_MS = 10.0
 
 # The fixed part of the lag after the DAC: the speaker's own processing, the air, and the
 # device's mic buffering and detection, up to the moment the firmware stamps the onset (its
-# TRANSIENT line's timestampMs). Calibrated on the test box against the music.
+# TRANSIENT line's timestampMs: when it was heard; since blinky-firmware#615 a hit the firmware
+# confirms later is stamped back by that delay, its heldMs). Calibrated on the test box against the music.
 # - 2026-11-30: 55 ms. blinky-firmware#148 (11-28) moved that stamp from the start of the
 #   loop to the end of the audio update, so it now includes the update's compute: the offset
 #   (lagCheckMs - lagMs) stepped from a median of +3.1 ms (432 track runs before) to +9.8 ms
