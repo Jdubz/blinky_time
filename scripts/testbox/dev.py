@@ -276,6 +276,10 @@ class BuildService:
         rec: dict[str, Any] = self._call("GET", f"/v1/checks/{check_id}")
         return rec
 
+    def cancel_check(self, check_id: str) -> None:
+        """Drop a check nobody needs any more (POST /v1/checks/{id}/cancel)."""
+        self._call("POST", f"/v1/checks/{check_id}/cancel", b"")
+
     def submit_bundle(self, bundle: Path, sha: str, bench: bool = False) -> dict[str, Any]:
         boundary = uuid.uuid4().hex
         disp = f"--{boundary}\r\nContent-Disposition: form-data; "

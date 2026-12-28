@@ -88,6 +88,10 @@ class StepFailed(BuildFailed):
         self.rc = rc
 
 
+class Cancelled(BuildFailed):
+    """The check was cancelled (JobStore.cancel): no verdict, so never a StepFailed."""
+
+
 class Config:
     def __init__(self, jobs, cache, src, toolchain_file, output, timeout, poll=1.0, home=None,
                  offchip="/opt/offchip", role=""):
@@ -263,6 +267,7 @@ class Worker:
         steps, conclusion, err = [], None, None
         with open(d / "build.log", "a", encoding="utf-8") as logf:
             try:
+                self._still_wanted(job_id)
                 conclusion = self._check(d, sha, job, logf, steps)
             except BuildFailed as e:
                 err = str(e)
@@ -280,6 +285,10 @@ class Worker:
             self.store.set_status(job_id, state="done", conclusion=conclusion, error=None,
                                   steps=steps, finished_at=time.time(), duration_s=dur)
             log(f"{job_id}: check {job} {conclusion} in {dur}s")
+
+    def _still_wanted(self, job_id):
+        if self.store.cancelled(job_id):
+            raise Cancelled("cancelled: its PR has a newer head or is closed")
 
     def _check(self, d, sha, job, logf, steps):
         import yaml  # the image's PyYAML (requirements-worker.txt); data only: safe_load
@@ -342,7 +351,8 @@ class Worker:
             try:
                 self._run(logf, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
                                  step.script], {**base, **step.env}, step.name,
-                          timeout=min(left, step.timeout_s or left))
+                          timeout=min(left, step.timeout_s or left),
+                          wanted=lambda: self._still_wanted(d.name))
                 outcome = "success"
             except StepFailed:
                 outcome, failed = "failure", True
@@ -399,7 +409,8 @@ class Worker:
         if self._git(logf, "rev-parse", "HEAD") != sha:
             raise BuildFailed("checkout did not land on the job's commit")
 
-    def _run(self, logf, cmd, env, what, timeout=None):
+    def _run(self, logf, cmd, env, what, timeout=None, wanted=None):
+        """``wanted``: called every second while the command runs; what it raises ends it."""
         timeout = self.cfg.timeout if timeout is None else timeout
         logf.write(f"\n=== {what}: {' '.join(map(str, cmd))}\n")
         logf.flush()
@@ -408,11 +419,19 @@ class Worker:
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                              start_new_session=True)
         try:
-            rc = p.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+            rc = None
+            while rc is None:
+                left = t0 + timeout - time.monotonic()
+                try:
+                    rc = p.wait(timeout=max(0.0, min(left, 1.0) if wanted else left))
+                except subprocess.TimeoutExpired:
+                    if left <= 1.0 or not wanted:
+                        raise StepFailed(f"{what} timed out after {timeout:.0f}s") from None
+                    wanted()
+        except BuildFailed:
             os.killpg(p.pid, signal.SIGKILL)
             p.wait()
-            raise StepFailed(f"{what} timed out after {timeout:.0f}s") from None
+            raise
         logf.write(f"=== {what}: exit {rc} in {time.monotonic() - t0:.1f}s\n")
         logf.flush()
         if rc != 0:

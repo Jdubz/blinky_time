@@ -65,6 +65,8 @@ class Service:
         self.rec: dict[str, dict[str, Any]] = {}
         self.submit_error: Exception | None = None
         self.get_error: Exception | None = None
+        self.cancel_error: Exception | None = None
+        self.cancelled: list[str] = []
 
     def submit_check(self, sha: str, check: str) -> dict[str, Any]:
         assert check == "tracker-harness"
@@ -79,6 +81,11 @@ class Service:
         if self.get_error:
             raise self.get_error
         return self.rec[check_id]
+
+    def cancel_check(self, check_id: str) -> None:
+        if self.cancel_error:
+            raise self.cancel_error
+        self.cancelled.append(check_id)
 
 
 def pr(sha: str, number: int = 7, draft: bool = False, repo: str | None = REPO) -> dict[str, Any]:
@@ -209,3 +216,29 @@ def test_no_service_configured_gives_the_request_back() -> None:
 
     prc.run_pass(gh, none, {})
     assert gh.last(A)[0] == "error"
+
+
+def test_a_pushed_over_or_closed_heads_check_is_cancelled() -> None:
+    gh, svc = GitHub(pr(A)), Service()
+    state: dict[str, Any] = {}
+    gh.ask(A)
+    passes(gh, svc, state)
+    gh.prs = [pr(B)]
+    gh.ask(B)
+    passes(gh, svc, state, 2)
+    assert svc.cancelled == ["c1"] and svc.asked == [A, B] and state["running"]["7"]["sha"] == B
+    gh.prs = []
+    passes(gh, svc, state, 2)
+    assert svc.cancelled == ["c1", "c2"] and state["running"] == {}
+
+
+def test_a_check_another_pr_waits_for_is_kept_and_a_failed_cancel_stops_nothing() -> None:
+    gh, svc = GitHub(pr(B, 8)), Service()
+    state: dict[str, Any] = {"running": {n: {"sha": B, "id": "c9"} for n in ("7", "8")}}
+    svc.rec["c9"] = {"id": "c9", "state": "building"}
+    passes(gh, svc, state)
+    assert svc.cancelled == [] and list(state["running"]) == ["8"]
+    gh.prs, svc.cancel_error = [pr(A)], dev.ServiceError("no such route", 404)
+    gh.ask(A)
+    passes(gh, svc, state)
+    assert list(state["running"]) == ["7"] and svc.asked == [A]

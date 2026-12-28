@@ -243,6 +243,17 @@ class Service:
             log(f"queued check {job_id} ({check} {sha[:12]}, corpus {pin[:12]})")
             return 202, {"id": job_id, "state": "queued", "sha": sha, "check": check}
 
+    def cancel_check(self, job_id):
+        """Drop a check nobody needs any more, so the next one doesn't wait behind it."""
+        meta = self.store.meta(job_id)
+        if not meta or not self.store.kind(meta).startswith("check:"):
+            raise HttpError(404, f"no check {job_id}")
+        with self.lock:  # never while submit_check is handing this very check out
+            cancelled = self.store.cancel(job_id)
+        if cancelled:
+            log(f"cancelled check {job_id}")
+        return 200, {"id": job_id, "cancelled": cancelled}
+
     def package_tar(self, job_id):
         meta = self.store.meta(job_id)
         if not meta or self.store.kind(meta) not in ("build", BUILD_BENCH):
@@ -405,6 +416,10 @@ class Handler(BaseHTTPRequestHandler):
             # The body is never read: close rather than leave it in the stream.
             return self._error(401, "missing or bad bearer token", close=True)
         try:
+            parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["v1", "checks"] and parts[3] == "cancel":
+                self._body(MAX_JSON)  # empty
+                return self._send(*self.service.cancel_check(parts[2]))
             if path == "/v1/checks":
                 if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != (
                     "application/json"

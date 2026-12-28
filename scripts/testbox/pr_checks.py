@@ -13,6 +13,8 @@ commit status on the PR's head, context ``Tracker Harness (build service)``:
    branches), then posts ``pending`` "running on the build service".
 3. The check ended: ``success``, or ``failure`` naming the step, with the log's tail in a comment.
    GitHub's job follows that verdict.
+4. A head that is no longer an open PR's (pushed over, merged, closed): its check is cancelled, so
+   the next head doesn't wait behind it.
 
 Anything that isn't a verdict (the service down, refusing, or unable to run the job) is the status
 ``error``: GitHub's job then runs the tests itself, as it does when nothing answers its request.
@@ -52,6 +54,7 @@ STATE = (
 class Checks(Protocol):
     def submit_check(self, sha: str, check: str) -> dict[str, Any]: ...
     def get_check(self, check_id: str) -> dict[str, Any]: ...
+    def cancel_check(self, check_id: str) -> None: ...
 
 
 def requested(gh_: Gh, sha: str) -> bool:
@@ -103,8 +106,18 @@ def run_pass(gh_: Gh, checks: Callable[[], Checks], state: dict[str, Any]) -> No
     prs = {n: p for n, p in open_prs(gh_).items() if not is_fork(p) and not p.get("draft")}
     running: dict[str, Any] = state.setdefault("running", {})
     for number in [n for n in running if prs.get(n, {}).get("sha") != running[n]["sha"]]:
-        log(f"{running[number]['sha'][:12]} (#{number}): no longer an open head: forgotten")
-        del running[number]
+        gone = running.pop(number)
+        what = f"{gone['sha'][:12]} (#{number}): no longer an open head"
+        if any(r["id"] == gone["id"] for r in running.values()):  # another PR has this head too
+            log(f"{what}: forgotten")
+            continue
+        # The build host runs one check at a time, half an hour each: a PR pushed three times had
+        # its last head start 35 min late, past GitHub's wait (2026-12-28, firmware#627).
+        try:
+            checks().cancel_check(gone["id"])
+            log(f"{what}: check {gone['id']} cancelled")
+        except DevError as e:
+            log(f"{what}: forgotten, its check runs on ({e})")
     for number in sorted(prs, key=int):  # oldest PR first
         sha = prs[number]["sha"]
         if requested(gh_, sha):  # a re-run's request replaces the check it had
