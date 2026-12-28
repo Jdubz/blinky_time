@@ -6,6 +6,7 @@ import json
 import time
 
 from blinky_server.device.device import Device
+from blinky_server.testing.test_runner import _serialize_raw_capture
 from blinky_server.testing.test_session import TestSession
 
 from .mock_transport import MockTransport
@@ -35,6 +36,23 @@ def test_ingest_transient() -> None:
     assert result.transients[0].strength == 0.85
     assert result.transients[0].type == "onset"
     assert result.transients[1].timestamp_ms >= result.transients[0].timestamp_ms
+
+
+def test_held_onset_keeps_its_delay() -> None:
+    """timestampMs is when the onset was heard; heldMs, the delay until the chip sent it, is kept
+    in the capture beside it (absent from firmware that doesn't send it)."""
+    session = TestSession()
+    session.set_clock_offset(1_000_000.0)
+    session.start_recording()
+    session.ingest("transient", {"timestampMs": 1000, "heldMs": 32, "strength": 0.5})
+    session.ingest("transient", {"timestampMs": 1100, "heldMs": 0, "strength": 0.6})
+    session.ingest("transient", {"timestampMs": 1200, "strength": 0.7})
+    out = _serialize_raw_capture(session.stop_recording(), 1_000_000.0, None)["transients"]
+    assert out == [
+        {"t": 1.0, "strength": 0.5, "heldMs": 32},
+        {"t": 1.1, "strength": 0.6, "heldMs": 0},
+        {"t": 1.2, "strength": 0.7},
+    ]
 
 
 def test_ingest_audio_music_state() -> None:

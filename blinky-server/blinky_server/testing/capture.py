@@ -9,9 +9,11 @@ from dataclasses import dataclass, field
 
 @dataclass
 class TransientEvent:
-    timestamp_ms: float
+    timestamp_ms: float  # when the chip heard it
     type: str
     strength: float
+    # How much later the chip confirmed and sent it (blinky-firmware#615 on; None before).
+    held_ms: int | None = None
     # Per-firing diagnostics (b145+ firmware; None before): the gates that nearly suppressed it
     # (0x01 bass gate, 0x02 pattern bias, 0x04 crest, 0x08 beat grid) and a feature snapshot.
     gate_mask: int | None = None
