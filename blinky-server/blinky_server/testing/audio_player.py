@@ -53,6 +53,12 @@ MAX_SPREAD_MS = 10.0
 # device's mic buffering and detection, up to the moment the firmware stamps the onset (its
 # TRANSIENT line's timestampMs: when it was heard; since blinky-firmware#615 a hit the firmware
 # confirms later is stamped back by that delay, its heldMs). Calibrated on the test box against the music.
+# - 2026-12-28: 36 ms. blinky-firmware#628 stamps an onset with the moment its audio arrived, on
+#   the mic's sample count, not with the moment the update ran, so the update's compute is out of
+#   the path again: lagCheckMs - lagMs at 55 ms read a median of -18.7 ms (17 staging tracks,
+#   b211-dev-8b11b3ad) and -18.3 ms (12 plays of 4 tracks,
+#   b211-dev-23dd3dc0 and -78f459b3), from about -1 ms on
+#   the builds before it. 55 - 18.7, rounded. docs/TEST_BOX.md, "Audio start".
 # - 2026-11-30: 55 ms. blinky-firmware#148 (11-28) moved that stamp from the start of the
 #   loop to the end of the audio update, so it now includes the update's compute: the offset
 #   (lagCheckMs - lagMs) stepped from a median of +3.1 ms (432 track runs before) to +9.8 ms
@@ -66,21 +72,21 @@ MAX_SPREAD_MS = 10.0
 # +-100 ms around the measured lag). Each score line records the value it was scored with
 # (``audioPathMs``), and stable proposals compare only lines scored with the same one. None
 # scores every run with the lag searched for. Override: BLINKY_AUDIO_PATH_MS (a number, or none).
-AUDIO_PATH_MS: float | None = 55.0
+AUDIO_PATH_MS: float | None = 36.0
 # Score lines from before 2026-11-30 don't record it; they were all scored at this value.
 LEGACY_AUDIO_PATH_MS = 45.0
 # Per platform, where a chip's own path differs from the calibration above (which is the
 # nRF52840's): the mic front end and the analysis cadence are the platform's, so is part of
 # the path.
+# - esp32s3, 2026-12-28: 23 ms, for the same change as above: 8 plays of 4 tracks on the
+#   same builds, scored at 34 ms, read -9.8 to -12.1 ms, median -10.9.
 # - esp32s3, 2026-11-30: 34 ms. Its frame-sized mic DMA (blinky-firmware#182) and ESP-DSP's
 #   FFT (#184) make it detect earlier than the nRF52840. Measured on the box's S3 with
 #   staging 0e1e9ab5 (b211-dev-0e1e9ab5), scored at 55 ms: lagCheckMs - lagMs over 12 track
 #   runs (two rounds of 6 tracks, kickR50 >= 0.73 on all) read -17.4 to -25.6 ms, median -20.9
 #   (-20.7, sd 2.6, without one outlier: techno-minimal-01 at -76.9, the check locked onto its
 #   hats, loneHat 0.97). 55 - 20.9, rounded. docs/TEST_BOX.md, "Audio start".
-#   Re-measure when the S3's 60 fps frame clock (blinky-firmware#187) reaches staging: it
-#   changes the loop's cadence and so may move the onset stamp.
-AUDIO_PATH_MS_BY_PLATFORM: dict[str, float] = {"esp32s3": 34.0}
+AUDIO_PATH_MS_BY_PLATFORM: dict[str, float] = {"esp32s3": 23.0}
 
 
 def audio_path_ms(platform: str | None = None) -> float | None:
