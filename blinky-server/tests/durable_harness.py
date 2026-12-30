@@ -78,7 +78,7 @@ class Protocol:
         effect(f"{self.dev} cmd {cmd}")
         if WORKFLOW.startswith("hardware-checks"):
             return hw_reply(self.dev, cmd)
-        if WORKFLOW.startswith("pattern-lock"):
+        if WORKFLOW == "pattern-lock":
             return pl_reply(self.dev, cmd)
         if cmd == "stream pcm":
             return "OK pcm"
@@ -131,7 +131,6 @@ devices = {
 }
 if WORKFLOW in (
     "pattern-lock",
-    "pattern-lock-configs",
     "capture-pcm",
 ):  # the chips report their firmware (pattern_lock.firmware)
     for d in devices.values():
@@ -252,7 +251,7 @@ async def fake_deploy(*a: Any, **k: Any) -> dict[str, Any]:
     if k.get("release_tag"):  # the stable release (the stable proposals' baseline)
         effect(f"deploy release {k['release_tag']}")
         return {**out, "steps": {"store": {}}}  # the stable path records no flash time
-    if WORKFLOW.startswith("pattern-lock"):  # the runners see the box busy while it reflashes
+    if WORKFLOW == "pattern-lock":  # the runners see the box busy while it reflashes
         assert pattern_lock.deploying(), "the pattern lock deploy isn't marked active"
     effect(f"deploy {k['staging_sha'][:8]}")
     return out
@@ -360,10 +359,9 @@ def hw_reply(dev: str, cmd: str) -> str:
     return "{}"
 
 
-pl_variant: dict[str, int] = {}
 # The configs' registry (``json settings``): name -> (type, category, min, max, default).
 PL_REGISTRY = {
-    "plvariant": ("uint8", "tracker", 0, 7, 0),
+    "votememory": ("uint8", "tracker", 0, 1, 1),
     "verifiervote": ("uint8", "tracker", 0, 2, 0),
     "onsetpatternbias": ("float", "tracker", 0.0, 2.0, 0.3),
 }
@@ -371,19 +369,16 @@ pl_settings: dict[str, dict[str, float]] = {}
 
 
 def pl_reply(dev: str, cmd: str) -> str:
-    """The pattern lock measurement's commands: the variant is set, and json info reports it;
-    with configs, the registry's settings are set, read and listed."""
+    """The pattern lock measurement's commands: the registry's settings are set, read
+    and listed."""
     words = cmd.split()
     mine = pl_settings.setdefault(dev, {k: float(v[4]) for k, v in PL_REGISTRY.items()})
-    if words[:2] == ["set", "plvariant"]:
-        pl_variant[dev] = int(words[2])
     if words[0] == "set" and words[1] in PL_REGISTRY:
         mine[words[1]] = float(words[2])
         return f"{words[1]} = {words[2]}  [tracker]"
     if words[0] == "get" and words[1] in PL_REGISTRY:
         return f"{words[1]} = {mine[words[1]]:.3f}  [tracker]"
     if cmd == "restore_runtime_settings":
-        pl_variant[dev] = 0
         mine.update({k: float(v[4]) for k, v in PL_REGISTRY.items()})
     if cmd == "json settings":
         return json.dumps(
@@ -395,7 +390,7 @@ def pl_reply(dev: str, cmd: str) -> str:
             }
         )
     if cmd == "json info":
-        return json.dumps({"version": STAGING_VERSION, "plVariant": pl_variant.get(dev, 0)})
+        return json.dumps({"version": STAGING_VERSION})
     return "{}"
 
 
@@ -410,23 +405,19 @@ pattern_lock.discover_tracks = workflows.discover_tracks
 pattern_lock.load_track_manifest = lambda d: {t: {"seekOffset": 5} for t in TRACKS}
 pattern_lock.track_seconds = lambda t: 100.0
 workflows._serialize_raw_capture = lambda *a, **k: {"music": {"t": [], "fields": {}}}
+# The full system and a leave-one-out, raw captures kept (persist_raw).
 PL_REQ = {
     "sha": "ab" * 20,
     "device_ids": DEVICES,
     "track_dir": "/fake",
     "track_names": TRACKS,
-    "variants": [0, 3],
+    "configs": [
+        {"name": "full", "settings": {"votememory": 1, "verifiervote": 2}},
+        {"name": "no-vv", "settings": {"votememory": 0, "onsetpatternbias": 0.25}},
+    ],
     "runs": 1,
     "min_s": 90.0,
     "publish": True,
-}
-# Part C's shape: the full system and a leave-one-out, raw captures kept (persist_raw).
-PL_CONFIGS_REQ = {
-    **{k: v for k, v in PL_REQ.items() if k != "variants"},
-    "configs": [
-        {"name": "full", "settings": {"plvariant": 5, "verifiervote": 2}},
-        {"name": "no-vv", "settings": {"plvariant": 5, "onsetpatternbias": 0.25}},
-    ],
 }
 
 
@@ -441,7 +432,7 @@ async def fake_pcm_play(audio_file: str, duration_ms: float, seek: float) -> Any
 
 pcm_capture.play_audio = fake_pcm_play
 pcm_capture.TAIL_S = 0.05
-PCM_REQ = {k: v for k, v in PL_REQ.items() if k not in ("variants", "runs", "publish")}
+PCM_REQ = {k: v for k, v in PL_REQ.items() if k not in ("configs", "runs", "publish")}
 
 
 class FakeCamera:
@@ -578,8 +569,6 @@ async def main() -> None:
             wid = await durable.submit(hardware_checks.hardware_checks, HW_S3_REQ)
         elif WORKFLOW == "pattern-lock":
             wid = await durable.submit(pattern_lock.pattern_lock, PL_REQ)
-        elif WORKFLOW == "pattern-lock-configs":
-            wid = await durable.submit(pattern_lock.pattern_lock, PL_CONFIGS_REQ)
         elif WORKFLOW == "capture-pcm":
             wid = await durable.submit(pcm_capture.capture_pcm, PCM_REQ)
         elif WORKFLOW == "capture-nn":

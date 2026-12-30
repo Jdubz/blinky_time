@@ -60,65 +60,18 @@ def test_a_run_is_the_rest_of_the_track_and_at_least_90_s(
     assert (round(start, 3), round(length, 3)) == want
 
 
-def test_units_are_pass_major_with_the_variants_rotated() -> None:
-    units = pattern_lock.unit_order(["a", "b", "c"], [0, 1, 2, 3], 2)
+def test_units_are_pass_major_with_the_configs_rotated() -> None:
+    configs = [{"name": n, "settings": {"verifiervote": i}} for i, n in enumerate("wxyz")]
+    units = pattern_lock.unit_order(["a", "b", "c"], configs, 2)
     assert len(units) == 3 * 4 * 2
-    first = [(u["track"], u["variant"]) for u in units[:12]]
-    assert first[:4] == [("a", 0), ("a", 1), ("a", 2), ("a", 3)]
-    assert first[4:8] == [("b", 1), ("b", 2), ("b", 3), ("b", 0)]
-    assert first[8:] == [("c", 2), ("c", 3), ("c", 0), ("c", 1)]
+    first = [u["track"] + u["config"] for u in units[:12]]
+    assert first[:4] == ["aw", "ax", "ay", "az"]
+    assert first[4:8] == ["bx", "by", "bz", "bw"]
+    assert first[8:] == ["cy", "cz", "cw", "cx"]
     assert {u["run"] for u in units[:12]} == {1} and {u["run"] for u in units[12:]} == {2}
-    # every (track, variant, run) exactly once
-    assert len({(u["track"], u["variant"], u["run"]) for u in units}) == len(units)
-
-
-def test_k_mem_has_one_row_per_bias_rotated_with_the_variants() -> None:
-    units = pattern_lock.unit_order(["a", "b"], [5, 6], 1, [7, 0])
-    assert [(u["track"], u["variant"], u.get("mem_bias")) for u in units] == [
-        ("a", 5, None),
-        ("a", 6, 7),
-        ("a", 6, 0),
-        ("b", 6, 7),
-        ("b", 6, 0),
-        ("b", 5, None),
-    ]
-    # no biases: K_mem at the firmware's default; other variants carry no bias
-    assert pattern_lock.rows([6, 3]) == [{"variant": 6, "mem_bias": 7}, {"variant": 3}]
-    assert [pattern_lock.row_name(r) for r in pattern_lock.rows([6, 3], [0])] == [
-        "K_mem b0",
-        "K_snare",
-    ]
-    # the bias is in the asset's name, so two rows of one track and run don't replace each other
-    names = {pattern_lock.asset_name(1, u) for u in units[1:3]}
-    assert names == {"001-a-v6b7-r1.json.gz", "001-a-v6b0-r1.json.gz"}
-    assert pattern_lock.asset_name(1, units[0]) == "001-a-v5-r1.json.gz"
-
-
-@pytest.mark.parametrize(
-    ("variants", "biases", "ok"),
-    [
-        ([5, 6], [7, 0], True),
-        ([5, 6], None, True),
-        ([5], [7], False),  # a bias without K_mem
-        ([6], [], False),
-        ([6], [7, 7], False),
-        ([6], [17], False),
-        ([6], [-1], False),
-    ],
-)
-def test_the_request_checks_k_mems_biases(variants: list[int], biases: Any, ok: bool) -> None:
-    from pydantic import ValidationError
-
-    from blinky_server.api.routes_testing import PatternLockRequest
-
-    body = {"sha": "a" * 40, "device_ids": ["x"], "track_dir": "t", "variants": variants}
-    if biases is not None:
-        body["mem_biases"] = biases
-    if ok:
-        assert PatternLockRequest(**body).mem_biases == biases
-    else:
-        with pytest.raises(ValidationError):
-            PatternLockRequest(**body)
+    # every (track, config, run) exactly once, each with its own settings
+    assert len({(u["track"], u["config"], u["run"]) for u in units}) == len(units)
+    assert all(u["settings"] == {"verifiervote": "wxyz".index(u["config"])} for u in units)
 
 
 # -- turn-taking ---------------------------------------------------------------------------------
@@ -260,7 +213,7 @@ def job(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def plan(req: dict[str, Any]) -> dict[str, Any]:
         t = {"seek": 0, "manifest_seek": 0, "duration_ms": 1, "track_s": 1.0}
-        units = [{"track": "t", "variant": 5, "run": r} for r in (1, 2)]
+        units = [{"track": "t", "config": "full", "settings": {}, "run": r} for r in (1, 2)]
         return {"devices": ["x"], "tracks": {"t": t}, "units": units}
 
     async def turn(label: str) -> None:
@@ -356,184 +309,17 @@ def test_a_gh_call_that_hangs_is_a_failed_call(monkeypatch: pytest.MonkeyPatch) 
     assert pattern_lock._gh("api", "rate_limit").returncode != 0
 
 
-class _VariantChip:
-    """A chip whose ``set plvariant`` is lost ``lose`` times before one takes, and whose
-    ``json info`` shows a set that took only ``late`` reads later (the firmware applies it at its
-    next cycle report)."""
-
-    def __init__(self, ident: str, variant: int, lose: int, late: int = 0) -> None:
-        self.id, self.variant, self.lose, self.late, self.sent = ident, variant, lose, late, []
-        self.pending: int | None = None
-        self.protocol = self
-
-    async def send_command(self, cmd: str) -> str:
-        self.sent.append(cmd)
-        if cmd.startswith("set plvariant"):
-            if self.lose > 0:
-                self.lose -= 1
-            elif self.pending is None:  # a set again before the report changes nothing
-                self.pending, self.wait = int(cmd.split()[2]), self.late
-            return "OK"
-        if self.pending is not None:
-            if self.wait == 0:
-                self.variant, self.pending = self.pending, None
-            else:
-                self.wait -= 1
-        return json.dumps({"version": "b1", "plVariant": self.variant})
-
-
-POLLS = int(pattern_lock.VARIANT_APPLY_S / pattern_lock.VARIANT_POLL_S)
-
-
-@pytest.mark.parametrize(
-    ("lose", "late", "ok", "resends"),
-    [
-        (0, 0, True, 1),
-        (1, 0, True, 2),  # the first set again lost, the one halfway takes
-        (2, 0, False, 2),  # both lost
-        (0, 3, True, 1),  # took, shown 3 reads later (the next cycle report)
-        (0, POLLS - 1, True, 2),  # shown at the last read (the halfway set sent meanwhile)
-        (0, POLLS, False, 2),  # not shown in time
-    ],
-)
-async def test_a_lost_or_late_variant_is_waited_for_and_reported(
-    monkeypatch: pytest.MonkeyPatch, lose: int, late: int, ok: bool, resends: int
-) -> None:
-    """A chip not on the variant at the first read is sent it again and read for up to
-    VARIANT_APPLY_S (job ae3ab7068e88: the S3 applies the set at its next cycle report, after
-    the old half second of reads); the sets sent again are reported, and a chip still off after
-    the wait fails the unit."""
-    a = _VariantChip("AAAAAAAAAAAAAAAA", 3, 0)  # the session's set took
-    b = _VariantChip("BBBBBBBBBBBBBBBB", 0, lose, late)  # it didn't
-    slept: list[float] = []
-
-    async def connected(ids: list[str]) -> list[Any]:
-        return [a, b]
-
-    async def sleep(s: float) -> None:
-        slept.append(s)
-
-    monkeypatch.setattr(pattern_lock, "_connected", connected)
-    monkeypatch.setattr(pattern_lock.asyncio, "sleep", sleep)
-    v = await pattern_lock.variant.__wrapped__(["x", "y"], 3)
-    assert v["ok"] is ok and v["got"]["AAAAAAAAAAAA"] == 3
-    assert "AAAAAAAAAAAA" not in v["retries"] and a.sent == ["json info"]
-    assert v["retries"]["BBBBBBBBBBBB"] == [0] * resends
-    assert sum(slept) <= pattern_lock.VARIANT_APPLY_S
-
-
-class _BiasChip:
-    """A chip on K_mem whose plmembias set takes only from the ``takes``-th one sent (0: the
-    session's); ``bias`` None: a firmware without the setting (no plMemBias in json info)."""
-
-    def __init__(self, ident: str, bias: int | None, takes: int = 0) -> None:
-        self.id, self.bias, self.takes, self.sent = ident, bias, takes, []
-        self.protocol = self
-
-    async def send_command(self, cmd: str) -> str:
-        self.sent.append(cmd)
-        if cmd.startswith("set plmembias") and self.bias is not None:
-            if self.takes == 0:
-                self.bias = int(cmd.split()[2])
-            self.takes -= 1
-            return "OK"
-        if cmd.startswith("set "):
-            return "OK"
-        info: dict[str, Any] = {"version": "b1", "plVariant": 6}
-        if self.bias is not None:
-            info["plMemBias"] = self.bias
-        return json.dumps(info)
-
-
-@pytest.mark.parametrize(
-    ("start", "takes", "ok"), [(0, 0, True), (7, 0, True), (7, 9, False), (None, 0, False)]
-)
-async def test_k_mems_bias_is_checked_and_sent_again(
-    monkeypatch: pytest.MonkeyPatch, start: int | None, takes: int, ok: bool
-) -> None:
-    """A chip on the variant but not the bias is sent both again; one that never reports the
-    bias (an older firmware) fails the unit."""
-    chip = _BiasChip("AAAAAAAAAAAAAAAA", start, takes)
-
-    async def connected(ids: list[str]) -> list[Any]:
-        return [chip]
-
-    async def sleep(s: float) -> None:
-        pass
-
-    monkeypatch.setattr(pattern_lock, "_connected", connected)
-    monkeypatch.setattr(pattern_lock.asyncio, "sleep", sleep)
-    v = await pattern_lock.variant.__wrapped__(["x"], 6, 0)
-    assert v["ok"] is ok
-    if start == 0:
-        assert chip.sent == ["json info"] and not v["retries"]
-    else:
-        assert "set plvariant 6" in chip.sent and "set plmembias 0" in chip.sent
-    if not ok:
-        assert v["got"]["AAAAAAAAAAAA"] != [6, 0]
-
-
-class _ShadowStateChip:
-    """A chip on K_gate whose plshadow set takes (``has``), or a firmware without the setting
-    (no plShadow in json info)."""
-
-    def __init__(self, has: bool) -> None:
-        self.id, self.has, self.shadow, self.sent = "AAAAAAAAAAAAAAAA", has, 0, []
-        self.protocol = self
-
-    async def send_command(self, cmd: str) -> str:
-        self.sent.append(cmd)
-        if cmd == "set plshadow 1" and self.has:
-            self.shadow = 1
-        if cmd.startswith("set "):
-            return "OK"
-        info: dict[str, Any] = {"version": "b1", "plVariant": 5}
-        if self.has:
-            info["plShadow"] = self.shadow
-        return json.dumps(info)
-
-
-@pytest.mark.parametrize("has", [True, False])
-async def test_the_shadow_record_is_checked_and_sent_again(
-    monkeypatch: pytest.MonkeyPatch, has: bool
-) -> None:
-    """With ``shadow`` the state is [plVariant, plShadow]: a chip not on plShadow 1 is sent the
-    sets again, and a firmware without the setting fails the unit."""
-    chip = _ShadowStateChip(has)
-
-    async def connected(ids: list[str]) -> list[Any]:
-        return [chip]
-
-    async def sleep(s: float) -> None:
-        pass
-
-    monkeypatch.setattr(pattern_lock, "_connected", connected)
-    monkeypatch.setattr(pattern_lock.asyncio, "sleep", sleep)
-    v = await pattern_lock.variant.__wrapped__(["x"], 5, None, True)
-    assert v["ok"] is has
-    assert "set plshadow 1" in chip.sent and "set plvariant 5" in chip.sent
-    assert v["got"]["AAAAAAAAAAAA"] == ([5, 1] if has else [5, None])
-    # without shadow the state stays the plain variant (a job from before the parameter)
-    chip2 = _ShadowStateChip(has)
-    monkeypatch.setattr(pattern_lock, "_connected", lambda ids: _one(chip2))
-    v2 = await pattern_lock.variant.__wrapped__(["x"], 5)
-    assert v2["ok"] and v2["got"]["AAAAAAAAAAAA"] == 5 and chip2.sent == ["json info"]
-
-
-async def _one(chip: Any) -> list[Any]:
-    return [chip]
-
-
-def test_the_meta_says_the_shadow_was_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_meta_names_the_config_and_its_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     import types
 
     monkeypatch.setattr(pattern_lock, "DBOS", types.SimpleNamespace(workflow_id="job-1"))
-    p = {"tracks": {"t": {"seek": 1.0, "manifest_seek": 1.0, "duration_ms": 90000, "track_s": 120.0}},
+    p = {"tracks": {"t": {"seek": 1.0, "manifest_seek": 2.0, "duration_ms": 90000, "track_s": 120.0}},
          "devices": ["grid"]}  # fmt: skip
-    unit = {"track": "t", "variant": 5, "run": 1}
-    with_shadow = pattern_lock._meta({"sha": "s", "shadow": True}, p, unit, "b1")
-    without = pattern_lock._meta({"sha": "s"}, p, unit, "b1")
-    assert with_shadow["shadow"] is True and "shadow" not in without
+    unit = {"track": "t", "config": "full", "settings": {"verifiervote": 2}, "run": 1}
+    m = pattern_lock._meta({"sha": "s"}, p, unit, "b1")
+    assert m["config"] == "full" and m["settings"] == {"verifiervote": 2} and m["unit"] == unit
+    assert (m["job"], m["sha"], m["version"]) == ("job-1", "s", "b1")
+    assert (m["seek_s"], m["manifest_seek_s"], m["device_ids"]) == (1.0, 2.0, ["grid"])
 
 
 def test_clipping_is_the_growth_over_the_run_and_unknown_is_not_zero() -> None:
@@ -557,7 +343,7 @@ async def test_the_unit_reads_the_clip_counter_before_and_after(
 
         async def send_command(self, cmd: str) -> str:
             self.sent.append(cmd)
-            return json.dumps({"version": "b1", "plVariant": 3, "clipSamples": self.n})
+            return json.dumps({"version": "b1", "clipSamples": self.n})
 
     chip = Chip()
 
@@ -565,7 +351,7 @@ async def test_the_unit_reads_the_clip_counter_before_and_after(
         return [chip]
 
     monkeypatch.setattr(pattern_lock, "_connected", connected)
-    v = await pattern_lock.variant.__wrapped__(["x"], 3)
+    v = await pattern_lock.applied.__wrapped__(["x"], {})
     chip.n = 107
     after = await pattern_lock.restore.__wrapped__(["x"])
     assert pattern_lock.clipped(v["clip"], after) == {"AAAAAAAAAAAA": 7}
@@ -602,7 +388,11 @@ def test_chip_ids_become_platforms_everywhere(chips: Any, tmp_path: Path) -> Non
         "scores": {i[:12]: {"drums": {"lagMs": 230}, "who": i[:12]} for i in ids},
         "audio_start": {"lag_ms": 230},
     }
-    meta = {"job": "j1", "unit": {"track": "t", "variant": 1, "run": 2}, "device_ids": ids}
+    meta = {
+        "job": "j1",
+        "unit": {"track": "t", "config": "full", "settings": {}, "run": 2},
+        "device_ids": ids,
+    }
     out = pattern_lock.bundle(meta, result, pattern_lock._platforms(ids))
     text = json.dumps(out)
     assert all(i not in text and i[:12] not in text for i in ids), text
@@ -610,7 +400,7 @@ def test_chip_ids_become_platforms_everywhere(chips: Any, tmp_path: Path) -> Non
     assert out["chips"]["esp32s3"]["capture"]["note"] == "on esp32s3"
     assert out["chips"]["nrf52840"]["score"]["drums"]["lagMs"] == 230
     assert out["schema"] == pattern_lock.SCHEMA and "device_ids" not in out
-    assert out["unit"] == {"track": "t", "variant": 1, "run": 2}
+    assert out["unit"] == {"track": "t", "config": "full", "settings": {}, "run": 2}
 
 
 def test_two_chips_of_one_platform_are_numbered(chips: Any) -> None:
@@ -620,7 +410,11 @@ def test_two_chips_of_one_platform_are_numbered(chips: Any) -> None:
 
 
 def test_a_failed_playback_is_published_as_failed(chips: Any) -> None:
-    meta = {"job": "j1", "unit": {"track": "t", "variant": 0, "run": 1}, "device_ids": []}
+    meta = {
+        "job": "j1",
+        "unit": {"track": "t", "config": "full", "settings": {}, "run": 1},
+        "device_ids": [],
+    }
     out = pattern_lock.bundle(meta, None, {})
     assert out["failed"] == "playback failed" and out["chips"] == {}
 
@@ -641,18 +435,25 @@ async def test_publish_uploads_one_gzipped_asset_to_the_jobs_release(
     monkeypatch.setattr(pattern_lock, "_gh", gh)
     meta = {
         "job": "j1",
-        "unit": {"track": "trance-party", "variant": 2, "run": 1},
+        "unit": {"track": "trance-party", "config": "no-vv", "settings": {}, "run": 1},
         "device_ids": ["87DE9B58C90AFE2D"],
     }
     res = await pattern_lock.publish.__wrapped__("j1", 7, meta, None)  # type: ignore[attr-defined]
-    assert res["asset"] == "007-trance-party-v2-r1.json.gz"
+    assert res["asset"] == "007-trance-party-no-vv-r1.json.gz"
     assert [c[:2] for c in calls] == [
         ("release", "view"),
         ("release", "create"),
         ("release", "upload"),
     ]
     assert calls[1][2] == "chip-pl-j1" and "--prerelease" in calls[1]
-    assert uploaded[res["asset"]]["unit"]["variant"] == 2
+    assert uploaded[res["asset"]]["unit"]["config"] == "no-vv"
+
+
+CONFIGS = [
+    {"name": "full", "settings": {"verifiervote": 2, "onsetpatternbias": 0.25}},
+    {"name": "no-vv", "settings": {"verifiervote": 0}},
+    {"name": "defaults", "settings": {}},  # the firmware's defaults: a row too
+]
 
 
 # -- the route -----------------------------------------------------------------------------------
@@ -680,28 +481,43 @@ async def box() -> AsyncGenerator[tuple[AsyncClient, FakeFleet, list[Any]], None
 
 async def test_the_route_submits_with_the_defaults(box: Any) -> None:
     c, _, got = box
-    body = {"sha": SHA, "device_ids": ["grid", "s3"], "track_dir": "/tmp"}
+    body = {"sha": SHA, "device_ids": ["grid", "s3"], "track_dir": "/tmp", "configs": CONFIGS}
     r = await c.post("/api/test/pattern-lock", json=body)
     assert r.status_code == 200 and r.json()["job_id"] == "job-9"
-    name, req = got[0]
-    assert name == "pattern_lock"
-    assert req["variants"] == [0, 1, 2, 3] and req["runs"] == 2 and req["min_s"] == 90.0
-    assert req["publish"] is True and req["device_ids"] == ["grid", "s3"]
-    assert req["source"] == "staging" and "shadow" not in req
-    r = await c.post("/api/test/pattern-lock", json={**body, "variants": [5], "shadow": True})
-    assert r.status_code == 200 and got[-1][1]["shadow"] is True
-    got.pop()
-    # K_soft (4) and K_gate (5): the variants are the firmware's, accepted like the rest
-    r = await c.post("/api/test/pattern-lock", json={**body, "variants": [3, 4, 5]})
-    assert r.status_code == 200 and got[1][1]["variants"] == [3, 4, 5]
+    assert got == [
+        (
+            "pattern_lock",
+            {
+                **body,
+                "source": "staging",
+                "track_names": None,
+                "runs": 2,
+                "min_s": 90.0,
+                "publish": True,
+            },
+        )
+    ]
+    # one row at the firmware's defaults is a whole job
+    one = [{"name": "defaults", "settings": {}}]
+    r = await c.post("/api/test/pattern-lock", json={**body, "configs": one})
+    assert r.status_code == 200 and got[1][1]["configs"] == one
 
 
 async def test_the_route_is_the_box_only_and_checks_its_request(box: Any) -> None:
     c, fleet, got = box
-    body = {"sha": SHA, "device_ids": ["grid"], "track_dir": "/tmp"}
+    body = {"sha": SHA, "device_ids": ["grid"], "track_dir": "/tmp", "configs": CONFIGS}
+    none = {k: v for k, v in body.items() if k != "configs"}
+    assert (await c.post("/api/test/pattern-lock", json=none)).status_code == 422
     for bad in (
-        {"variants": [0, len(pattern_lock.VARIANTS)]},  # one past the firmware's last
-        {"variants": [1, 1]},
+        # unknown fields are refused, not ignored
+        {"variants": [0]},
+        {"mem_biases": [7]},
+        {"shadow": True},
+        {"shadow": False},
+        {"configs": [{**CONFIGS[0], "variant": 5}]},
+        {"configs": []},
+        {"configs": [CONFIGS[0], CONFIGS[0]]},
+        {"configs": [{"name": "x", "settings": {"wifissid": 1}}]},
         {"runs": 0},
         {"sha": "abc"},
         {"source": "dev_build"},
@@ -714,59 +530,13 @@ async def test_the_route_is_the_box_only_and_checks_its_request(box: Any) -> Non
     assert got == []
 
 
-def test_hardware_checks_accept_every_variant() -> None:
-    """The hardware checks' cycle-record validator takes exactly the job's variants."""
-    from blinky_server.testing import hardware_checks, pattern_lock
-
-    assert frozenset(pattern_lock.VARIANTS) == hardware_checks._PL_VARIANTS
-
-
-# -- configs (coupled rhythm plan part C) ---------------------------------------------------------
-
-CONFIGS = [
-    {"name": "full", "settings": {"plvariant": 5, "verifiervote": 2}},
-    {"name": "no-vv", "settings": {"plvariant": 5}},
-    {"name": "defaults", "settings": {}},  # the firmware's defaults: a row too
-]
-
-
-def test_the_shadow_record_joins_every_configs_settings() -> None:
-    """With ``shadow`` each config row also sets plshadow (a config's own value kept), so the
-    config path checks it against the registry, reads it back and restores it like the rest."""
-    got = pattern_lock.shadowed([*CONFIGS, {"name": "off", "settings": {"plshadow": False}}], True)
-    assert got is not None
-    assert [c["settings"].get("plshadow") for c in got] == [True, True, True, False]
-    assert got[0]["settings"] == {"plvariant": 5, "verifiervote": 2, "plshadow": True}
-    assert CONFIGS[0]["settings"] == {"plvariant": 5, "verifiervote": 2}  # not changed in place
-    assert pattern_lock.shadowed(CONFIGS, False) is CONFIGS
-    assert pattern_lock.shadowed(None, True) is None
-    assert pattern_lock.config_sets(got[0]["settings"])[-1] == "set plshadow 1"
-
-
-def test_configs_are_rows_rotated_and_named() -> None:
-    units = pattern_lock.unit_order(["a", "b"], [], 1, None, CONFIGS)
-    assert [(u["track"], u["config"]) for u in units] == [
-        ("a", "full"),
-        ("a", "no-vv"),
-        ("a", "defaults"),
-        ("b", "no-vv"),
-        ("b", "defaults"),
-        ("b", "full"),
-    ]
-    assert units[0]["settings"] == {"plvariant": 5, "verifiervote": 2} and "variant" not in units[0]
-    assert pattern_lock.row_name(units[0]) == "full"
-    assert pattern_lock.asset_name(7, units[0]) == "007-a-full-r1.json.gz"
-    # the configs replace the variants: what a variant request would run is ignored
-    assert pattern_lock.rows([0, 1], [7], CONFIGS)[0] == {
-        "config": "full",
-        "settings": {"plvariant": 5, "verifiervote": 2},
-    }
+# -- configs -------------------------------------------------------------------------------------
 
 
 def test_a_config_rows_raw_capture_carries_its_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """test-raw/<job>/<track>-<n>-<config>-<chip>.json; a variant row's name as before."""
+    """test-raw/<job>/<track>-<n>-<config>-<chip>.json; without a config, as validation names it."""
     from blinky_server.testing import workflows
 
     monkeypatch.setattr(workflows, "data_dir", lambda: tmp_path)
@@ -784,57 +554,53 @@ def test_the_request_takes_configs() -> None:
     from blinky_server.api.routes_testing import PatternLockRequest
 
     r = PatternLockRequest(**_body(configs=CONFIGS))
-    assert [c.name for c in r.configs or []] == ["full", "no-vv", "defaults"]
+    assert [c.name for c in r.configs] == ["full", "no-vv", "defaults"]
     # floats and bools as given; a bool stays a bool, not 1
     r = PatternLockRequest(
         **_body(
             configs=[{"name": "x", "settings": {"onsetpatternbias": 0.25, "plpfoldfrac": True}}]
         )
     )
-    assert (r.configs or [])[0].settings == {"onsetpatternbias": 0.25, "plpfoldfrac": True}
-    assert isinstance((r.configs or [])[0].settings["plpfoldfrac"], bool)
+    assert r.configs[0].settings == {"onsetpatternbias": 0.25, "plpfoldfrac": True}
+    assert isinstance(r.configs[0].settings["plpfoldfrac"], bool)
 
 
 @pytest.mark.parametrize(
-    ("configs", "extra", "why"),
+    ("configs", "why"),
     [
-        ([], {}, "empty"),
-        ([{"name": "a", "settings": {}}, {"name": "A", "settings": {}}], {}, "twice"),
-        ([{"name": "a/b", "settings": {}}], {}, "must match"),
-        ([{"name": "", "settings": {}}], {}, "must match"),
-        ([{"name": "a", "settings": {"Plvariant": 1}}], {}, "registry setting's name"),
-        ([{"name": "a", "settings": {"set plvariant": 1}}], {}, "registry setting's name"),
-        ([{"name": "a", "settings": {"plvariant 1\nsave": 1}}], {}, "registry setting's name"),
-        ([{"name": "a", "settings": {"deviceid": 1}}], {}, "the device"),
-        ([{"name": "a", "settings": {"wifi_ssid": 1}}], {}, "the device"),
-        ([{"name": "a", "settings": {"blename": 1}}], {}, "the device"),
-        ([{"name": "a", "settings": {"bootloadermode": 1}}], {}, "the device"),
-        ([{"name": "a", "settings": {"saveall": 1}}], {}, "the device"),
-        ([{"name": "a", "settings": {"ledbrightness": 1}}], {}, "the device"),
-        ([{"name": "a", "settings": {"x": 1e-9}}], {}, "6 decimals"),
-        ([{"name": "a", "settings": {"x": "2"}}], {}, None),  # a string is no value
-        ([{"name": "a", "settings": {"x": None}}], {}, None),
-        (CONFIGS, {"variants": [0, 3]}, "replace variants"),
-        (CONFIGS, {"mem_biases": [7]}, "replace variants"),
-        ([{"name": f"c{i}", "settings": {}} for i in range(33)], {}, "at most"),
+        ([], "at least 1"),
+        ([{"name": "a", "settings": {}}, {"name": "A", "settings": {}}], "twice"),
+        ([{"name": "a/b", "settings": {}}], "must match"),
+        ([{"name": "", "settings": {}}], "must match"),
+        ([{"name": "a", "settings": {"Verifiervote": 1}}], "registry setting's name"),
+        ([{"name": "a", "settings": {"set verifiervote": 1}}], "registry setting's name"),
+        ([{"name": "a", "settings": {"verifiervote 1\nsave": 1}}], "registry setting's name"),
+        ([{"name": "a", "settings": {"deviceid": 1}}], "the device"),
+        ([{"name": "a", "settings": {"wifi_ssid": 1}}], "the device"),
+        ([{"name": "a", "settings": {"blename": 1}}], "the device"),
+        ([{"name": "a", "settings": {"bootloadermode": 1}}], "the device"),
+        ([{"name": "a", "settings": {"saveall": 1}}], "the device"),
+        ([{"name": "a", "settings": {"ledbrightness": 1}}], "the device"),
+        ([{"name": "a", "settings": {"x": 1e-9}}], "6 decimals"),
+        ([{"name": "a", "settings": {"x": "2"}}], None),  # a string is no value
+        ([{"name": "a", "settings": {"x": None}}], None),
+        ([{"name": f"c{i}", "settings": {}} for i in range(33)], "at most"),
     ],
 )
-def test_the_request_refuses_bad_configs(
-    configs: Any, extra: dict[str, Any], why: str | None
-) -> None:
+def test_the_request_refuses_bad_configs(configs: Any, why: str | None) -> None:
     from pydantic import ValidationError
 
     from blinky_server.api.routes_testing import PatternLockRequest
 
     with pytest.raises(ValidationError, match=why):
-        PatternLockRequest(**_body(configs=configs, **extra))
+        PatternLockRequest(**_body(configs=configs))
 
 
 def test_no_registry_setting_of_today_is_refused_by_name() -> None:
     """The audio pipeline's settings (blinky-firmware SerialConsole::registerSettings,
-    2026-12-26) pass the name check; slotsaveconf is a confidence, not a save."""
+    2026-12-30) pass the name check; slotsaveconf is a confidence, not a save."""
     for name in (
-        "plvariant", "plmembias", "verifiervote", "onsetpatternbias", "plpfoldfrac",
+        "plfill", "votememory", "verifiervote", "onsetpatternbias", "plpfoldfrac",
         "beatgatetrust", "slotsaveconf", "slotseedblend", "onsetmaxframes", "audio_amp",
         "peaktau", "bassflux",
     ):  # fmt: skip
@@ -851,7 +617,7 @@ def test_values_are_sent_as_set_takes_them(value: Any, sent: str) -> None:
 
 
 REGISTRY = [
-    {"name": "plvariant", "value": 0, "type": "uint8", "cat": "tracker", "min": 0, "max": 7},
+    {"name": "votememory", "value": 0, "type": "uint8", "cat": "tracker", "min": 0, "max": 7},
     {"name": "verifiervote", "value": 0, "type": "uint8", "cat": "tracker", "min": 0, "max": 2},
     {"name": "plpfoldfrac", "value": False, "type": "bool", "cat": "tracker", "min": 0, "max": 1},
     {"name": "onsetpatternbias", "value": 0.3, "type": "float", "cat": "tracker", "min": 0.0,
@@ -916,13 +682,13 @@ async def test_configs_are_checked_against_every_chips_registry(
     """At the unit's start, on the build measured: after a reset, so the values read are the
     defaults the run's restore must bring back."""
     configs = [
-        {"name": "full", "settings": {"plvariant": 5, "verifiervote": 2, "plpfoldfrac": True}},
+        {"name": "full", "settings": {"votememory": 5, "verifiervote": 2, "plpfoldfrac": True}},
         {"name": "bias", "settings": {"onsetpatternbias": 0.5}},
     ]
     r = await pattern_lock.check_settings.__wrapped__(["x", "y"], configs)
     assert r == {
         "defaults": {
-            c: {"onsetpatternbias": 0.3, "plpfoldfrac": False, "plvariant": 0, "verifiervote": 0}
+            c: {"onsetpatternbias": 0.3, "plpfoldfrac": False, "votememory": 0, "verifiervote": 0}
             for c in ("AAAAAAAAAAAA", "BBBBBBBBBBBB")
         }
     }
@@ -969,23 +735,23 @@ async def test_an_unreadable_registry_is_refused(monkeypatch: pytest.MonkeyPatch
 async def test_a_lost_set_is_sent_again_and_one_never_applied_fails(
     registry_chips: list[_RegistryChip], lose: int, ok: bool
 ) -> None:
-    settings = {"plvariant": 5, "onsetpatternbias": 0.25, "plpfoldfrac": True}
+    settings = {"votememory": 5, "onsetpatternbias": 0.25, "plpfoldfrac": True}
     for c in registry_chips:
         for cmd in pattern_lock.config_sets(settings):  # the session's sets
             await c.send_command(cmd)
     b = registry_chips[1]
     b.lose = {"verifiervote": 0}
-    b.values["plvariant"] = 0  # B's session set was lost; so are the next ``lose - 1``
-    b.lose["plvariant"] = lose - 1 if lose else 0
+    b.values["votememory"] = 0  # B's session set was lost; so are the next ``lose - 1``
+    b.lose["votememory"] = lose - 1 if lose else 0
     if lose == 0:
-        b.values["plvariant"] = 5
+        b.values["votememory"] = 5
     r = await pattern_lock.applied.__wrapped__(["x", "y"], settings)
     assert r["ok"] is ok and r["clip"] == {"AAAAAAAAAAAA": 4, "BBBBBBBBBBBB": 4}
     assert "AAAAAAAAAAAA" not in r["retries"] and "AAAAAAAAAAAA" not in r["off"]
     if lose:
         assert r["retries"]["BBBBBBBBBBBB"] == min(lose, pattern_lock.SETTING_APPLY_TRIES - 1)
     if not ok:
-        assert r["off"] == {"BBBBBBBBBBBB": {"plvariant": 0.0}}
+        assert r["off"] == {"BBBBBBBBBBBB": {"votememory": 0.0}}
 
 
 async def test_the_restore_is_read_back_and_a_setting_left_over_fails(
@@ -1035,12 +801,11 @@ def test_each_config_row_reports_drum_f_and_detection_latency() -> None:
     }
     assert s2["BBBBBBBBBBBB"]["detection_latency"]["counted"] is False  # too few kicks
     assert pattern_lock.row_scores(None) == {}
-    st = {"plvariant": 5}
+    st = {"votememory": 5}
     units = [
         {"track": "a", "config": "full", "settings": st, "run": 1, "scores": s1},
         {"track": "b", "config": "full", "settings": st, "run": 1, "scores": s2},
         {"track": "a", "config": "none", "settings": {}, "run": 1, "scores": {}},
-        {"track": "a", "variant": 3, "run": 1},  # never in a configs job; ignored
     ]
     rows = pattern_lock.config_summary(units)
     assert set(rows) == {"full", "none"} and rows["full"]["runs"] == 2
@@ -1055,50 +820,14 @@ def test_each_config_row_reports_drum_f_and_detection_latency() -> None:
 def test_a_config_rows_bundle_names_it(chips: Any) -> None:
     meta = {
         "job": "j1",
-        "unit": {"track": "t", "config": "full", "settings": {"plvariant": 5}, "run": 1},
+        "unit": {"track": "t", "config": "full", "settings": {"votememory": 5}, "run": 1},
         "config": "full",
-        "settings": {"plvariant": 5},
+        "settings": {"votememory": 5},
         "device_ids": [],
     }
     out = pattern_lock.bundle(meta, None, {})
-    assert out["config"] == "full" and out["settings"] == {"plvariant": 5}
+    assert out["config"] == "full" and out["settings"] == {"votememory": 5}
     assert out["unit"]["config"] == "full"
-
-
-async def test_the_route_submits_configs_without_the_variants(box: Any) -> None:
-    c, _, got = box
-    body = {"sha": SHA, "device_ids": ["grid", "s3"], "track_dir": "/tmp", "configs": CONFIGS}
-    r = await c.post("/api/test/pattern-lock", json=body)
-    assert r.status_code == 200, r.text
-    req = got[0][1]
-    assert req["configs"] == CONFIGS and "variants" not in req and "mem_biases" not in req
-    for bad in (
-        {"configs": []},
-        {"configs": [CONFIGS[0], CONFIGS[0]]},
-        {"configs": [{"name": "x", "settings": {"wifissid": 1}}]},
-        {"configs": CONFIGS, "variants": [0]},
-    ):
-        r = await c.post("/api/test/pattern-lock", json={**body, **bad})
-        assert r.status_code == 422, (bad, r.text)
-    assert len(got) == 1
-
-
-async def test_a_variant_request_is_submitted_as_before(box: Any) -> None:
-    """The old path's request, key for key: no ``configs`` key added."""
-    c, _, got = box
-    body = {
-        "sha": SHA,
-        "device_ids": ["grid"],
-        "track_dir": "/tmp",
-        "variants": [6],
-        "mem_biases": [7, 0],
-    }
-    assert (await c.post("/api/test/pattern-lock", json=body)).status_code == 200
-    assert set(got[0][1]) == {
-        "sha", "source", "device_ids", "track_dir", "track_names", "variants", "mem_biases",
-        "runs", "min_s", "publish",
-    }  # fmt: skip
-    assert got[0][1]["variants"] == [6] and got[0][1]["mem_biases"] == [7, 0]
 
 
 async def test_a_refused_config_ends_the_job_before_anything_is_set_or_played(

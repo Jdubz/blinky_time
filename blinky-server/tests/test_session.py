@@ -289,26 +289,22 @@ def test_raw_capture_carries_the_music_stream_in_columns() -> None:
     json.dumps(out)  # serialisable as written to the capture file
 
 
-def test_raw_capture_carries_the_shadow_record_beside_its_cycle_record() -> None:
-    """The pattern lock's shadow record (pls, blinky-firmware plan 5.3i) reaches the raw capture
-    as any "m" field does: its own column, the value as sent, on its record's line; None on the
-    lines without one."""
+def test_raw_capture_carries_the_cycle_record() -> None:
+    """The pattern lock's cycle record (plr) reaches the raw capture as any "m" field does: its own
+    column, the value as sent; None on the lines without one."""
     from blinky_server.testing import test_runner
     from blinky_server.testing.test_session import SessionData
 
     plr = [3, 5, 640, 32768, 2048000, 1, 31, "01010101", 33, "0100000000", 1]
-    pls = [3, 640, 32768, 2048000, 7, 1, 31, "01010101", 31, "01000000", 31, "01010101", 31,
-           "01010101", 0, "", 0, "", 510, 635, 0, [6, 1, 200, 2, 3, -1]]  # fmt: skip
     stream = [
         (1000.0, {"ts": 2, "sf": 639}),
-        (1016.0, {"ts": 18, "sf": 641, "plr": plr, "pls": pls}),
+        (1016.0, {"ts": 18, "sf": 641, "plr": plr}),
         (1032.0, {"ts": 34, "sf": 642}),
     ]
     data = SessionData(duration=200.0, start_time=1000.0, music_stream=stream)
     out = test_runner._serialize_raw_capture(data, 1000.0, None)
-    assert out["music"]["fields"]["pls"] == [None, pls, None]
     assert out["music"]["fields"]["plr"] == [None, plr, None]
-    assert json.loads(json.dumps(out))["music"]["fields"]["pls"][1] == pls
+    assert json.loads(json.dumps(out))["music"]["fields"]["plr"][1] == plr
 
 
 def test_settle_filter_keeps_the_music_stream_after_the_cutoff() -> None:

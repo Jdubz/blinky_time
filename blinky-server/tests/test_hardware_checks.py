@@ -1216,7 +1216,7 @@ def _set(i: int, j: int, val: Any) -> Any:
         (_set(5, 7, "01010180"), "a bin past the signal's 31"),
         (_set(5, 9, "01zz000000"), "a fold mask that isn't hex"),
         (_set(5, 8, 265), "a fold longer than MAX_BINS"),
-        (_set(5, 1, max(hc._PL_VARIANTS) + 1), "a variant past the firmware's last"),
+        (_set(5, 1, max(hc._PL_PREDICTORS) + 1), "a predictor past the firmware's last"),
         (_set(5, 4, 0), "a period of 0"),
         (_set(5, 10, 2), "a fold lock other than 0 or 1"),
         (_set(5, 0, 7), "records out of order (cycle 5 reads 7, then 6)"),
@@ -1239,127 +1239,17 @@ def test_a_dropped_line_loses_a_record_within_the_allowance() -> None:
     assert _verdicts(cap)["rhythm signals"] == hc.NO
 
 
-def _shadow_of(rec: list[Any]) -> list[Any]:
-    """The shadow a K_snare (variant 0's records here: no expert) record would carry: K_snare,
-    K_soft and K_mem the record's bins, F the fold's, S3 and C absent, one event."""
-    n, mask = rec[6], rec[7]
-    return [rec[0], rec[2], rec[3], rec[4], 7, 0, n, mask, n, mask, n, mask, n, mask, 0, "", 0, "",
-            rec[2] - 100, rec[2] - hc.PLS_LATE, 0, [hc.PLS_LATE + 1, 1, 200]]  # fmt: skip
-
-
-def _with_shadows(
-    cap: dict[str, Any], variant: int = 0, edit: Any = None, start: int = 1
-) -> dict[str, Any]:
-    """_with_records' capture with each record's shadow on its line from record ``start`` on (on
-    ``variant``); ``edit(n, rec, sh)`` changes record n's shadow (None: none sent)."""
-    cap = _with_records(cap, edit=None if variant == 0 else (lambda n, r: [r[0], variant, *r[2:]]))
-    for r in cap["devices"]["grid"]["rows"]:
-        rec = r.get("plr")
-        if rec is None or rec[0] < start:
-            continue
-        sh = _shadow_of(rec)
-        if edit is not None:
-            sh = edit(rec[0], rec, sh)
-        if sh is not None:
-            r["pls"] = sh
-    return cap
-
-
-def _sh_set(i: int, j: int, val: Any) -> Any:
-    def edit(n: int, rec: list[Any], sh: list[Any]) -> list[Any]:
-        if n == i:
-            sh = list(sh)
-            sh[j] = val
-        return sh
-
-    return edit
-
-
-def test_shadow_records_pass_beside_their_records() -> None:
-    v = _verdicts(_with_shadows(hw_synth.response()))
-    assert v["rhythm signals"] == hc.YES
-    # K_gate's records: its own bins K_snare's (gate 0) or K_soft's (gate bit 0 set)
-    assert _verdicts(_with_shadows(hw_synth.response(), variant=5))["rhythm signals"] == hc.YES
-    soft = _sh_set(4, 5, 1)  # record 4's K_gate read K_soft: the same bins here
-    assert (
-        _verdicts(_with_shadows(hw_synth.response(), variant=5, edit=soft))["rhythm signals"]
-        == hc.YES
-    )
-    # the shadow starts a few records in (plshadow took effect at a later report)
-    assert _verdicts(_with_shadows(hw_synth.response(), start=3))["rhythm signals"] == hc.YES
-    row = hc._row({"m": {"ts": 1000, "plr": [1], "pls": [2]}}, 0.0)
-    assert row is not None and row["pls"] == [2]
-
-
-def _own_apart(n: int, rec: list[Any], sh: list[Any]) -> list[Any]:
-    if n == 6:
-        sh = list(sh)
-        sh[7] = "00000000"  # K_snare's bins, the gate's choice under K_gate, off the record's
-    return sh
-
-
-@pytest.mark.parametrize(
-    ("edit", "variant", "why"),
-    [
-        (_sh_set(5, 0, 99), 0, "a shadow of another cycle than its record"),
-        (_sh_set(5, 1, 7), 0, "a shadow at another frame"),
-        (_sh_set(5, 9, "0101"), 0, "a mask shorter than its bins"),
-        (_sh_set(5, 6, 0), 0, "a prediction of no bins"),
-        (_sh_set(5, 19, 1), 0, "a window not ending LATE before the report"),
-        (_sh_set(5, 21, [6, 4, 200]), 0, "an event of no kind"),
-        (_sh_set(5, 21, [6, 1, 256]), 0, "a vp past 255"),
-        (lambda n, r, sh: sh[:20], 0, "a shadow of 20 fields"),
-        (lambda n, r, sh: [] if n == 5 else sh, 0, "an empty shadow"),
-        (lambda n, r, sh: None if n == 6 else sh, 0, "a record without its shadow after the first"),
-        (_own_apart, 5, "K_gate's own bins not its expert's"),
-        (_own_apart, 3, "K_snare's own bins not its expert's"),
-    ],
-)
-def test_shadow_records_fail_when_wrong(edit: Any, variant: int, why: str) -> None:
-    cap = _with_shadows(hw_synth.response(), variant=variant, edit=edit)
-    assert _verdicts(cap)["rhythm signals"] == hc.NO, why
-
-
-def test_a_shadow_without_its_record_fails() -> None:
-    cap = _with_shadows(hw_synth.response())
-    rows = cap["devices"]["grid"]["rows"]
-    k = next(i for i, r in enumerate(rows) if r.get("pls") is not None)
-    rows[k + 1]["pls"] = rows[k]["pls"]
-    assert _verdicts(cap)["rhythm signals"] == hc.NO
+def test_cycle_records_pass_with_the_one_predictors_number() -> None:
+    """blinky-firmware#653: every record says 4 (PatternLockSignal::PREDICTOR)."""
+    cap = _with_records(hw_synth.response(), edit=lambda n, r: [r[0], 4, *r[2:]])
+    assert _verdicts(cap)["rhythm signals"] == hc.YES
 
 
 def test_the_pattern_lock_stage_is_read_from_json_info() -> None:
-    info = {"plShadow": 1, "plsBytes": 736, "rsStageUs": [1, 2, 3, 4, 5, 6, 7, 812, 9],
+    info = {"rsStageUs": [1, 2, 3, 4, 5, 6, 7, 812, 9],
             "rsStageMaxUs": [0] * 7 + [4100, 0], "rsStageCleanUs": [0] * 7 + [790, 0]}  # fmt: skip
-    assert hc._pl_stage(info) == {
-        "plShadow": 1, "plsBytes": 736, "us": 812, "max_us": 4100, "clean_us": 790
-    }  # fmt: skip
+    assert hc._pl_stage(info) == {"us": 812, "max_us": 4100, "clean_us": 790}
     assert hc._pl_stage({"version": "b1"})["us"] is None
-
-
-class _ShadowChip:
-    """A chip that has the shadow record (plShadow in json info) or not."""
-
-    def __init__(self, has: bool) -> None:
-        self.id, self.has, self.sent = "AAAAAAAAAAAAAAAA", has, []
-        self.protocol = self
-
-    async def send_command(self, cmd: str) -> str:
-        self.sent.append(cmd)
-        return "OK"
-
-
-async def test_the_response_phase_sets_the_shadow_only_where_the_firmware_has_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def info(d: Any) -> dict[str, Any]:
-        return {"version": "b1", **({"plShadow": 0} if d.has else {})}
-
-    monkeypatch.setattr(hc, "_info", info)
-    on, off = _ShadowChip(True), _ShadowChip(False)
-    assert await hc._shadow(on, True) is True and on.sent == ["set plshadow 1"]
-    assert await hc._shadow(on, False) is True and on.sent[-1] == "set plshadow 0"
-    assert await hc._shadow(off, True) is False and off.sent == []
 
 
 def test_cycle_records_fail_when_too_few_in_the_groove() -> None:
