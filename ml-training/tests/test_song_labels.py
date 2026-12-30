@@ -15,7 +15,7 @@ from scripts import song_labels as L
 
 
 def _row(source: str, i, name: str) -> dict:
-    return {"source": source, "id": i, "file": name, "sha256": hashlib.sha256(f"{source}{i}".encode()).hexdigest()}
+    return {"source": source, "id": i, "file": name, "duration": 200, "sha256": hashlib.sha256(f"{source}{i}".encode()).hexdigest()}
 
 
 def test_songs_come_balanced_by_style_without_the_excluded_or_undownloaded():
@@ -25,6 +25,8 @@ def test_songs_come_balanced_by_style_without_the_excluded_or_undownloaded():
     rows[("jamendo", "track_9")] = _row("jamendo", "track_9", "9.low.mp3")
     got = L.in_order(sel, rows, {"fma-000004": "a test track"})
     assert [s["song"] for s in got] == ["fma-000001", "fma-000003", "jamendo-9", "fma-000002"]
+    rows[("fma", "3")]["duration"] = L.MAX_SECONDS + 1  # past what the labeller's network takes
+    assert [s["song"] for s in L.in_order(sel, rows, {})] == ["fma-000001", "fma-000004", "jamendo-9", "fma-000002"]
 
 
 def test_each_song_has_one_next_step_and_a_new_method_relabels():
@@ -32,7 +34,8 @@ def test_each_song_has_one_next_step_and_a_new_method_relabels():
     ok = {"outcome": "succeeded", "audio": "inputs/u/x.mp3", "stems": {"drums": "blinky/stems/htdemucs/j/drums.wav"}}
     stems = {todo[1]["sha256"]: {"stems": ["drums"]}, todo[2]["sha256"]: ok, todo[3]["sha256"]: ok,
              todo[4]["sha256"]: ok, todo[5]["sha256"]: {"outcome": "failed", "stems": ["drums"]}}
-    labels = [{"method": "m", "songs": ["fma-3"]}, {"method": "m", "songs": ["fma-4"], "outcome": "succeeded"}]
+    labels = [{"method": "m", "job_id": "j3", "songs": ["fma-3"]},
+              {"method": "m", "job_id": "j4", "songs": ["fma-4"], "outcome": "succeeded"}]
     p = L.progress(todo, stems, labels, "m")
     assert {k: [s["song"] for s in v] for k, v in p.items()} == {
         "stem": ["fma-0"], "stem_running": ["fma-1"], "label": ["fma-2"], "label_running": ["fma-3"],
@@ -93,3 +96,51 @@ def test_a_song_that_changed_on_the_way_is_refused(monkeypatch):
     monkeypatch.setattr(L.subprocess, "run", lambda cmd, **k: Path(cmd[-1]).write_bytes(b"other"))
     with pytest.raises(SystemExit, match="is not the recorded"):
         L.upload(None, "h:d", {**_row("fma", 1, "1.mp3"), "song": "fma-1"})
+
+
+def test_a_failed_job_is_retried_only_when_asked():
+    todo = [{**_row("fma", 1, "1.mp3"), "song": "fma-1"}]
+    stems = {todo[0]["sha256"]: {"outcome": "succeeded", "audio": "a", "stems": {"drums": "d"}}}
+    labels = [{"method": "m", "job_id": "j", "songs": ["fma-1"], "outcome": "failed"}]
+    assert L.progress(todo, stems, labels, "m")["failed"]
+    assert L.progress(todo, stems, labels, "m", frozenset({"j"}))["label"]
+    again = [*labels, {"method": "m", "job_id": "j2", "songs": ["fma-1"], "outcome": "failed"}]
+    assert L.progress(todo, stems, again, "m", frozenset({"j"}))["failed"]  # the new job's failure stands
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """main() with its passes scripted: each entry is an error to raise or the code to return."""
+    clock = [0.0]
+    monkeypatch.setattr(L, "DIR", tmp_path)
+    monkeypatch.setattr(L.S, "client", lambda: None)
+    monkeypatch.setattr(L, "method_id", lambda: "m")
+    monkeypatch.setattr(L.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(L.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+    def go(passes, cmd="run"):
+        it = iter(passes)
+
+        def step(*_):
+            x = next(it)
+            if isinstance(x, Exception):
+                raise x
+            return x
+
+        monkeypatch.setattr(L, "step", step)
+        monkeypatch.setattr(sys, "argv", ["song_labels.py", cmd, "--songs", "h:d"])
+        return L.main()
+
+    return go
+
+
+def test_the_run_rides_out_a_short_outage_and_gives_up_on_a_long_one(run):
+    from blinky_server.spark.client import Refused, SparkError
+    down = [SparkError("connection refused")]
+    assert run([None, *down * 3, None, *down * 25, None, *down * 25, 0]) == 0  # each outage is timed from its own start
+    with pytest.raises(SparkError):
+        run(down * 40)
+    with pytest.raises(Refused):
+        run([Refused("400")])  # the API said no: asking again gets the same answer
+    with pytest.raises(SparkError):
+        run(down, "status")
