@@ -696,6 +696,7 @@ jobs:
         python labels-service/tests/browser_hosted.py --page http://127.0.0.1:8000/ --api http://127.0.0.1:8767
         # the drawn grid of a reviewed track, on the same server (after the export check above)
         python labels-service/tests/browser_grid.py --page http://127.0.0.1:8000/ --api http://127.0.0.1:8767 --edm "$RUNNER_TEMP/co2/edm"
+        python labels-service/tests/browser_training.py --corpus corpus
     - name: Logs
       if: always()
       run: |

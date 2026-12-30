@@ -12,7 +12,7 @@ The labels service (`labels-service/`) runs on the build host as the compose pro
 ## Install (once per host)
 
 1. **A deploy clone** of blinky_time, used only by the deployer: `git clone https://github.com/Jdubz/blinky_time.git ~/blinky-build-host`.
-2. **`labels.env`:** in that clone, copy `deploy/build-host/labels/labels.env.example` to `labels.env` and fill it in. The values are two free /24s inside one /23, their gateways and the service's addresses, the cpuset, and the tunnel connector's container name. When moving the existing stack, use the values it already runs with, so its networks and firewall stay identical.
+2. **`labels.env`:** in that clone, copy `deploy/build-host/labels/labels.env.example` to `labels.env` and fill it in. The values are two free /24s inside one /23, their gateways and the service's addresses, the cpuset, the tunnel connector's container name, and `LABELS_TRAINING_AUDIO`, the folder with the training songs' audio (an absolute path, readable by everyone). When moving the existing stack, use the values it already runs with, so its networks and firewall stay identical.
 3. **The firewall unit.** It runs `firewall.sh` before dockerd at every boot:
    ```
    cd ~/blinky-build-host/deploy/build-host/labels
@@ -58,6 +58,7 @@ The labels service (`labels-service/`) runs on the build host as the compose pro
   - the volume `blinky-labels-corpus`: the clone, rebuilt from GitHub if lost;
   - the firewall unit and the edge network.
 - **Back up the shared labels:** `docker run --rm -v blinky-labels-state:/s:ro -v "$PWD":/o busybox tar czf /o/labels-state.tgz -C /s .`. What's published is also in git.
+- **Add training songs:** copy their audio into `LABELS_TRAINING_AUDIO` as `<song>.mp3` (mode 644) first, then merge their labels to blinky-corpus `training/` (its `scripts/training_review.py`). No restart needed.
 - **Logs:**
   - The service writes one JSON line per request (`event="http"`) plus `edit`, `export`, `published`, `publish_refused`, `adopted_main`, `rate_limited`, `refresh_failed` and `error`. Query them with `{service="blinky-labels"}` in Loki.
   - The dashboard and alerts live in Josh-Wentworth/observability (Blinky — Labels).

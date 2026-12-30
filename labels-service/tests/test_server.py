@@ -600,3 +600,59 @@ def test_unreadable_minor_seeds_are_said_not_fatal(web, edm):
     write_json(edm / "minor_seeds" / "a.json", {**_minor_seeds(), "candidates": "x"})
     st, _, t = web.req("GET", "/api/track?stem=a")
     assert st == 200 and t["minor_seeds"] is None and "minor-hit candidates are unreadable" in t["warning"]
+
+
+# --- the training songs: a second set, whose audio isn't in the corpus --------------------------
+
+
+@pytest.fixture
+def training_web(edm, tmp_path):
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    for s in ("fma-1", "fma-2"):
+        (songs / f"{s}.mp3").write_bytes(s.encode() * 50)
+        write_json(edm.parent / "training" / "drums_adtof" / f"{s}.kick_weighted.json", {"onsets": [{"time": 1.0, "type": "kick"}]})
+    write_json(edm.parent / "training" / "track_manifest.json", {
+        "_comment": "c",
+        "fma-1": {"audio_sha256": sha(songs / "fma-1.mp3"), "duration": DUR, "title": "T", "artist": "A", "style": "dnb"},
+        "fma-2": {"audio_sha256": "0" * 64, "duration": DUR, "style": "house"},   # another recording's
+        "fma-3": {"audio_sha256": "1" * 64, "duration": DUR, "style": "house"}})  # audio not on this server
+    app = srv.App(srv.Corpus(edm), tmp_path / "state", hosted_mode=True, log=hosted.JsonLog(io.StringIO()),
+                  training=srv.Corpus(edm.parent / "training", audio=songs))
+    s, w = serve(app)
+    w.songs = songs
+    yield w
+    s.shutdown()
+    s.server_close()
+
+
+def test_a_training_song_lists_opens_plays_and_keeps_a_partial_review(training_web):
+    w = training_web
+    tracks = {t["stem"]: t for t in w.req("GET", "/api/tracks")[2]["tracks"]}
+    assert tracks["a"]["set"] == "edm" and tracks["fma-1"]["set"] == "training" and tracks["fma-1"]["title"] == "T"
+    t = w.req("GET", "/api/track?stem=fma-1")[2]
+    assert t["set"] == "training" and t["seed"] == "drums_adtof" and [o["time"] for o in t["onsets"]] == [1.0]
+    assert w.req("GET", "/audio/fma-1.mp3")[2] == (w.songs / "fma-1.mp3").read_bytes()
+    assert w.ops("fma-1", [{"op": "review", "a": 0.5, "b": 3.0, "on": True}])[0] == 200
+    edited = w.app._edited()
+    ((path, (text, _)),) = edited.items()
+    doc = json.loads(text)
+    assert path == "training/drums_human/fma-1.drums.json"
+    assert doc["reviewed_ranges"] == [[0.5, 3.0]] and doc["complete"] is False
+    assert w.app._check(path, text, None) == []
+    listed = {t["stem"]: t for t in w.req("GET", "/api/tracks")[2]["tracks"]}["fma-1"]
+    assert listed["reviewed_s"] == 2.5 and not listed["complete"]
+
+
+def test_the_wrong_or_missing_recording_is_refused(training_web):
+    st, _, b = training_web.req("GET", "/api/track?stem=fma-2")
+    assert st == 409 and "isn't the recording" in b["error"]
+    st, _, b = training_web.req("GET", "/api/track?stem=fma-3")
+    assert st == 404 and "isn't on this server" in b["error"]
+    assert training_web.req("GET", "/api/tracks")[0] == 200  # one bad song never hides the others
+
+
+def test_without_their_audio_folder_there_are_no_training_songs(edm, web):
+    write_json(edm.parent / "training" / "track_manifest.json", {"fma-1": {"audio_sha256": "0" * 64, "duration": DUR}})
+    assert {t["set"] for t in web.req("GET", "/api/tracks")[2]["tracks"]} == {"edm"}
+    assert web.req("GET", "/api/track?stem=fma-1")[0] == 404

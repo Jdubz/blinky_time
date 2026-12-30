@@ -1,6 +1,6 @@
 # labels-service
 
-The drum-label reviewer. The owner and helpers fix the corpus's kick and snare labels for the 18 `edm/` tracks (blinky-corpus#4) together, from the page at `https://blinky-time.joshwentworth.com/labels/`.
+The drum-label reviewer. The owner and helpers fix the corpus's kick and snare labels together, for the 18 `edm/` test tracks (blinky-corpus#4) and for the training songs, from the page at `https://blinky-time.joshwentworth.com/labels/`.
 
 - There are no users, names, drafts, locks or Save button.
 - **Each track has one shared set of labels.** Every edit saves by itself and appears on everyone else's page within a few seconds.
@@ -75,6 +75,13 @@ The drum-label reviewer. The owner and helpers fix the corpus's kick and snare l
 - **Label timing against the attack (`attack_offsets.py`, workflow *label attack offsets*, run by hand).** Opens the live page in headless Chromium and, for every hit on every track, calls the page's own analysis and `snapTime(time, type, GRID_ATTACK_WIN)` (the 150 Hz–5 kHz attack within ±15 ms): no port, so it's the attack the page snaps to. The page is read-only there (its non-GET requests are blocked). It reports per track the median, IQR and p90 of |offset|, the count over 10 ms, the count with no attack within 15 ms, and flags a median signed offset beyond 3 ms (a systematic shift, not label error), and writes the moves the owner's rule allows (over 10 ms and within 15 ms, not onto another hit of the same drum within 1 ms, not `minor`, not on a shifted track); it sends nothing. On 2026-12-08 the 6,134 hits had a median |offset| of 0.0 ms (p90 0.1 ms, every track's median signed offset under 0.1 ms) and 18 over 10 ms, which were moved onto their attacks as ordinary edits (tab `claude-timing`).
 - **Version.** `/api/config` reports `LABELS_SERVICE_VERSION`, the git tree hash of `labels-service/` (the image's build arg). The site stamps the same hash into the page, and the page asks for a reload when the two differ.
 
+## Training songs
+
+A second set beside the test tracks: songs for the training data, listed under their own heading by title.
+- **Labels in the corpus, audio not.** blinky-corpus `training/` has the same layout as `edm/` (seed labels, suspect maps, `drums_human/`), filled by its `scripts/training_review.py`. The audio stays on the host: `--training-audio DIR` holds `<song>.mp3`, and a file whose sha256 isn't the manifest's is refused. Without the option there are no training songs.
+- **Check any part.** Select a section, fix it, press `R`: only that section is marked (`reviewed_ranges`). Training uses a person's labels inside those ranges and the automatic ones elsewhere. A test track stays all or nothing, since only a complete one is scored.
+- **To add songs:** put their audio in the folder first, then merge their labels to the corpus.
+
 ## Run it locally
 
 ```sh
@@ -102,6 +109,7 @@ Locally, every change is written straight to `edm/drums_human/<stem>.drums.json`
 
 ## Tests
 
+- `tests/browser_training.py`: a training song in a real browser, on its own server.
 - `tests/test_state.py`: the shared labels and their operations.
 - `tests/test_server.py`: HTTP, local mode, two pages on one track, refusals, CORS, rate limits, and migrating the old drafts.
 - `tests/test_publisher.py`: the export (readiness, a big rewrite trusted), landing, an older version landing, outside changes winning, a revert sticking, and no credential anywhere. A local bare repository stands in for the corpus.

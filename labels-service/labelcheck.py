@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Validate human drum label files (edm/drums_human/<stem>.drums.json): their shape, never their content.
+"""Validate human drum label files (<set>/drums_human/<stem>.drums.json): their shape, never their content.
+
+The sets (SETS): edm/, the 18 validation tracks, with their audio; and training/, songs for the training
+data, whose audio isn't in the repo: training/track_manifest.json lists each one with its audio_sha256.
 
 The same file lives in two places, kept identical (copy it when it changes):
 * blinky-corpus tools/labels/labelcheck.py: corpus CI, the gate on every merge;
@@ -44,6 +47,7 @@ from typing import Any
 
 SCHEMA = 1
 LABEL_TYPES = ("kick", "snare")
+SETS = ("edm", "training")
 HUMAN_DIR = "drums_human"
 HUMAN_SUFFIX = ".drums.json"
 MATCH_TOL_S = 0.050  # two hits within +-50 ms are the same hit
@@ -323,6 +327,20 @@ def manifest_duration(edm: Path, stem: str) -> float | None:
     return None
 
 
+def tracks(edm: Path) -> dict[str, str | None]:
+    """Every track of a set: its audio's sha256 where the manifest is what identifies it (training/), None
+    where the audio file itself is in the repo (edm/)."""
+    if edm.name == "training":
+        path = edm / "track_manifest.json"
+        doc = json.loads(path.read_text()) if path.is_file() else {}
+        return {k: str(v["audio_sha256"]) for k, v in doc.items() if not k.startswith("_")}
+    return {p.stem: None for p in edm.glob("*.mp3")}
+
+
+def audio_sha256(edm: Path, stem: str) -> str:
+    return tracks(edm)[stem] or file_sha256(edm / f"{stem}.mp3")
+
+
 def check_schema(doc: Any, stem: str, audio_sha256: str, mdur: float | None) -> list[str]:
     """Problems with a human label file's structure; [] when it is exactly what the reviewer writes."""
     if not isinstance(doc, dict):
@@ -341,7 +359,7 @@ def check_schema(doc: Any, stem: str, audio_sha256: str, mdur: float | None) -> 
     if doc["track"] != stem:
         p.append(f"track is {doc['track']!r} but the file is for {stem!r}")
     if doc["audio_sha256"] != audio_sha256:
-        p.append(f"audio_sha256 {str(doc['audio_sha256'])[:12]}... doesn't match edm/{stem}.mp3 "
+        p.append(f"audio_sha256 {str(doc['audio_sha256'])[:12]}... doesn't match {stem}'s audio "
                  f"({audio_sha256[:12]}...)")
     dur = doc["duration"]
     if not finite(dur) or dur <= 0:
@@ -415,10 +433,9 @@ def check_schema(doc: Any, stem: str, audio_sha256: str, mdur: float | None) -> 
     return p
 
 
-def check_human_doc(edm: Path, stem: str, doc: Any, *, audio_sha256: str | None = None) -> list[str]:
+def check_human_doc(edm: Path, stem: str, doc: Any, *, sha256: str | None = None) -> list[str]:
     """Every check for one human label file: its schema."""
-    sha = audio_sha256 or file_sha256(edm / f"{stem}.mp3")
-    return check_schema(doc, stem, sha, manifest_duration(edm, stem))
+    return check_schema(doc, stem, sha256 or audio_sha256(edm, stem), manifest_duration(edm, stem))
 
 
 # --- CI: the pull request's changed files ---------------------------------------------------------
@@ -437,9 +454,8 @@ def changed_files(repo: Path, base: str) -> tuple[str, list[tuple[str, str]]]:
 
 
 def check_pr(repo: Path, base: str, override: bool, only_labels: bool = False) -> list[str]:
-    edm = repo / "edm"
     _mb, changes = changed_files(repo, base)
-    label_changes = [(s, f) for s, f in changes if f.startswith(f"edm/{HUMAN_DIR}/")]
+    label_changes = [(s, f) for s, f in changes if f.startswith(tuple(f"{d}/{HUMAN_DIR}/" for d in SETS))]
     problems: list[str] = []
     if only_labels:
         other = [f for s, f in changes if (s, f) not in label_changes]
@@ -450,9 +466,9 @@ def check_pr(repo: Path, base: str, override: bool, only_labels: bool = False) -
         print("no human label files changed")
         return problems
     for status, path in label_changes:
-        m = re.fullmatch(rf"edm/{HUMAN_DIR}/([^/]+){re.escape(HUMAN_SUFFIX)}", path)
-        if not m or not STEM_RE.match(m.group(1)):
-            problems.append(f"{path} is not a human label file (edm/{HUMAN_DIR}/<track>{HUMAN_SUFFIX})")
+        m = re.fullmatch(rf"({'|'.join(SETS)})/{HUMAN_DIR}/([^/]+){re.escape(HUMAN_SUFFIX)}", path)
+        if not m or not STEM_RE.match(m.group(2)):
+            problems.append(f"{path} is not a human label file (<set>/{HUMAN_DIR}/<track>{HUMAN_SUFFIX})")
             continue
         if status == "D" and override and not only_labels:
             # Git history is the undo: reverting a batch that added a track's first human file is a
@@ -465,9 +481,9 @@ def check_pr(repo: Path, base: str, override: bool, only_labels: bool = False) -
                             + ("" if status != "D" or only_labels else
                                " (deleting one needs the owner's labels-override label)"))
             continue
-        stem = m.group(1)
-        if not (edm / f"{stem}.mp3").is_file():
-            problems.append(f"{path}: no such track edm/{stem}.mp3")
+        edm, stem = repo / m.group(1), m.group(2)
+        if stem not in tracks(edm):
+            problems.append(f"{path}: no such track in {edm.name}/")
             continue
         try:
             doc = json.loads((repo / path).read_text())
@@ -483,12 +499,11 @@ def check_pr(repo: Path, base: str, override: bool, only_labels: bool = False) -
 
 def check_all(repo: Path) -> list[str]:
     """Every human label file on a branch: schema only (partial files are allowed on main)."""
-    edm = repo / "edm"
     p: list[str] = []
-    files = sorted((edm / HUMAN_DIR).glob(f"*{HUMAN_SUFFIX}"))
+    files = [f for d in SETS for f in sorted((repo / d / HUMAN_DIR).glob(f"*{HUMAN_SUFFIX}"))]
     for f in files:
-        stem = f.name[: -len(HUMAN_SUFFIX)]
-        if not (edm / f"{stem}.mp3").is_file():
+        edm, stem = f.parents[1], f.name[: -len(HUMAN_SUFFIX)]
+        if stem not in tracks(edm):
             p.append(f"{f.name}: no such track")
             continue
         try:
@@ -496,8 +511,7 @@ def check_all(repo: Path) -> list[str]:
         except json.JSONDecodeError as e:
             p.append(f"{f.name}: not valid JSON: {e}")
             continue
-        p += [f"{f.name}: {x}" for x in check_schema(doc, stem, file_sha256(edm / f"{stem}.mp3"),
-                                                     manifest_duration(edm, stem))]
+        p += [f"{f.name}: {x}" for x in check_human_doc(edm, stem, doc)]
     print(f"{len(files)} human label files checked")
     return p
 

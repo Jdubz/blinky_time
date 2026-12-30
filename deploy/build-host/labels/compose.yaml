@@ -38,6 +38,7 @@ services:
       - --port=8766
       - --state=/state
       - --checkout=/corpus/blinky-corpus
+      - --training-audio=/songs
       - --git-url=https://github.com/Jdubz/blinky-corpus.git
       - --allow-host=${LABELS_HOSTNAME:?}
       - --cors-origin=${LABELS_SITE_ORIGIN:?}
@@ -46,6 +47,7 @@ services:
     volumes:
       - state:/state
       - corpus:/corpus
+      - ${LABELS_TRAINING_AUDIO:?set in labels.env}:/songs:ro
     networks:
       edge:
         ipv4_address: ${LABELS_EDGE_IP:?}
