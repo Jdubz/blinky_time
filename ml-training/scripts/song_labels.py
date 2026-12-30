@@ -43,6 +43,10 @@ OUTPUT_PREFIX = "blinky/song-labels"
 STEMS_QUEUED = 20  # `separate` runs one at a time: a deeper queue only costs the Spark (my-spark api.md)
 BATCH = 20  # songs per labelling job
 POLL_S = 60
+OUTAGE_S = 1800  # how long the job API may fail before the run gives up
+# ADTOF's network runs on cuDNN, which refuses more than 65,535 frames (655 s at 100 a second), and the failure takes
+# the whole batch with it. Longer songs aren't used.
+MAX_SECONDS = 650
 # The files that decide a label. A change to any of them makes the labels out of date.
 METHOD = ("scripts/adtof_labels.py", "blinky_scoring/adtof_adapt.py", "blinky_scoring/adtof_adapt_model.json",
           "blinky_scoring/adtof_refine.py")
@@ -57,14 +61,14 @@ def song_id(row: dict) -> str:
 
 
 def in_order(selection: list[dict], rows: dict[tuple[str, str], dict], excluded: dict[str, str]) -> list[dict]:
-    """The downloaded, approved songs, one style after another in turn, so any first N are balanced."""
+    """The downloaded, approved songs of at most MAX_SECONDS, the styles in turn, so any first N are balanced."""
     by_style: dict[str, list[dict]] = defaultdict(list)
     for s in selection:
         row = rows.get((s["source"], str(s["id"])))
         if row is None:
             continue  # not downloaded yet
         song = {**row, "style": s["style"], "song": song_id(row)}
-        if song["song"] not in excluded:
+        if song["song"] not in excluded and song["duration"] <= MAX_SECONDS:
             by_style[s["style"]].append(song)
     out: list[dict] = []
     for k in range(max(map(len, by_style.values()), default=0)):
@@ -166,11 +170,13 @@ def settle_labels(c, ledger) -> None:
 STEPS = ("stem", "stem_running", "label", "label_running", "done", "failed")
 
 
-def progress(todo: list[dict], stems: dict[str, dict], labels: list[dict], method: str) -> dict[str, list[dict]]:
-    """Each song under its next step (STEPS). A failed song is reported and left: nothing retries it."""
+def progress(todo: list[dict], stems: dict[str, dict], labels: list[dict], method: str,
+             retry: frozenset[str] = frozenset()) -> dict[str, list[dict]]:
+    """Each song under its next step (STEPS). A failed song is reported and left, unless its labelling job is in
+    `retry` (--retry-failed)."""
     state = {}
     for r in labels:
-        if r["method"] == method:
+        if r["method"] == method and r["job_id"] not in retry:
             s = {"succeeded": "done", None: "label_running"}.get(r.get("outcome"), "failed")
             state.update({x: s for x in r["songs"]})
     out: dict[str, list[dict]] = {k: [] for k in STEPS}
@@ -200,45 +206,72 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0, help="only the first N songs (balanced by style)")
     ap.add_argument("--only", nargs="+", metavar="SONG", help="only these songs, e.g. fma-000123")
     ap.add_argument("--minutes", type=float, default=0, help="stop after this long (default: when all are done)")
+    ap.add_argument("--retry-failed", action="store_true", help="label the songs of the failed labelling jobs again")
     a = ap.parse_args()
     c = S.client()
+    from blinky_server.spark.client import NotFound, Refused, SparkError
     from blinky_server.spark.ledger import Ledger
     from blinky_server.spark.service import SparkService
     stems, labels = Ledger(DIR / "stems.jsonl"), Ledger(DIR / "labels.jsonl")
     svc = SparkService(c, stems, [], train_ledger=Ledger(DIR / "train.jsonl"))
-    method, bundle, start = method_id(), None, time.monotonic()
+    method, start = method_id(), time.monotonic()
+    retry = frozenset(r["job_id"] for r in labels.records().values()
+                      if a.retry_failed and r.get("outcome") not in (None, "succeeded"))
+    bundle: dict = {}
+    down_since = None
     while True:
-        if a.cmd == "run":
-            svc.reconcile()
-            settle_labels(c, labels)
-        todo, undownloaded = songs(a.songs)
-        if a.only:
-            todo, undownloaded = [s for s in todo if s["song"] in a.only], 0
-            if len(todo) != len(set(a.only)):
-                raise SystemExit(f"not downloaded, excluded or not on the list: {set(a.only) - {s['song'] for s in todo}}")
-        if a.limit:
-            todo, undownloaded = todo[:a.limit], max(0, min(undownloaded, a.limit - len(todo)))
-        p = progress(todo, {r["sha256"]: r for r in stems.records().values()}, list(labels.records().values()), method)
-        counts = {"undownloaded": undownloaded, **{k: len(v) for k, v in p.items()}}
-        print(time.strftime("%H:%M"), json.dumps(counts), flush=True)
-        if a.cmd == "status":
-            print(json.dumps({"failed": [s["song"] for s in p["failed"]],
-                              "done_by_style": Counter(s["style"] for s in p["done"])}))
-            return 0
-        more = bool(undownloaded or p["stem"] or p["stem_running"])
-        for batch in batches(p["label"], more):
-            bundle = bundle or S.current_bundle(c)
-            submit_labels(c, batch, method, bundle, labels)
-        known = stems.records()
-        for s in p["stem"][:max(0, STEMS_QUEUED - len(p["stem_running"]))]:
-            svc.submit_separate(f"{s['source']}/{s['file']}", s["sha256"], lambda s=s: upload(c, a.songs, s), s["song"],
-                                "htdemucs", ["drums"], None, known, {"song": s["song"]})
-        if not (more or p["label"] or p["label_running"]):
-            print(json.dumps({"failed": [s["song"] for s in p["failed"]]}))
-            return 1 if p["failed"] else 0
+        code = None
+        try:
+            code = step(a, c, svc, stems, labels, method, retry, bundle)
+            down_since = None
+        except (NotFound, Refused):
+            raise
+        except SparkError as e:  # unreachable, or a 5xx: every submission is in the ledger, so the next pass carries on
+            down_since = down_since or time.monotonic()
+            print(time.strftime("%H:%M"), f"the job API failed: {e}", file=sys.stderr, flush=True)
+            if a.cmd == "status" or time.monotonic() - down_since > OUTAGE_S:
+                raise
+        if code is not None:
+            return code
         if a.minutes and time.monotonic() - start > a.minutes * 60:
             return 0
         time.sleep(POLL_S)
+
+
+def step(a, c, svc, stems, labels, method: str, retry: frozenset[str], bundle: dict) -> int | None:
+    """One pass: record what ended, submit what's ready. The exit code when there is nothing left to do."""
+    if a.cmd == "run":
+        svc.reconcile()
+        settle_labels(c, labels)
+    todo, undownloaded = songs(a.songs)
+    if a.only:
+        todo, undownloaded = [s for s in todo if s["song"] in a.only], 0
+        if len(todo) != len(set(a.only)):
+            raise SystemExit("not downloaded, excluded, too long or not on the list: "
+                             f"{set(a.only) - {s['song'] for s in todo}}")
+    if a.limit:
+        todo, undownloaded = todo[:a.limit], max(0, min(undownloaded, a.limit - len(todo)))
+    p = progress(todo, {r["sha256"]: r for r in stems.records().values()}, list(labels.records().values()), method,
+                 retry)
+    counts = {"undownloaded": undownloaded, **{k: len(v) for k, v in p.items()}}
+    print(time.strftime("%H:%M"), json.dumps(counts), flush=True)
+    if a.cmd == "status":
+        print(json.dumps({"failed": [s["song"] for s in p["failed"]],
+                          "done_by_style": Counter(s["style"] for s in p["done"])}))
+        return 0
+    more = bool(undownloaded or p["stem"] or p["stem_running"])
+    for batch in batches(p["label"], more):
+        if not bundle:
+            bundle.update(S.current_bundle(c))
+        submit_labels(c, batch, method, bundle, labels)
+    known = stems.records()
+    for s in p["stem"][:max(0, STEMS_QUEUED - len(p["stem_running"]))]:
+        svc.submit_separate(f"{s['source']}/{s['file']}", s["sha256"], lambda s=s: upload(c, a.songs, s), s["song"],
+                            "htdemucs", ["drums"], None, known, {"song": s["song"]})
+    if not (more or p["label"] or p["label_running"]):
+        print(json.dumps({"failed": [s["song"] for s in p["failed"]]}))
+        return 1 if p["failed"] else 0
+    return None
 
 
 if __name__ == "__main__":
