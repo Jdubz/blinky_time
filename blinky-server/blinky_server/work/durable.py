@@ -58,6 +58,8 @@ log = logging.getLogger(__name__)
 # ESP32-S3 with its nRF52840), not the judged chips' and then a deploy of their own.
 # 6: test.hardware-checks reads every chip's serial link counters after its phases (serial_end),
 # before its strict step.
+# 7: test.pattern-lock takes configs only (no variant step), and test.hardware-checks no longer turns
+# the shadow record on and off.
 SCHEMA_VERSION = "blinky-work-7"
 DB_FILE = "work.sqlite"
 # A step that hasn't finished after this long while draining is a hung step, not a long one
