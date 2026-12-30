@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
                 atomic_write(out / f.name, f.read_bytes())
     refine = A.refine_module()
     prov = {"purpose": "ADTOF drum labels for training clips, refined label-free (blinky-corpus "
-                       "docs/DRUM_LABEL_FINDINGS.md). V2 is the only rule applied; everything else is a flag.",
+                       "docs/DRUM_LABEL_FINDINGS.md): the rules are in generator.refine.",
             "generator": A.generator_refined(refine, A.decoder_identity()),
             "inputs": {"clips": names, "stems": bool(stems)},
             "job": os.environ.get("SPARK_JOB_ID"), "run_seconds": round(time.monotonic() - t_run, 1),

@@ -334,7 +334,7 @@ jobs:
       # gpu_task entry point adtof_corpus_job.py under the worker's environment, and its code bundle.
       # The real-model test skips here: it runs in the adtof-labeler job.
       working-directory: ml-training
-      run: python -m pytest -v tests/test_adtof_refined.py
+      run: python -m pytest -v tests/test_adtof_refined.py tests/test_song_labels.py
 
   adtof-labeler:
     name: ADTOF drum labeler (#284)
