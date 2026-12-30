@@ -36,7 +36,8 @@ switching to it, while a hardware test, a staging suite, a dev run or a deploy i
 while a runner reports a waiting item that is ready (a built PR or staging head), or any item of
 the staging runner (its quality suite and stable-proposal runs are submittable whenever
 reported), as long as that runner still reports (REPORT_STALE_S). It also waits while the
-speaker is missing (audio_player.speaker_missing), then goes on where it was. It checks again every
+speaker is missing (audio_player.speaker_missing), and while GitHub can't be reached for a build the
+chips need again (``download_failed``), then goes on where it was. It checks again every
 YIELD_POLL_S, in a durable sleep. The longest a runner's item can wait for this job is the unit
 in flight: one run, at most one track (91-263 s on the 18 reviews of 2026-12-09) plus its setup.
 
@@ -44,8 +45,9 @@ in flight: one run, at most one track (91-263 s on the 18 reviews of 2026-12-09)
 ``chip-pl-<job id>`` of blinky_time (a prerelease made on the first upload; RELEASE_REPO),
 with every chip id replaced by its platform (the repository is public and chip ids stay off it,
 docs/TEST_BOX.md). A failed
-upload is logged and recorded in the result (``publish``), never a failed job: the
-captures stay in the server's data dir (``test-raw/<job id>/``, kept a month).
+upload is logged and tried once more after the last unit; one that fails again is recorded in the
+result (``publish``), never a failed job: the captures stay in the server's data dir
+(``test-raw/<job id>/``, kept a month).
 
 **The variant is checked.** After each session's setup the job reads ``plVariant`` from every
 chip's ``json info``; a chip that doesn't report the requested variant (firmware without the
@@ -121,6 +123,7 @@ MEM_BIAS_DEFAULT = 7
 MEM_BIAS_MAX = 16
 MIN_SECONDS = 90.0  # a run's least length (the fold's ~13 s fill, then the lock's 3 hits)
 YIELD_POLL_S = 60.0  # how often a yielding job looks again
+DOWNLOAD_TRIES = 3  # goes at a build GitHub is up for but doesn't give, YIELD_POLL_S apart
 SPEAKER_TRIES = 3  # a unit's goes at a speaker that is there but won't open, YIELD_POLL_S apart
 REPORT_STALE_S = 10 * 60  # a runner silent this long has stopped (scripts/testbox/staging.py)
 # Unfinished jobs that use the chips: the job waits for each before its next unit.
@@ -403,6 +406,32 @@ async def speaker_failed(e: audio_player.SpeakerError, tries: int) -> dict[str, 
     return {"held": True}
 
 
+class BuildDownloadError(RuntimeError):
+    """The build of the job's commit couldn't be downloaded; nothing was flashed."""
+
+
+@durable.step
+async def github_reachable() -> bool:
+    r = await asyncio.to_thread(_gh, "api", "rate_limit", "--silent")
+    return r.returncode == 0
+
+
+async def download_failed(e: BuildDownloadError, tries: int) -> tuple[dict[str, Any], int]:
+    """A unit whose build didn't download (job 8af1603cab0b lost its third run to an internet
+    outage of 50 minutes): ({held}, tries), so the job goes back to its turn and does the unit
+    again. A go while GitHub can't be reached isn't counted: the job waits the outage out. {error}
+    once DOWNLOAD_TRIES goes have failed with GitHub up."""
+    up = await github_reachable()
+    tries += up
+    if tries >= DOWNLOAD_TRIES:
+        return {"error": f"{e} ({tries} tries)"}, tries
+    why = str(e) if up else "GitHub can't be reached"
+    log.warning("waiting for the build: %s", why)
+    jobs.report(None, f"waiting for the build: {why}")
+    await DBOS.sleep_async(YIELD_POLL_S)
+    return {"held": True}, tries
+
+
 def _versions(device_ids: list[str]) -> dict[str, str | None]:
     fleet = _fleet()
     return {i: getattr(fleet.get_device(i), "version", None) for i in device_ids}
@@ -439,7 +468,7 @@ async def firmware(
 ) -> dict[str, Any]:
     """Every chip on the build of ``sha``, the staging artifact or the GitHub dev build (``source``) (the workflow body's: run_deploy's flash stage runs
     one step per chip, never inside another step, as staging.py runs it). Returns {version,
-    deployed} or {error}. Check-then-act, so a repeat after a crash deploys only if still
+    deployed} or {error}; BuildDownloadError when the build didn't download. Check-then-act, so a repeat after a crash deploys only if still
     needed."""
     from ..api.routes_firmware import _store_dev_hex, _store_staging_hex
     from ..firmware import deploy_pipeline
@@ -472,7 +501,10 @@ async def firmware(
     finally:
         _deploying.difference_update(device_ids)
     if res.get("status") != "ok":
-        return {"error": f"deploy failed at {res.get('failed_step')}: {res.get('error') or res}"}
+        why = f"deploy failed at {res.get('failed_step')}: {res.get('error') or res}"
+        if res.get("failed_step") == "release":
+            raise BuildDownloadError(why)
+        return {"error": why}
     return {"version": res["version"], "deployed": True}
 
 
@@ -802,9 +834,12 @@ def asset_name(n: int, unit: dict[str, Any]) -> str:
 
 
 def _gh(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT_S, check=False
-    )
+    try:
+        return subprocess.run(
+            ["gh", *args], capture_output=True, text=True, timeout=GH_TIMEOUT_S, check=False
+        )
+    except subprocess.TimeoutExpired:  # an outage that drops packets: a failed call, not a crash
+        return subprocess.CompletedProcess(args, 124, "", f"gh timed out after {GH_TIMEOUT_S} s")
 
 
 def _ensure_release(tag: str, notes: str) -> str | None:
@@ -1096,9 +1131,10 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
     units = p["units"]
     version: str | None = None
     done: list[dict[str, Any]] = []
+    unpublished: list[tuple[dict[str, Any], int, dict[str, Any], dict[str, Any] | None]] = []
     for n, unit in enumerate(units, 1):
         label = f"{unit['track']} {row_name(unit)} run {unit['run']}"
-        tries = 0
+        tries = downloads = 0
         while True:
             await turn(f"{n}/{len(units)} ({label})")
             jobs.report(100 * (n - 1) // len(units), f"{n}/{len(units)}: {label}")
@@ -1107,6 +1143,8 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
             except audio_player.SpeakerError as e:
                 tries += 1
                 r = await speaker_failed(e, tries)
+            except BuildDownloadError as e:
+                r, downloads = await download_failed(e, downloads)
             if "held" not in r:
                 break
         if "error" in r:
@@ -1127,7 +1165,11 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
         if req.get("publish", True):
             meta = {**_meta(req, p, unit, version), "clipped": entry["clipped"]}
             entry["publish"] = await publish(job_id, n, meta, result)
+            if "error" in entry["publish"]:
+                unpublished.append((entry, n, meta, result))
         done.append(entry)
+    for entry, n, meta, result in unpublished:
+        entry["publish"] = await publish(job_id, n, meta, result)
     out: dict[str, Any] = {
         "status": "ok",
         "sha": req["sha"],

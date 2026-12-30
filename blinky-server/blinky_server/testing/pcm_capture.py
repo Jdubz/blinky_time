@@ -211,7 +211,7 @@ async def capture_pcm(req: dict[str, Any]) -> dict[str, Any]:
     units = p["units"]
     for n, unit in enumerate(units, 1):
         name = unit["track"]
-        tries = 0
+        tries = downloads = 0
         while True:
             await pattern_lock.turn(f"{n}/{len(units)} ({name})")
             jobs.report(100 * (n - 1) // len(units), f"{n}/{len(units)}: {name}")
@@ -220,6 +220,8 @@ async def capture_pcm(req: dict[str, Any]) -> dict[str, Any]:
             except SpeakerError as e:
                 tries += 1
                 r = await pattern_lock.speaker_failed(e, tries)
+            except pattern_lock.BuildDownloadError as e:
+                r, downloads = await pattern_lock.download_failed(e, downloads)
             if "held" not in r:
                 break
         if "error" in r:
