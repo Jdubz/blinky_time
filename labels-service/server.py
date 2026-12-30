@@ -36,6 +36,9 @@ Files (paths relative to edm/):
                                         the level of the same drum's hits around them (hints, read-only)
     ../blinky_scoring/adtof_refine.py   the corpus's track_grid: the drawn grid of a reviewed track (drawn_grid)
 
+The training songs (training/, the same layout) are a second set: their audio isn't in the corpus, so a server
+shows them only with --training-audio, and checks each file against the manifest's audio_sha256.
+
 A track's shared state starts from its human file, else the first seeds.json source that has it.
 Python standard library, plus numpy for the corpus's track_grid (the image has it; without it every
 track draws the automatic grid and says why).
@@ -101,8 +104,11 @@ class ApiError(Exception):
 
 
 class Corpus:
-    def __init__(self, edm: Path, seeds_file: Path | None = None):
+    def __init__(self, edm: Path, seeds_file: Path | None = None, audio: Path | None = None):
+        """edm: a set's directory in the corpus (edm/ or training/). audio: where its <stem>.mp3 files
+        are, for training/, whose audio isn't in the corpus."""
         self.edm = Path(edm).resolve()
+        self.audio = Path(audio).resolve() if audio else self.edm
         self.human_dir = self.edm / labelcheck.HUMAN_DIR
         self._seeds_file = seeds_file
         self._seeds: tuple[float, tuple[list[labelcheck.SeedSource], list[labelcheck.SeedSource]]] | None = None
@@ -141,8 +147,10 @@ class Corpus:
     def validate_stem(self, stem: Any) -> str:
         if not isinstance(stem, str) or not STEM_RE.match(stem) or ".." in stem:
             raise ApiError(400, f"invalid track name: {stem!r}")
-        if not (self.edm / f"{stem}.mp3").is_file():
+        if stem not in labelcheck.tracks(self.edm):
             raise ApiError(404, f"no such track: {stem}")
+        if not (self.audio / f"{stem}.mp3").is_file():
+            raise ApiError(404, f"{stem}: its audio isn't on this server")
         return stem
 
     def _inside(self, path: Path, parent: Path) -> Path:
@@ -151,7 +159,7 @@ class Corpus:
         return path
 
     def audio_path(self, stem: str) -> Path:
-        return self._inside(self.edm / f"{stem}.mp3", self.edm)
+        return self._inside(self.audio / f"{stem}.mp3", self.audio)
 
     def human_path(self, stem: str) -> Path:
         return self._inside(self.human_dir / f"{stem}{labelcheck.HUMAN_SUFFIX}", self.human_dir)
@@ -201,7 +209,13 @@ class Corpus:
         return self._hint("minor_seeds", self.minor_seeds_path(stem), minor_seeds_public)
 
     def stems(self) -> list[str]:
-        return sorted(p.stem for p in self.edm.glob("*.mp3") if STEM_RE.match(p.stem))
+        return sorted(s for s in labelcheck.tracks(self.edm) if STEM_RE.match(s))
+
+    def about(self, stem: str) -> dict[str, Any]:
+        """What the page shows of a track beside its labels: its set, and a training song's title."""
+        path = self.edm / "track_manifest.json"
+        m = json.loads(path.read_text()).get(stem, {}) if path.is_file() else {}
+        return {"set": self.edm.name, **{k: m.get(k) for k in ("title", "artist", "style")}}
 
     def audio_sha256(self, stem: str) -> str:
         path = self.audio_path(stem)
@@ -211,6 +225,9 @@ class Corpus:
             if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
                 return hit[2]
         sha = file_sha256(path)
+        listed = labelcheck.tracks(self.edm)[stem]
+        if listed is not None and listed != sha:
+            raise ApiError(409, f"{stem}: the audio on this server isn't the recording its labels were made from")
         with self._lock:
             self._sha_cache[stem] = (st.st_mtime, st.st_size, sha)
         return sha
@@ -705,16 +722,16 @@ class App:
     """The tracks' shared state over HTTP. Local mode writes each change into the corpus clone;
     hosted mode offers changed tracks to the corpus's workflow (hosted.Publication)."""
 
-    def __init__(self, corpus: Corpus, state_dir: Path, *, publisher: hosted.Publication | None = None,
+    def __init__(self, corpus: Corpus, state_dir: Path, *, training: Corpus | None = None, publisher: hosted.Publication | None = None,
                  checkout: hosted.Checkout | None = None, hosted_mode: bool = False,
                  trust_cf: bool = False, refresh_s: float = 60.0, log: hosted.JsonLog | None = None,
                  limits: dict[str, tuple[int, float]] | None = None):
-        self.c, self.publisher, self.checkout = corpus, publisher, checkout
+        self.c, self.training, self.publisher, self.checkout = corpus, training, publisher, checkout
         self.hosted, self.trust_cf, self.refresh_s = hosted_mode, trust_cf, refresh_s
         self.log = log or hosted.JsonLog()
         self.state_dir = Path(state_dir)
         self.rw = checkout.rw if checkout else hosted.RWLock()
-        self.store = state.TrackStore(self.state_dir / "tracks", lambda s: initial_state(self.c, s),
+        self.store = state.TrackStore(self.state_dir / "tracks", lambda s: initial_state(self.of(s), s),
                                       on_change=None if hosted_mode else self._write_local)
         self.salt = hosted.Salt(self.state_dir / "ip-salt") if hosted_mode else None
         self.limiter = hosted.RateLimiter(limits or DEFAULT_LIMITS)
@@ -740,9 +757,14 @@ class App:
             self.log.emit("rate_limited", kind=kind, ip=key, retry_after=wait)
             raise ApiError(429, f"too many requests ({kind}): try again in {wait} s", retry_after=wait)
 
+    # -- the sets: edm/ and, where this server has their audio, the training songs
+    def of(self, stem: Any) -> Corpus:
+        """The set a track is in. An unknown name is edm/'s to refuse."""
+        return self.training if self.training is not None and stem in self.training.stems() else self.c
+
     # -- reading
     def _path(self, stem: str) -> str:
-        return str(self.c.human_path(stem).relative_to(self.c.edm.parent))
+        return str(self.of(stem).human_path(stem).relative_to(self.c.edm.parent))
 
     def status(self, stem: str) -> dict[str, Any]:
         """saved / published, for the page's status line."""
@@ -761,25 +783,25 @@ class App:
     def tracks(self) -> list[dict[str, Any]]:
         out = []
         with self.rw.read():
-            for stem in self.c.stems():
+            for c, stem in ((c, s) for c in (self.c, self.training) if c is not None for s in c.stems()):
                 # The shared state only stands in for the human file once someone has edited it:
                 # an opened, unedited track is still its seed (or main's file).
                 override = (self.store.doc(stem)
                             if self.store.has(stem) and self.store.edited_since_base(stem) else None)
-                t = track_summary(self.c, stem, human_override=override)
+                t = {**track_summary(c, stem, human_override=override), **c.about(stem)}
                 t.update(self.status(stem))
                 out.append(t)
         return out
 
     def track(self, stem: str) -> dict[str, Any]:
         with self.rw.read():
-            stem = self.c.validate_stem(stem)
-            t = load_track(self.c, stem)
+            c = self.of(stem)
+            t = {**load_track(c, stem), **c.about(stem)}
             doc = None
             if not t["error"]:
                 t.update(self.store.view(stem))  # the shared labels: rev, onsets with ids, ranges
                 doc = self.store.doc(stem)  # the same labels as their file: complete, duration
-            t["grid"] = drawn_grid(self.c, doc, t["suspect"])
+            t["grid"] = drawn_grid(c, doc, t["suspect"])
             if doc is not None and doc.get("complete") is True and (t["grid"] or {}).get("source") != "labels":
                 why = (t["grid"] or {}).get("why") or "no grid fitted to the reviewed labels, and no suspect map"
                 t["warning"] = " ".join(filter(None, [t["warning"], f"The beat grid isn't fitted to your labels ({why})."]))
@@ -802,7 +824,7 @@ class App:
         try:
             with self.rw.read():
                 rev = self.store.apply(stem, body.get("ops"), body.get("tab"), body.get("audio_sha256"),
-                                       body.get("duration"), self.c.manifest_duration(stem))
+                                       body.get("duration"), self.of(stem).manifest_duration(stem))
         except state.OpError as e:
             raise ApiError(409 if "audio changed" in str(e) else 400, str(e)) from None
         if self.hosted:
@@ -812,20 +834,20 @@ class App:
     def _write_local(self, stem: str) -> None:
         text = self.store.text(stem)
         if text is not None and self.store.edited_since_base(stem):
-            atomic_write(self.c.human_path(stem), text)
+            atomic_write(self.of(stem).human_path(stem), text)
 
     # -- hosted: refresh the clone, publish
     def _check(self, path: str, text: str, main_text: str | None) -> list[str]:
         stem = Path(path).name[: -len(labelcheck.HUMAN_SUFFIX)]
-        return labelcheck.check_human_doc(self.c.edm, stem, json.loads(text),
-                                          audio_sha256=self.c.audio_sha256(stem))  # cached per mp3
+        c = self.of(stem)
+        return labelcheck.check_human_doc(c.edm, stem, json.loads(text), sha256=c.audio_sha256(stem))  # cached per mp3
 
     def _adopt(self, path: str, main_text: str | None) -> None:
         """A track takes main's version (None: main has no file: back to its seed)."""
         stem = Path(path).name[: -len(labelcheck.HUMAN_SUFFIX)]
         if main_text is None:
             with self.rw.read():
-                self.store.reset(stem, initial_state(self.c, stem))
+                self.store.reset(stem, initial_state(self.of(stem), stem))
             return
         doc = json.loads(main_text)
         self.store.reset(stem, {**doc, "seed": "human", "base_blob": hosted.git_blob_sha(main_text.encode())})
@@ -869,10 +891,10 @@ class App:
                 continue
             try:
                 with self.rw.read():
-                    hp = self.c.human_path(stem)
+                    hp = self.of(stem).human_path(stem)
                     now = hosted.git_blob_sha(hp.read_bytes()) if hp.is_file() else None
                     if now != self.store.base_blob(stem):
-                        self.store.reset(stem, initial_state(self.c, stem))
+                        self.store.reset(stem, initial_state(self.of(stem), stem))
                         self.log.emit("refreshed_from_main", stem=stem)
             except Exception as e:  # one unreadable track must not stop the others (or publishing)
                 msg = e.message if isinstance(e, ApiError) else repr(e)
@@ -895,17 +917,17 @@ class App:
     # -- moving old state in
     def import_doc(self, stem: str, doc: dict[str, Any]) -> None:
         """Make a label file (or a draft from the old reviewer) a track's shared state, as an edit."""
-        stem = self.c.validate_stem(stem)
-        if doc.get("audio_sha256") != self.c.audio_sha256(stem):
+        stem = self.of(stem).validate_stem(stem)
+        if doc.get("audio_sha256") != self.of(stem).audio_sha256(stem):
             raise ApiError(409, f"{stem}: made against different audio than the corpus's mp3")
-        hp = self.c.human_path(stem)
+        hp = self.of(stem).human_path(stem)
         self.store.import_doc(stem, {
             "onsets": [o for o in doc.get("onsets", []) if o.get("type") in LABEL_TYPES],
             "reviewed_ranges": doc.get("reviewed_ranges") or [], "started_from": doc.get("started_from"),
             "notes": doc.get(labelcheck.NOTES_KEY) or [], "seed": "human", "audio_sha256": doc["audio_sha256"],
             "sections": doc.get(labelcheck.SECTIONS_KEY) or [],
             "sections_reviewed": doc.get(labelcheck.SECTIONS_REVIEWED_KEY) is True,
-            "duration": doc.get("duration") or self.c.manifest_duration(stem), "updated": doc.get("updated"),
+            "duration": doc.get("duration") or self.of(stem).manifest_duration(stem), "updated": doc.get("updated"),
             "base_blob": hosted.git_blob_sha(hp.read_bytes()) if hp.is_file() else None})
         if self.store.on_change:
             self.store.on_change(stem)
@@ -1040,7 +1062,7 @@ class Handler(BaseHTTPRequestHandler):
         vals = q.get("stem")
         if not vals:
             raise ApiError(400, "missing ?stem=")
-        return self.corpus.validate_stem(vals[0])
+        return self.app.of(vals[0]).validate_stem(vals[0])
 
     def _dispatch(self, fn) -> None:
         t0 = time.monotonic()
@@ -1141,8 +1163,8 @@ class Handler(BaseHTTPRequestHandler):
             name = unquote(path[len("/audio/"):])
             if not name.endswith(".mp3"):
                 raise ApiError(404, "not found")
-            stem = self.corpus.validate_stem(name[: -len(".mp3")])
-            self._serve_audio(self.corpus.audio_path(stem))
+            c = self.app.of(name[: -len(".mp3")])
+            self._serve_audio(c.audio_path(c.validate_stem(name[: -len(".mp3")])))
         else:
             raise ApiError(404, "not found")
 
@@ -1245,6 +1267,8 @@ def main(argv: list[str] | None = None) -> None:
     h.add_argument("--state", type=Path, help="state dir (the shared labels, publisher state): turns "
                    "on hosted mode")
     h.add_argument("--checkout", type=Path, help="the service's own corpus clone (cloned if missing)")
+    h.add_argument("--training-audio", type=Path, metavar="DIR",
+                   help="the training songs' audio, <song>.mp3 (the clone's training/ has their labels)")
     h.add_argument("--git-url", help="where --checkout is cloned and refreshed from")
     h.add_argument("--git-branch", default="main")
     h.add_argument("--refresh", type=float, default=60.0, metavar="S",
@@ -1273,7 +1297,8 @@ def main(argv: list[str] | None = None) -> None:
         checkout.ensure()
         publisher = hosted.Publication(checkout, args.state / "publication.json", base=args.git_branch,
                                        quiet_s=args.quiet, max_wait_s=args.max_wait, log=log)
-        app = App(Corpus(args.edm or checkout.root / "edm"), args.state, publisher=publisher,
+        training = Corpus(checkout.root / "training", audio=args.training_audio) if args.training_audio else None
+        app = App(Corpus(args.edm or checkout.root / "edm"), args.state, training=training, publisher=publisher,
                   checkout=checkout, hosted_mode=True, trust_cf=args.trust_cf_connecting_ip,
                   refresh_s=args.refresh, log=log)
         app.migrate_old_state()

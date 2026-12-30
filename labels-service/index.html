@@ -221,7 +221,7 @@
         <li><em>mark a hit minor:</em> select it and press <kbd>Q</kbd> (or <em>Minor</em>): a real hit that doesn't matter musically, like a ghost snare just before the backbeat. It stays a label, drawn hollow, with its drum and time, but scoring ignores it either way: detecting it isn't a hit or a false positive, and missing it isn't a miss. <kbd>Q</kbd> again takes the mark back. Hits with a dashed yellow-green ring are candidates, quieter than the same drum around them: <em>Next minor?</em> (<kbd>Shift+Q</kbd>) selects the next one. Copy and paste carry the mark;</li>
         <li><em>nudge:</em> <kbd>←</kbd> / <kbd>→</kbd> by one line of the toolbar's grid (a 16th by default), then onto the attack; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> by 1 ms, off the grid.</li>
       </ul></li>
-    <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
+    <li><strong>Mark the track reviewed</strong> with <em>Mark track reviewed</em> (<kbd>R</kbd>) once you're done with it: the whole track at once, all or nothing. On a <strong>training song</strong> you needn't check it all: drag over a section, check it, and <kbd>R</kbd> marks just that section; only checked sections count as yours. A box opens for notes on the track; write what you noticed, or skip it. The same button takes the mark back off (<kbd>Shift+R</kbd>).</li>
     <li><strong>Mark the sections</strong> (on the same page, any time): where the intro, build-ups, drops, breakdowns and outro start, and the phrase changes (every 8, 16 or 32 bars) in between. Press <kbd>M</kbd> at the mouse (or the playhead while playing), double-click in the <span class="sec">sections</span> lane under the time ruler, or use <em>Add section</em> (at the cursor). A marker lands on the nearest bar line of the track's grid; hold <kbd>Shift</kbd> to place it exactly. Click a marker to choose what starts there (intro, build, drop, breakdown, outro, other, or <em>phrase</em>: a phrase change inside the current section, which every new marker starts as); drag it to move it (bar lines, <kbd>Shift</kbd>: free); select it and press <kbd>X</kbd> (or ✕ on it) to delete it. Many tracks start with <em>seed</em> markers: hollow, dashed flags named with a <em>?</em>, suggested where the kick and snare pattern changes, the kicks stop (<em>breakdown?</em>) or come back (<em>drop?</em>), or the harmony changes. They're only suggestions and are never saved: click one to make it a marker (then type, move or delete it like any other), drag one to put it where it belongs, or press <em>Use seeds</em> to take them all and correct from there. Seeds you leave alone vanish once the sections are marked reviewed. When a track's sections are right, press <em>Mark sections reviewed</em>: that's separate from the drums, so do it before or after them. <kbd>Ctrl+Z</kbd> undoes marker edits too, and everyone sees them within seconds.</li>
     <li><strong>Write down patterns you notice</strong> in <em>Notes</em> (under the lanes), for example "snares under the filter sweep all dropped". To select a section longer than the screen, drag past the edge (the view scrolls with you), scroll the wheel while dragging, or click its start, scroll, and <kbd>Shift</kbd>+click its end. <em>Add note</em> attaches it to the selected region, or to the whole track; the box that opens when you mark the track reviewed adds a whole-track note. Notes show as violet marks on the time ruler and the overview; click one in the list to jump there. Everyone sees them and anyone can edit or delete them; they're published with the labels and help tune the automatic labels.</li>
     <li><strong>That's it: there's no Save.</strong> Every change saves by itself, and everyone works on the same labels: other people's changes show up within a few seconds. The labels are published to the corpus every few minutes; the scorer uses a track once it's marked reviewed.</li>
@@ -240,7 +240,7 @@
     <tr><td>pattern breaks</td><td>A red ring on a snare label in a 16th the track's snares almost never use: most likely not a snare. Hover it for how rare the slot is. Only on tracks with one clear snare pattern.</td></tr>
     <tr><td>expected hits</td><td>Hollow markers in the kick or snare lane: the pattern expects a hit there and the audio has an attack, but there's no label. Click to add. Only a hint.</td></tr>
     <tr><td>suspect</td><td>Bars to check first: <span class="sus-high">red</span> high priority, <span class="sus-med">amber</span> medium; faded once the track is reviewed. Hover for the reason. The overview shows the same colours.</td></tr>
-    <tr><td>reviewed</td><td>Green once the track is marked reviewed, red until then.</td></tr>
+    <tr><td>reviewed</td><td>Green once the track (on a training song: that section) is marked reviewed, red until then.</td></tr>
   </table>
   <p class="dim">The panels under the lanes show the selection, an <em>offset check</em> (labels consistently early or late against the attack), and <em>checks</em> (two same-drum hits closer than 20 ms; <kbd>I</kbd> jumps to the next).</p>
   <h3>Mouse and keyboard</h3>
@@ -461,8 +461,11 @@ function subRange(a, b) {
   for (const [x, y] of S.reviewed) { if (y <= a || x >= b) out.push([x, y]); else { if (x < a) out.push([x, a]); if (y > b) out.push([b, y]); } }
   S.reviewed = mergeRanges(out);
 }
-// What the page shows as reviewed: the whole track or nothing (old partial ranges show as not reviewed).
-function shownReviewed() { return S.duration && isComplete() ? [[0, S.duration]] : []; }
+// What the page shows as reviewed. A test track: the whole track or nothing (old partial ranges show as not
+// reviewed), since only a complete one is scored. A training song: any checked part counts, so its parts.
+function isTraining() { return !!S.meta && S.meta.set === "training"; }
+function shownReviewed() { return !S.duration ? [] : isTraining() ? mergeRanges(S.reviewed) : isComplete() ? [[0, S.duration]] : []; }
+function reviewRegion() { return isTraining() && S.region && S.region[1] - S.region[0] > 0.01 ? S.region : null; }
 function isComplete() { const m = mergeRanges(S.reviewed); return m.length === 1 && m[0][0] <= 0.1 && m[0][1] >= S.duration - 0.1; }
 
 // ---------------------------------------------------------------- suspect bars & expected hits (hints, never saved)
@@ -1487,11 +1490,18 @@ function snapSelected() {
   S.lastSnap = msg; toast(msg); if (sel.length === 1) { S.cursor = sel[0].time; flash(sel[0].time, ds.length ? fmtMs(ds[0]) : "no peak", sel[0].type); }
   updateInfo();
 }
-// Reviewing is all or nothing: the whole track at once (one "review" op over [0, duration]).
+// Reviewing a test track is all or nothing: the whole track at once (one "review" op over [0, duration]).
+// On a training song a selected section can be marked (or unmarked) by itself.
 // Marking it opens a box for a whole-track note. A track with only some ranges reviewed (from
 // the old per-screen marking) counts as not reviewed until someone marks the whole track.
 function markTrack(on) {
   if (!S.duration || viewOnly()) return;
+  const part = reviewRegion();
+  if (part) {
+    edit(() => (on ? addRange : subRange)(part[0], part[1]));
+    updateReviewButton(); drawAll();
+    return toast(on ? "section marked reviewed: its labels are used for training" : "section no longer marked reviewed");
+  }
   if (on) {
     if (!isComplete()) edit(() => addRange(0, S.duration));
     updateReviewButton(); openReviewDialog();
@@ -1523,6 +1533,12 @@ function updateReviewButton() {
   btn.classList.toggle("primary", !done);
   btn.title = done ? "The whole track is marked reviewed. Click to take the mark off (Shift+R)" : "Mark the whole track reviewed, all at once, then add notes on it (R)";
   btn.disabled = !S.duration;
+  const part = reviewRegion();
+  if (!part) return;
+  const has = rangeMinus([part], S.reviewed).length === 0;
+  btn.textContent = has ? "✓ Section reviewed" : "Mark section reviewed";
+  btn.classList.toggle("primary", !has);
+  btn.title = has ? "The selected section is marked reviewed. Click to take the mark off (Shift+R)" : "Mark only the selected section reviewed: check its hits first (R)";
 }
 function selectInRange(a, b, lane, add) {
   if (!add) S.sel.clear();
@@ -1633,15 +1649,22 @@ function renderTracks() {
   // Work left first: unfinished tracks with suspect bars to check (most left first), then by seed
   // disagreement. An API without suspect_left sorts as before.
   const work = (t) => (!t.complete && t.suspect_left > 0 ? t.suspect_left : 0);
-  const rows = [...S.tracks].sort((a, b) => (a.complete - b.complete) || ((work(b) > 0) - (work(a) > 0)) || (work(b) - work(a)) || ((b.disagreement ?? -1) - (a.disagreement ?? -1)) || a.stem.localeCompare(b.stem));
-  const done = S.tracks.filter(t => t.complete).length;
-  $("tracks-sum").textContent = `${done} / ${S.tracks.length} complete`;
+  const training = (t) => t.set === "training";
+  const rows = [...S.tracks].sort((a, b) => (training(a) - training(b)) || (a.complete - b.complete) || ((work(b) > 0) - (work(a) > 0)) || (work(b) - work(a)) || ((b.disagreement ?? -1) - (a.disagreement ?? -1)) || a.stem.localeCompare(b.stem));
+  const test = S.tracks.filter(t => !training(t)), songs = S.tracks.filter(training);
+  $("tracks-sum").textContent = `${test.filter(t => t.complete).length} / ${test.length} test tracks complete`
+    + (songs.length ? ` · ${Math.round(songs.reduce((s, t) => s + t.reviewed_s, 0) / 60)} min checked in ${songs.length} training songs` : "");
   $("tracks-body").innerHTML = "";
   rows.forEach((t, i) => {
+    if (songs.length && (i === 0 || training(t) !== training(rows[i - 1]))) {
+      const h = document.createElement("tr");
+      h.innerHTML = `<td colspan="11"><strong>${training(t) ? "Training songs</strong> <span class=\"dim\">check any part: select a section, fix it, press R</span>" : "Test tracks</strong>"}</td>`;
+      $("tracks-body").appendChild(h);
+    }
     const tr = document.createElement("tr");
     const cells = [
-      String(i + 1), t.stem,
-      t.complete ? '<span class="ok">done</span>' : '<span class="dim">not yet</span>',
+      String(i + 1), t.title ? `${t.title} – ${t.artist || "?"} (${t.style})` : training(t) ? `${t.stem} (${t.style})` : t.stem,
+      t.complete ? '<span class="ok">done</span>' : training(t) && t.reviewed_s > 0 ? `<span class="ok">${(100 * t.reviewed_share).toFixed(0)}%</span>` : '<span class="dim">not yet</span>',
       t.suspect_left === undefined || t.suspect_left === null ? '<span class="dim">—</span>'
         : `<span class="${t.suspect_left > 0 ? "sus-high" : "ok"}" title="${Math.round(t.suspect_s || 0)} s of suspect bars">${t.suspect_left > 0 ? (100 * t.suspect_left).toFixed(0) + "%" : "none"}</span>`,
       t.label_source === "human" ? '<span class="badge human">human</span>' : t.label_source === "none" ? '<span class="badge empty">none</span>'
@@ -2223,7 +2246,7 @@ document.addEventListener("keydown", (e) => {
 $("btn-tracks").onclick = openTracks; $("btn-tracks-close").onclick = closeTracks;
 $("btn-play").onclick = togglePlay; $("btn-undo").onclick = undo; $("btn-redo").onclick = redo;
 $("btn-zin").onclick = () => zoomAt(0.5, S.view.start + S.view.dur / 2); $("btn-zout").onclick = () => zoomAt(2, S.view.start + S.view.dur / 2);
-$("btn-track-review").onclick = () => markTrack(!isComplete());
+$("btn-track-review").onclick = () => { const p = reviewRegion(); markTrack(p ? rangeMinus([p], S.reviewed).length > 0 : !isComplete()); };
 $("review-dlg-save").onclick = saveReviewNote;
 $("review-dlg-skip").onclick = () => { closeReviewDialog(); toast("track reviewed"); };
 $("review-dlg-undo").onclick = () => { closeReviewDialog(); markTrack(false); };
