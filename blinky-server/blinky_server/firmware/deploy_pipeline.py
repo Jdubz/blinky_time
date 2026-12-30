@@ -213,16 +213,14 @@ def fetch_dev_build(build_id: str, out_dir: Path) -> dict[str, Any]:
 
 
 def require_test_devices(fleet: Any, devices: Sequence[Any]) -> None:
-    """Staging firmware goes only to the test box's chips.
+    """Staging and dev firmware goes only to the test box's own chips.
 
-    The box is the server started with --staging (``fleet.staging_enabled``). Every chip it
-    serves is a test chip (a fleet device is never plugged into the box), so it takes staging
-    builds on any of them, with no list to keep in sync with the firmware repo's master (that
-    list gated its own first test chip: the box could not test the change that listed it).
-    Each target must be configured (the suite runs on its layout), or enrolled: a chip with
-    its line in the box's ``box_chips.json`` is configured from its entry when it next connects
-    (testing/box_config.py), so a new chip whose old firmware can't take its entry is flashed
-    first and configured after (the ESP32-S3's first flash, fw#50). Anywhere else, refused.
+    The box is the server started with --staging (``fleet.staging_enabled``), and its chips are
+    the ones enrolled in its private ``box_chips.json`` (testing/box_config.py). Any other device
+    plugged into the box is refused, even when it is named (owner, 2026-12-30: a fleet device was
+    on the box to be set up, configured like any test chip). An enrolled chip may still be
+    unconfigured: it is configured from its entry when it next connects, so a new chip whose old
+    firmware can't take its entry is flashed first (the ESP32-S3's first flash, fw#50).
     """
     from ..testing import box_config
 
@@ -231,12 +229,12 @@ def require_test_devices(fleet: Any, devices: Sequence[Any]) -> None:
             "targets",
             "staging firmware goes only to the test box's chips (a server started with --staging)",
         )
-    unconfigured = [d.id for d in devices if not d.device_type and not _enrolled(box_config, d)]
-    if unconfigured:
+    others = [d.id for d in devices if not _enrolled(box_config, d)]
+    if others:
         raise DeployError(
             "targets",
-            f"unconfigured chips: {unconfigured}; enrol them (box_chips.json) or upload a "
-            "device config first",
+            f"not the box's test chips: {others}; only a chip enrolled in box_chips.json takes "
+            "staging or dev firmware",
         )
 
 
@@ -474,8 +472,8 @@ async def _release(tag: str | None, download_dir: Path) -> dict[str, Any]:
 @durable.step
 async def _staging_targets(fleet: Any, device_ids: list[str]) -> list[str]:
     def found() -> bool:
-        # Every target known and flashable, and none just registered and not yet read (an
-        # ESP32-S3 is flashable before its json info, but require_test_devices needs its config).
+        # Every target known and flashable, and none just registered and not yet read (a chip
+        # may be enrolled by the serial its json info reports: require_test_devices).
         try:
             devices = resolve_targets(fleet, device_ids)
         except DeployError:

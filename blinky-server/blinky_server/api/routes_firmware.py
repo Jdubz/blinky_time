@@ -438,7 +438,7 @@ async def fleet_deploy_staging(body: StagingDeployRequest) -> dict[str, Any]:
     (hosttools/firmware_release.py download-staging: a successful staging-build.yml artifact of
     exactly that commit, every file checked against its manifest) in place of a release.
     Refused unless the server was started with --staging (the test box's unit) and every
-    target is a configured chip on the box. The image is stored as non-stable, so
+    target is one of the box's own chips (box_chips.json). The image is stored as non-stable, so
     auto-recovery stays armed with the stable image.
     """
     from ..firmware.fleet_workflows import fleet_deploy_staging as wf

@@ -642,6 +642,8 @@ class Server:
 def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(staging, "STATE", tmp_path / "staging.json")
     monkeypatch.setattr(staging, "LINK", tmp_path / "deploy")
+    monkeypatch.setattr(staging, "CHIPS_FILE", tmp_path / "box_chips.json")
+    (tmp_path / "box_chips.json").write_text(json.dumps({"CHIP": "testbox_grid"}))
     monkeypatch.setattr(proposals, "corpus_pin", lambda p: PIN)
     return tmp_path
 

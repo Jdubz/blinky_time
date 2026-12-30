@@ -75,6 +75,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import staging
 import strict
 
 HOME = Path.home()
@@ -820,15 +821,9 @@ def gate_line(done: dict[str, Any]) -> str:
 
 
 def test_devices(server: Server) -> list[str]:
-    """Connected, configured test chips, the nRF52840 and the ESP32-S3: every chip on the box is
-    a test chip (staging.py). Each takes its own platform's image of a build."""
-    return [
-        d["id"]
-        for d in server("GET", "/api/devices")
-        if d.get("state") == "connected"
-        and d.get("platform") in ("nrf52840", "esp32s3")
-        and d.get("device_type")
-    ]
+    """The box's own test chips, connected and configured, the nRF52840 and the ESP32-S3 (the
+    runners' rule, staging.test_devices). Each takes its own platform's image of a build."""
+    return staging.test_devices(server("GET", "/api/devices"))
 
 
 def resolve_ids(listed: list[dict[str, Any]], named: list[str]) -> list[str]:
@@ -855,7 +850,7 @@ def chips(server: Server, named: list[str] | None) -> list[str]:
     plainly."""
     devices = resolve_ids(server("GET", "/api/devices"), named) if named else test_devices(server)
     if not devices:
-        raise DevError("no connected, configured test chip on the box")
+        raise DevError(f"no connected, configured test chip on the box ({staging.CHIPS_FILE})")
     return devices
 
 

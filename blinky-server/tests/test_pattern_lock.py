@@ -23,6 +23,12 @@ from blinky_server.testing import box_mode, pattern_lock
 
 from .test_deploy_pipeline import FakeDevice, FakeFleet
 
+
+@pytest.fixture(autouse=True)
+def _enrolled(enrol: Any) -> None:
+    enrol("grid", "s3")
+
+
 SHA = "ab" * 20
 
 

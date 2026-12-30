@@ -242,8 +242,9 @@ def state_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture(autouse=True)
 def chips_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The box's box_chips.json: none by default (the box's real one never reaches a test)."""
+    """The box's box_chips.json: one chip by default (the box's real one never reaches a test)."""
     monkeypatch.setattr(staging, "CHIPS_FILE", tmp_path / "box_chips.json")
+    (tmp_path / "box_chips.json").write_text(json.dumps({HAT["id"]: "testbox_grid"}))
     return tmp_path / "box_chips.json"
 
 
@@ -314,9 +315,14 @@ HW_BAD = {
 HW_RIG = {**HW_GOOD, "passed": False, "rig_error": "lights: camera: no region map", "phases": []}
 
 
-def test_a_built_head_is_submitted_for_every_connected_configured_chip() -> None:
-    unconfigured = {**HAT, "id": "Y", "device_type": None}  # not enrolled: not a test chip
-    g, srv = GitHub(), Server([HAT, LAMP, unconfigured], {})
+def test_a_built_head_is_submitted_for_the_enrolled_chips_only(chips_file: Path) -> None:
+    """A device plugged into the box that isn't in box_chips.json is never tested, configured or
+    not, and one that isn't connected is never waited for (the hat, 2026-12-30)."""
+    chips_file.write_text(json.dumps({HAT["id"]: "grid", LAMP["id"]: "lamp"}))
+    guest = {**HAT, "id": "GUEST", "device_type": "fleet_hat"}
+    bare = {**HAT, "id": "Y", "device_type": None}
+    gone = {**guest, "id": "GONE", "state": "disconnected"}
+    g, srv = GitHub(), Server([HAT, guest, LAMP, bare, gone], {})
     state = staging.run_once(g, srv)
     assert srv.submitted == [
         {
@@ -592,9 +598,10 @@ def test_an_unbuilt_head_waits_and_a_failed_build_fails() -> None:
     assert g.statuses[-1][0] == "failure" and state["reported"] == SHA and not srv.submitted
 
 
-def test_no_test_device_waits_without_reporting() -> None:
-    # Only a chip that can't run the suite and isn't one of the box's: no device config.
-    g, srv = GitHub(), Server([{**HAT, "device_type": None}], {})
+def test_no_test_device_waits_without_reporting(chips_file: Path) -> None:
+    # Nothing is enrolled: a configured, connected device is still not a test chip.
+    chips_file.unlink()
+    g, srv = GitHub(), Server([HAT], {})
     state = staging.run_once(g, srv)
     staging.run_once(g, srv)
     assert "running" not in state and "reported" not in state and not srv.submitted
@@ -1291,6 +1298,12 @@ S3_FAIL = {
 }  # fmt: skip
 
 
+@pytest.fixture
+def both_chips(chips_file: Path) -> None:
+    chips_file.write_text(json.dumps({CHIP: "testbox_grid", S3["id"]: "testbox_esp32"}))
+
+
+@pytest.mark.usefixtures("both_chips")
 def test_both_chips_run_in_one_run_and_both_count() -> None:
     """One run for both chips (one stimulus, both streams captured), both judged: the S3 is in
     the status's count."""
@@ -1302,8 +1315,9 @@ def test_both_chips_run_in_one_run_and_both_count() -> None:
     assert g.statuses[-1] == ("pending", "hardware checks on 2 test device(s)")
 
 
+@pytest.mark.usefixtures("both_chips")
 def test_a_test_chip_not_connected_holds_the_run_then_fails_it() -> None:
-    """A configured chip that isn't connected never lets the run go ahead on the other alone:
+    """An enrolled chip that isn't connected never lets the run go ahead on the other alone:
     a pending status while it waits MISSING_WAIT_S, then a failure naming it."""
     gone = {**S3, "state": "disconnected"}
     g, srv = GitHub(), Server([HAT, gone], {})
@@ -1327,6 +1341,7 @@ def test_a_test_chip_not_connected_holds_the_run_then_fails_it() -> None:
     assert "missing" not in staging.load_state()
 
 
+@pytest.mark.usefixtures("both_chips")
 def test_a_chip_missing_while_the_box_is_busy_is_not_counted() -> None:
     """Mid-flash (the other runner's job on the box) a chip isn't connected: no verdict from
     that, the submit just meets the busy box. And a wait last looked at long ago starts over."""
@@ -1347,10 +1362,10 @@ def test_a_chip_missing_while_the_box_is_busy_is_not_counted() -> None:
     assert "missing" not in state and "reported" not in state and srv.submitted == []
 
 
-def test_a_test_chip_back_within_the_wait_runs_with_the_others(chips_file: Path) -> None:
+@pytest.mark.usefixtures("both_chips")
+def test_a_test_chip_back_within_the_wait_runs_with_the_others() -> None:
     """An enrolled chip the server doesn't list (unplugged, re-enumerating) is waited for; back
     within the wait, the run takes both."""
-    chips_file.write_text(json.dumps({CHIP: "testbox_grid", S3["id"]: "testbox_esp32"}))
     g, srv = GitHub(), Server([HAT], {})
     staging.run_once(g, srv)
     assert g.statuses[-1] == (
@@ -1362,6 +1377,7 @@ def test_a_test_chip_back_within_the_wait_runs_with_the_others(chips_file: Path)
     assert srv.submitted[0]["device_ids"] == ["C04C56F9", S3["id"]] and "missing" not in state
 
 
+@pytest.mark.usefixtures("both_chips")
 def test_the_quality_suite_stays_on_the_nrf52840() -> None:
     """Its scores compare with the stable release's, which has no S3 image: nRF52840 only."""
     g, srv = GitHub(), Server([HAT, S3], {"status": "complete", "result": HW_GOOD})
@@ -1372,6 +1388,7 @@ def test_the_quality_suite_stays_on_the_nrf52840() -> None:
     assert srv.quality and srv.quality[0]["device_ids"] == ["C04C56F9"]
 
 
+@pytest.mark.usefixtures("both_chips")
 def test_an_esp32s3_failure_fails_the_status_and_holds_the_promotion() -> None:
     g, srv = GitHub(), Server([HAT, S3], {})
     staging.run_once(g, srv)
@@ -1389,6 +1406,7 @@ def confirmed(g: GitHub) -> None:
     g.fingerprints[PR_HEAD] = [pr_status("success", "hardware checks passed: upload, lights")]
 
 
+@pytest.mark.usefixtures("both_chips")
 def test_a_head_confirmed_from_its_pr_head_goes_straight_to_its_quality_suite() -> None:
     """The PR runner tests the S3 too, so a confirmed head needs no S3 run of its own."""
     g, srv = GitHub(), Server([HAT, S3], {"status": "running"})

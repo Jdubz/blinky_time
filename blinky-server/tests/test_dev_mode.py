@@ -27,6 +27,12 @@ from blinky_server.testing import box_mode
 
 from .test_deploy_pipeline import FakeDevice, FakeFleet, FakeJob
 
+
+@pytest.fixture(autouse=True)
+def _enrolled(enrol: Any) -> None:
+    enrol("grid")
+
+
 SHA = "cd" * 20
 VERSION = f"b220-dev-{SHA[:8]}"
 HEX = b":00000001FF\n" * 100

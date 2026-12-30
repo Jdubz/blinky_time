@@ -196,10 +196,11 @@ def state_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture(autouse=True)
 def chips_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The box's box_chips.json (staging.CHIPS_FILE, which the missing-chip check reads): none
-    by default, so the box's real one never reaches a test."""
+    """The box's box_chips.json (staging.CHIPS_FILE, which names the test chips): the grid by
+    default, and the box's real one never reaches a test."""
     # The staging module pr_queue imported (test_staging.py loads its own copy under the name).
     monkeypatch.setitem(prq.missing_devices.__globals__, "CHIPS_FILE", tmp_path / "box_chips.json")
+    (tmp_path / "box_chips.json").write_text(json.dumps({GRID["id"]: "grid"}))
     return tmp_path / "box_chips.json"
 
 
@@ -298,12 +299,14 @@ def test_a_firmware_change_is_built_by_sha_and_gets_the_hardware_checks() -> Non
     assert len(srv.submitted) == 1 and len(g.on(A1)) == 2
 
 
-def test_the_esp32s3_is_tested_with_the_nrf52840_in_one_run() -> None:
-    """Both of the box's test chips get the PR head's build, in one run, both counted."""
+def test_the_esp32s3_is_tested_with_the_nrf52840_in_one_run(chips_file: Path) -> None:
+    """Both of the box's test chips get the PR head's build, in one run, both counted; a fleet
+    device plugged into the box doesn't."""
     s3 = {"id": "02:00:5E:10:00:01", "state": "connected", "platform": "esp32s3",
           "device_type": "testbox_esp32"}  # fmt: skip
     g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
-    srv.devices = [GRID, s3]
+    chips_file.write_text(json.dumps({GRID["id"]: "grid", s3["id"]: "testbox_esp32"}))
+    srv.devices = [GRID, s3, {**s3, "id": "GUEST", "device_type": "fleet_hat"}]
     run(g, srv, b)
     assert srv.submitted[0]["device_ids"] == [GRID["id"], s3["id"]]
     assert g.on(A1)[-1] == ("pending", "hardware checks on 2 test device(s)")
@@ -601,9 +604,9 @@ def test_refused_hardware_checks_are_a_failure_not_a_retry() -> None:
     assert state["reported"] == {"5": A1}
 
 
-def test_no_test_device_waits() -> None:
+def test_no_test_device_waits(chips_file: Path) -> None:
     g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
-    srv.devices = []
+    chips_file.unlink()  # nothing enrolled: the connected grid is no test chip
     run(g, srv, b)
     run(g, srv, b)
     assert (
@@ -612,10 +615,11 @@ def test_no_test_device_waits() -> None:
     assert len(g.on(A1)) == 2
 
 
-def test_a_test_chip_not_connected_holds_the_head_then_fails_it() -> None:
+def test_a_test_chip_not_connected_holds_the_head_then_fails_it(chips_file: Path) -> None:
     gone = {"id": "02:00:5E:10:00:01", "state": "error", "platform": "esp32s3",
             "device_type": "testbox_esp32"}  # fmt: skip
     g, srv, b = GitHub([pr(5, A1)]), Server(), Builds()
+    chips_file.write_text(json.dumps({GRID["id"]: "grid", gone["id"]: "testbox_esp32"}))
     srv.devices = [GRID, gone]
     run(g, srv, b)
     assert srv.submitted == []

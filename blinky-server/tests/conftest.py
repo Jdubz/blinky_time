@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -56,6 +58,20 @@ def _isolated_data_dir(
     paths_mod._clear_cache()
     yield tmp_path
     paths_mod._clear_cache()
+
+
+@pytest.fixture
+def enrol(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``enrol("grid", ...)``: exactly these ids are the box's test chips (box_chips.json)."""
+    from blinky_server.testing import box_config
+
+    path = tmp_path_factory.mktemp("box-devices")
+    monkeypatch.setattr(box_config, "CONFIG_DIR", path)
+
+    def write(*ids: str) -> None:
+        (path / box_config.CHIPS_FILE).write_text(json.dumps({i: f"entry_{i}" for i in ids}))
+
+    return write
 
 
 @pytest.fixture
