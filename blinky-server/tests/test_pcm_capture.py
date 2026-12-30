@@ -19,6 +19,11 @@ from blinky_server.testing.pcm_capture import Samples
 from .test_pattern_lock import SHA, box  # noqa: F401  (the fixture)
 
 
+@pytest.fixture(autouse=True)
+def _enrolled(enrol: Any) -> None:
+    enrol("grid", "s3")
+
+
 def line(i: int, values: list[int]) -> dict[str, Any]:
     b = base64.b64encode(struct.pack(f"<{len(values)}h", *values)).decode()
     return {"type": "PCM", "i": i % 2**32, "s": b}

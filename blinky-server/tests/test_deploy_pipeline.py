@@ -45,6 +45,11 @@ class FakeProtocol:
         return json.dumps(self.info)
 
 
+@pytest.fixture(autouse=True)
+def _enrolled(enrol: Any) -> None:
+    enrol("porkpie_hat", "esp")
+
+
 class FakeDevice:
     def __init__(
         self,
@@ -445,15 +450,19 @@ async def test_staging_deploy_refuses_unless_the_server_is_the_test_box(
 @pytest.mark.parametrize(
     ("device_ids", "match"),
     [
-        (["unconfigured"], "unconfigured chips"),
-        (["porkpie_hat", "unconfigured"], "unconfigured chips"),
+        (["fleet_hat"], "not the box's test chips: ['fleet_hat']"),
+        (["porkpie_hat", "fleet_hat"], "not the box's test chips: ['fleet_hat']"),
+        (["unconfigured"], "not the box's test chips: ['unconfigured']"),
         ("all", "explicit list of test devices"),
     ],
 )
-async def test_staging_deploy_refuses_unconfigured_chips_and_all(
+async def test_staging_deploy_refuses_chips_that_are_not_enrolled_and_all(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, device_ids: Any, match: str
 ) -> None:
+    """A configured device that isn't in box_chips.json, a fleet device plugged into the box, is
+    refused even when it is named (the hat, 2026-12-30)."""
     fleet = _fleet()
+    fleet.devices["fleet_hat"] = FakeDevice("fleet_hat")
     bare = FakeDevice("unconfigured")
     bare.device_type = None  # no device config uploaded yet
     fleet.devices[bare.id] = bare
@@ -469,32 +478,11 @@ async def test_an_enrolled_chip_is_flashed_before_it_is_configured(
 ) -> None:
     """A new chip whose old firmware can't take its entry (the ESP32-S3's first flash): enrolled
     in box_chips.json, it takes the staging build and is configured when it next connects."""
-    from blinky_server.testing import box_config
-
-    cfg = tmp_path / "devices"
-    cfg.mkdir()
-    (cfg / "box_chips.json").write_text(json.dumps({"porkpie_hat": "testbox_esp32"}))
-    monkeypatch.setattr(box_config, "CONFIG_DIR", cfg)
     fleet = _fleet()
     fleet.devices["porkpie_hat"].device_type = None  # unconfigured, but enrolled
     result, flashed, _ = await _staging_deploy(fleet, monkeypatch, tmp_path)
     assert result["status"] == "ok", result
     assert flashed and flashed[0][0] == ["porkpie_hat"]
-
-
-async def test_staging_deploy_takes_any_configured_chip_on_the_box(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    # No test-device list on the box: a chip configured as anything is a test chip there.
-    fleet = _fleet()
-    grid = FakeDevice("testbox_grid")
-    fleet.devices[grid.id] = grid
-    grid.protocol.info = {**grid.protocol.info, "version": STAGING_VERSION}  # type: ignore[dict-item]
-    result, flashed, _ = await _staging_deploy(
-        fleet, monkeypatch, tmp_path, device_ids=["testbox_grid"]
-    )
-    assert result["status"] == "ok", result
-    assert flashed == [(["testbox_grid"], tmp_path / "staging.hex")]
 
 
 @pytest.mark.parametrize(

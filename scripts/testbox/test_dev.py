@@ -24,6 +24,19 @@ sys.modules["dev"] = dev
 _spec.loader.exec_module(dev)
 
 
+@pytest.fixture(autouse=True)
+def enrol(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Writes the box's box_chips.json: DEV by default (the box's real one never reaches a test)."""
+    path = tmp_path / "box_chips.json"
+    monkeypatch.setattr(dev.staging, "CHIPS_FILE", path)
+
+    def write(*ids: str) -> None:
+        path.write_text(json.dumps({i: f"entry_{i.lower()}" for i in ids}))
+
+    write(DEV)
+    return write
+
+
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
@@ -636,14 +649,16 @@ def test_a_cache_hit_is_done_at_once(
         dev.started({"id": "b9", "state": "done", "sha": "b" * 40}, "a" * 40)
 
 
-def test_every_configured_test_chip_is_a_target_the_esp32s3_included() -> None:
+def test_every_configured_test_chip_is_a_target_the_esp32s3_included(enrol: Any) -> None:
     """dev.py's default chips are the box's test chips of both platforms (each takes its own
-    image of the build); an unconfigured or unknown chip is left out."""
+    image of the build); an unconfigured, unknown or unenrolled chip is left out."""
+    enrol("N", "S", "U", "X")
     listed = [
         {"id": "N", "state": "connected", "platform": "nrf52840", "device_type": "testbox_grid"},
         {"id": "S", "state": "connected", "platform": "esp32s3", "device_type": "testbox_esp32"},
         {"id": "U", "state": "connected", "platform": "esp32s3", "device_type": None},
         {"id": "X", "state": "connected", "platform": "other", "device_type": "t"},
+        {"id": "G", "state": "connected", "platform": "esp32s3", "device_type": "fleet_hat"},
     ]
     assert dev.chips(lambda method, path, body=None: listed, None) == ["N", "S"]
 

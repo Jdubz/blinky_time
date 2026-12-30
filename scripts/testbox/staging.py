@@ -308,12 +308,17 @@ QUALITY_PLATFORMS = ("nrf52840",)
 def test_devices(
     devices: list[dict[str, Any]], platforms: tuple[str, ...] = TEST_PLATFORMS
 ) -> list[str]:
-    """Connected, configured test chips of ``platforms`` (default both: the nRF52840 and the
-    ESP32-S3): on the box every chip is a test chip, so no list."""
+    """The box's own test chips (enrolled in CHIPS_FILE) of ``platforms`` (default both: the
+    nRF52840 and the ESP32-S3) that are connected and configured. Any other device plugged into
+    the box is never tested or flashed by a run (owner, 2026-12-30: the hat was)."""
+    enrolled = chip_names()
     return [
         d["id"]
         for d in devices
-        if d.get("state") == "connected" and d.get("platform") in platforms and d.get("device_type")
+        if (d["id"] in enrolled or d.get("hardware_sn") in enrolled)
+        and d.get("state") == "connected"
+        and d.get("platform") in platforms
+        and d.get("device_type")
     ]
 
 
@@ -324,27 +329,24 @@ MISSING_WAIT_S = 120.0
 
 
 def missing_devices(devices: list[dict[str, Any]]) -> list[str]:
-    """The box's test chips that can't take a run now, as "entry (platform, state)": a
-    configured one that isn't connected, or one enrolled in CHIPS_FILE that the server doesn't
-    list (unplugged) or lists unconfigured. Every test chip counts, so none is left out quietly
-    (missing_check)."""
+    """The box's test chips (enrolled in CHIPS_FILE) that can't take a run now, as "entry
+    (platform, state)": not listed by the server (unplugged), not connected or unconfigured.
+    Every test chip counts, so none is left out quietly (missing_check). A device that isn't
+    enrolled is never waited for."""
     ready = set(test_devices(devices))
     by_id: dict[str, dict[str, Any]] = {}
     for d in devices:
         by_id[d["id"]] = d
         if d.get("hardware_sn"):
             by_id.setdefault(str(d["hardware_sn"]), d)
-    out = [
-        f"{d.get('device_type')} ({d.get('platform')}, {d.get('state')})"
-        for d in devices
-        if d["id"] not in ready and d.get("platform") in TEST_PLATFORMS and d.get("device_type")
-    ]
+    out = []
     for cid, entry in chip_names().items():
         chip = by_id.get(cid)
         if chip is None:
             out.append(f"{entry} (not seen by the server)")
-        elif chip["id"] not in ready and not chip.get("device_type"):
-            out.append(f"{entry} ({chip.get('platform')}, {chip.get('state')}, unconfigured)")
+        elif chip["id"] not in ready:
+            bare = "" if chip.get("device_type") else ", unconfigured"
+            out.append(f"{entry} ({chip.get('platform')}, {chip.get('state')}{bare})")
     return out
 
 
