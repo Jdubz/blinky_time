@@ -5,6 +5,7 @@ test_durable_work.py (``pattern-lock``)."""
 from __future__ import annotations
 
 import gzip
+import inspect
 import json
 import time
 from collections.abc import AsyncGenerator
@@ -241,6 +242,112 @@ async def test_the_build_measured_is_the_requested_one(
         routes_firmware._store_dev_hex if dev else routes_firmware._store_staging_hex
     )
     assert kw["download_dir"].name == ("dev-download" if dev else "staging-download")
+
+
+@pytest.fixture
+def job(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The job's loop over two units with everything it calls faked: ``units`` and ``publish``
+    hold what each call returns (or raises) in turn, then success; ``up`` is GitHub's state."""
+    import types
+
+    st: dict[str, Any] = {"units": [], "publish": [], "up": [], "slept": 0, "published": []}
+
+    async def plan(req: dict[str, Any]) -> dict[str, Any]:
+        t = {"seek": 0, "manifest_seek": 0, "duration_ms": 1, "track_s": 1.0}
+        units = [{"track": "t", "variant": 5, "run": r} for r in (1, 2)]
+        return {"devices": ["x"], "tracks": {"t": t}, "units": units}
+
+    async def turn(label: str) -> None:
+        pass
+
+    async def unit(*a: Any) -> dict[str, Any]:
+        if st["units"] and (e := st["units"].pop(0)):
+            raise e
+        return {"version": "b2", "result": {}}
+
+    async def publish(job_id: str, n: int, *a: Any) -> dict[str, Any]:
+        st["published"].append(n)
+        return st["publish"].pop(0) if st["publish"] else {"asset": f"a{n}"}
+
+    async def reachable() -> bool:
+        return st["up"].pop(0) if st["up"] else True
+
+    async def sleep(s: float) -> None:
+        st["slept"] += 1
+
+    monkeypatch.setattr(
+        pattern_lock, "DBOS", types.SimpleNamespace(workflow_id="j1", sleep_async=sleep)
+    )
+    monkeypatch.setattr(pattern_lock.jobs, "report", lambda *a: None)
+    for name, f in {
+        "plan": plan, "turn": turn, "_unit": unit, "publish": publish, "github_reachable": reachable,
+    }.items():  # fmt: skip
+        monkeypatch.setattr(pattern_lock, name, f)
+    return st
+
+
+async def _run_job() -> dict[str, Any]:
+    body: Any = inspect.unwrap(pattern_lock.pattern_lock)  # the workflow's body, without DBOS
+    r: dict[str, Any] = await body({"sha": SHA})
+    return r
+
+
+async def test_an_internet_outage_is_waited_out(job: dict[str, Any]) -> None:
+    """However long GitHub is away, the job waits and then plays every unit (job 8af1603cab0b
+    ended on the first failed download and lost its third run)."""
+    down = 5 * pattern_lock.DOWNLOAD_TRIES
+    job["units"] = [None] + [pattern_lock.BuildDownloadError("no internet")] * down
+    job["up"] = [False] * down
+    r = await _run_job()
+    assert r["status"] == "ok" and [u["run"] for u in r["units"]] == [1, 2]
+    assert job["slept"] == down
+
+
+async def test_a_build_github_does_not_give_ends_the_job(job: dict[str, Any]) -> None:
+    job["units"] = [pattern_lock.BuildDownloadError("no such build")] * 99
+    r = await _run_job()
+    assert r["status"] == "error" and "no such build" in r["message"]
+    assert job["slept"] == pattern_lock.DOWNLOAD_TRIES - 1
+
+
+async def test_a_failed_upload_is_tried_again_after_the_last_unit(job: dict[str, Any]) -> None:
+    job["publish"] = [{"error": "no internet"}]
+    r = await _run_job()
+    assert job["published"] == [1, 2, 1]
+    assert [u["publish"] for u in r["units"]] == [{"asset": "a1"}, {"asset": "a2"}]
+
+
+@pytest.mark.parametrize("step", ["release", "flash"])
+async def test_only_a_failed_download_is_retried(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """A failed flash stays an error at once."""
+    from blinky_server.firmware import deploy_pipeline
+
+    async def need(*a: Any) -> dict[str, Any]:
+        return {"deploy": True, "have": ["b1"], "wait": 0}
+
+    async def run_deploy(*a: Any, **kw: Any) -> dict[str, Any]:
+        return {"status": "error", "failed_step": step, "message": "m"}
+
+    monkeypatch.setattr(pattern_lock, "need_firmware", need)
+    monkeypatch.setattr(pattern_lock, "_fleet", lambda: None)
+    monkeypatch.setattr(pattern_lock.jobs, "report", lambda *a: None)
+    monkeypatch.setattr(pattern_lock.jobs, "Progress", lambda: None)
+    monkeypatch.setattr(deploy_pipeline, "run_deploy", run_deploy)
+    if step == "release":
+        with pytest.raises(pattern_lock.BuildDownloadError):
+            await pattern_lock.firmware(SHA, ["chip"], None)
+    else:
+        assert "flash" in (await pattern_lock.firmware(SHA, ["chip"], None))["error"]
+
+
+def test_a_gh_call_that_hangs_is_a_failed_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(*a: Any, **kw: Any) -> Any:
+        raise pattern_lock.subprocess.TimeoutExpired("gh", 1)
+
+    monkeypatch.setattr(pattern_lock.subprocess, "run", run)
+    assert pattern_lock._gh("api", "rate_limit").returncode != 0
 
 
 class _VariantChip:
