@@ -53,9 +53,10 @@ def test_the_refined_generator_records_the_rule_and_the_decoder():
     refine = A.refine_module()
     dec = {"function": "librosa.load", "librosa": "x", "soundfile": "y", "libsndfile": "z"}
     g = A.generator_refined(refine, dec)
-    assert g["version"] == 3 and g["algorithm"] == A.GENERATOR["algorithm"]
+    assert g["version"] == 4 and g["algorithm"] == A.GENERATOR["algorithm"]
     assert g["params"] == A.GENERATOR["params"]  # the same model, weights and thresholds
-    assert g["refine"]["automatic"] == ["V2 (gated clips)", "teacher (clips with a grid that fail the gate)"]
+    assert g["refine"]["automatic"] == ["teacher (kicks, songs with a grid)", "V2 (snares, gated songs)",
+                                        "teacher (snares, songs with a grid that fail the gate)"]
     assert g["refine"]["version"] == refine.REFINE_VERSION
     assert g["refine"]["adapt"]["version"] == A.adapt_module().ADAPT_VERSION
     assert g["decoder"] == dec
@@ -79,7 +80,7 @@ def test_refined_labels_are_corpus_label_on_the_activations(monkeypatch):
     assert all(o["weight"] == (0.0 if o["type"] == "hihat" else 1.0) for o in doc["onsets"])
     assert doc["refinement"]["changes"] == r["changes"] and doc["refinement"]["gated"] == r["gated"]
     assert doc["refinement"]["method"] == r["method"]
-    assert doc["generator"]["version"] == 3 and doc["generator"]["decoder"]["function"] == "librosa.load"
+    assert doc["generator"]["version"] == 4 and doc["generator"]["decoder"]["function"] == "librosa.load"
     assert got_act is act and stem_act is None
     A.check_decoder(doc["generator"])  # labels made here pass prep's check here
 
@@ -127,7 +128,7 @@ def test_the_job_labels_every_clip_publishes_and_records_provenance(tmp_path, mo
     z = np.load(out / "000000.act.npz")
     assert z["act"].dtype == np.float16 and int(z["fps"][0]) == 100
     prov = json.loads((out / "PROVENANCE.json").read_text())
-    assert prov["generator"]["version"] == 3 and prov["generator"]["refine"]["adapt"]["module"] == "blinky_scoring.adtof_adapt"
+    assert prov["generator"]["version"] == 4 and prov["generator"]["refine"]["adapt"]["module"] == "blinky_scoring.adtof_adapt"
     # the skipped (silent) clip counts as a clip, and in neither the methods nor the parity
     assert prov["summary"]["clips"] == 4 and prov["summary"]["skipped_silent"] == 1
     assert prov["summary"]["method"] == {"v2": 1, "teacher": 1, "stock": 1}

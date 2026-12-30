@@ -190,14 +190,15 @@ def check_decoder(generator: dict[str, Any] | None, here: dict[str, Any] | None 
 
 
 def generator_refined(refine: Any, decoder: dict[str, Any]) -> dict[str, Any]:
-    """Version 3 (2026-12-02): snares by V2 on clips whose pattern passes the gate and by the per-track
-    teacher on clips with a grid that fail it (blinky_scoring.adtof_adapt.label(): the method that scores
-    highest on the owner's complete reviews cut into 30 s clips); kicks and hats ADTOF's."""
+    """Version 4 (2026-12-29), for whole songs: kicks by the per-track teacher, fitted on the owner's 18
+    complete reviews; snares by V2 on songs whose pattern passes the gate, else by the teacher
+    (blinky_scoring.adtof_adapt.label(): the method that scores highest on those reviews); hats ADTOF's."""
     adapt = adapt_module()
     fitted = adapt.load_model()["fitted"]
-    return {**GENERATOR, "version": 3,
+    return {**GENERATOR, "version": 4,
             "refine": {"module": "blinky_scoring.adtof_refine", "version": refine.REFINE_VERSION,
-                       "automatic": ["V2 (gated clips)", "teacher (clips with a grid that fail the gate)"],
+                       "automatic": ["teacher (kicks, songs with a grid)", "V2 (snares, gated songs)",
+                                     "teacher (snares, songs with a grid that fail the gate)"],
                        "adapt": {"module": "blinky_scoring.adtof_adapt", "version": adapt.ADAPT_VERSION,
                                  "model_fitted_on": fitted["on"], "model_fitted_at": fitted["at"],
                                  "audio_sr": adapt.SR},

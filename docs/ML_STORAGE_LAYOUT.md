@@ -27,6 +27,10 @@ The NAS's RAID is production's only redundant backup: read from the archive, nev
 - `blinky/stems/<model>/`: output of the Spark `separate` job, for tracks the archive lacks or a new separator. Never reaped.
 - `blinky/adtof-labels-v2/<job>/labels/`: each ADTOF labelling job's output (`ml-training/adtof_corpus_job.py`): per clip `<id>.kick_weighted.json` and `<id>.act.npz`, plus the job's `PROVENANCE.json`. Never reaped. The generator-v3 labels are sixteen jobs, one per two-digit clip-id prefix; which job holds which prefix is the label set below.
 
+- `blinky/song-labels/<job>/labels/`: the same files for the new training songs (whole songs, generator version 4). `ml-training/scripts/song_labels.py` makes them as songs are downloaded, and its ledger on the test box says which job holds which song. Never reaped.
+
+**What is kept for a training song, and what is made again.** The audio, its stem, ADTOF's activations and the corrected labels don't depend on our firmware, so they are kept, and redone only when the labelling method changes. What the detector and the pattern lock report for a song does depend on it: that is never stored with the labels, is made from the audio by the firmware's own C++ at a named commit, and is made again, with the model retrained, after every significant change to onset detection or pattern tracking.
+
 A host copy also sits on the Spark (6.8 GB); jobs don't read it.
 
 Prepared training tensors (about 200 GB at full size) are made inside the job's checkpoint directory by `ml-training/spark_entry.py` and never go to the store.
