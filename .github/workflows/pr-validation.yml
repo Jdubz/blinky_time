@@ -336,6 +336,11 @@ jobs:
       working-directory: ml-training
       run: python -m pytest -v tests/test_adtof_refined.py tests/test_song_labels.py
 
+    - name: Hit nudge model (the split, the packed rows, the trainer's inputs, its resume)
+      # nudge_train.py under the worker's environment, on made-up rows with a known pattern.
+      working-directory: ml-training
+      run: python -m pytest -v tests/test_nudge.py
+
   adtof-labeler:
     name: ADTOF drum labeler (#284)
     # The labels' generator: ADTOF's Frame_RNN through the PyTorch port, pinned, as the Spark's
