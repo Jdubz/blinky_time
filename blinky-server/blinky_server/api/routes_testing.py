@@ -11,7 +11,15 @@ import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    model_validator,
+)
 
 from ..testing.audio_lock import is_audio_locked, release_audio_lock
 from ..testing.tracks import discover_tracks
@@ -109,6 +117,8 @@ class HardwareChecksRequest(BaseModel):
 
 
 class PatternLockConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(..., description="The row's name: in file and asset names")
     settings: dict[str, StrictBool | StrictInt | StrictFloat] = Field(
         ..., description="set <name> <value>, after restore_runtime_settings ({} : the defaults)"
@@ -116,6 +126,9 @@ class PatternLockConfig(BaseModel):
 
 
 class PatternLockRequest(BaseModel):
+    # An unknown field is refused, never ignored: the job would measure something else for hours.
+    model_config = ConfigDict(extra="forbid")
+
     sha: str = Field(
         ..., pattern=r"^[0-9a-f]{40}$", description="The commit whose build is measured."
     )
@@ -129,57 +142,23 @@ class PatternLockRequest(BaseModel):
     track_names: list[str] | None = Field(
         None, description="Default: every complete human drum review (drums_human)"
     )
-    variants: list[int] = Field([0, 1, 2, 3], min_length=1, description="set plvariant N")
-    mem_biases: list[int] | None = Field(
-        None,
-        description="K_mem's certainty biases (set plmembias), one row each; only with variant 6 "
-        "(K_mem). Default: the firmware's 7",
-    )
-    configs: list[PatternLockConfig] | None = Field(
-        None,
-        description="Instead of variants/mem_biases: one row per config, its runtime settings "
-        "set after the reset (testing/pattern_lock.py, Configs)",
+    configs: list[PatternLockConfig] = Field(
+        ...,
+        min_length=1,
+        description="One row per config, its runtime settings set after the reset "
+        "(testing/pattern_lock.py, Configs); settings {} measures the firmware's defaults",
     )
     runs: int = Field(2, ge=1, le=10)
     min_s: float = Field(90.0, ge=10.0, description="A run's least length (s)")
     publish: bool = Field(True, description="Captures to blinky_time's release; CI scores them")
-    shadow: bool = Field(
-        False,
-        description="set plshadow 1 for every run: each capture carries the pattern lock's shadow "
-        "record (pls: every expert's prediction and the lock's events per cycle; blinky-firmware "
-        "plan 5.3i), for its C++ replay (chip_pl --shadow)",
-    )
 
     @model_validator(mode="after")
-    def _variants(self) -> PatternLockRequest:
-        from ..testing.pattern_lock import MEM_BIAS_MAX, MEM_VARIANT, VARIANTS
-
-        if self.configs is not None:
-            self._check_configs()
-            return self
-
-        bad = sorted(set(self.variants) - set(VARIANTS))
-        if bad or len(set(self.variants)) != len(self.variants):
-            raise ValueError(f"variants must be distinct, of {sorted(VARIANTS)}: {self.variants}")
-        if self.mem_biases is not None:
-            b = self.mem_biases
-            if MEM_VARIANT not in self.variants:
-                raise ValueError(f"mem_biases need variant {MEM_VARIANT} (K_mem) in variants")
-            if not b or len(set(b)) != len(b) or any(not 0 <= x <= MEM_BIAS_MAX for x in b):
-                raise ValueError(f"mem_biases must be distinct, 0-{MEM_BIAS_MAX}: {b}")
-        return self
-
-    def _check_configs(self) -> None:
+    def _check_configs(self) -> PatternLockRequest:
         """The configs' checks before any chip is asked (pattern_lock.refused_setting); each
         unit checks them against the chips' registry too (pattern_lock.check_settings)."""
         from ..testing import pattern_lock as pl
 
-        both = {"variants", "mem_biases"} & self.model_fields_set
-        if both:
-            raise ValueError(f"configs replace variants and mem_biases: drop {sorted(both)}")
-        cs = self.configs or []
-        if not cs:
-            raise ValueError("configs is empty")
+        cs = self.configs
         if len(cs) > pl.MAX_CONFIGS:
             raise ValueError(f"at most {pl.MAX_CONFIGS} configs: {len(cs)}")
         seen: set[str] = set()
@@ -195,6 +174,7 @@ class PatternLockRequest(BaseModel):
                 why = pl.refused_setting(k) or pl.check_value(v)
                 if why:
                     raise ValueError(f"{c.name}: {k}: {why}")
+        return self
 
 
 class PcmCaptureRequest(BaseModel):
@@ -383,9 +363,9 @@ async def hardware_checks(body: HardwareChecksRequest) -> dict[str, Any]:
 @router.post("/pattern-lock", dependencies=[Depends(require_api_key)])
 async def pattern_lock(body: PatternLockRequest) -> dict[str, Any]:
     """The pattern lock signal measured on the box's chips (testing/pattern_lock.py): every
-    complete review under each variant (or each of ``configs``: runtime settings per row),
-    ``runs`` times, each run's raw capture published for blinky-firmware's C++ scorer. It yields to the hardware runners before every run and puts
-    the build of ``sha`` (``source``) back on a chip that runs anything else. The box only (--staging).
+    complete review under each of ``configs`` (runtime settings per row), ``runs`` times,
+    each run's raw capture published for blinky-firmware's C++ scorer. An unknown field is refused.
+    It yields to the hardware runners before every run and puts the build of ``sha`` (``source``) back on a chip that runs anything else. The box only (--staging).
     Returns a job_id; poll /test/jobs/{id}."""
     from ..firmware import deploy_pipeline
     from ..testing.pattern_lock import pattern_lock as wf
@@ -399,14 +379,7 @@ async def pattern_lock(body: PatternLockRequest) -> dict[str, Any]:
         deploy_pipeline.require_test_devices(get_fleet(), devices)
     except deploy_pipeline.DeployError as e:
         raise HTTPException(400, str(e)) from e
-    req = {**body.model_dump(), "device_ids": [d.id for d in devices]}
-    if not body.shadow:
-        del req["shadow"]  # the request of before the shadow record, unchanged
-    if body.configs is None:
-        del req["configs"]  # the request of before configs, unchanged
-    else:
-        del req["variants"], req["mem_biases"]
-    return await _submit(wf, req)
+    return await _submit(wf, {**body.model_dump(), "device_ids": [d.id for d in devices]})
 
 
 @router.post("/capture-pcm", dependencies=[Depends(require_api_key)])

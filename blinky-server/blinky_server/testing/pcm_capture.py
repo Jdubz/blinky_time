@@ -203,7 +203,9 @@ async def _track(
 @durable.workflow("test.capture-pcm")
 async def capture_pcm(req: dict[str, Any]) -> dict[str, Any]:
     """req: sha, source, device_ids, track_dir, track_names (None: every complete review), min_s."""
-    p = await pattern_lock.plan({**req, "variants": [0], "runs": 1})
+    # one row at the firmware's defaults: each track once
+    row = {"name": "pcm", "settings": {}}
+    p = await pattern_lock.plan({**req, "configs": [row], "runs": 1})
     if "error" in p:
         return {"status": "error", "message": p["error"]}
     version: str | None = None

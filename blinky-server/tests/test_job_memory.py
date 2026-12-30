@@ -7,7 +7,7 @@ captures per unit, ~15 MB of objects a unit. Each poll took longer (10-12 s by u
 event loop stalled, the chips' streams overflowed) and needed more memory than the last, the
 server's resident memory ratcheted from 129 MB to 1.9 GB, and the box ran out of memory and swap.
 
-This runs the real workflow (testing/pattern_lock.py: plan, turn, session, variant, the real
+This runs the real workflow (testing/pattern_lock.py: plan, turn, session, applied, the real
 validation_run writing real raw captures, restore, publish) on fake chips, polls the job's status
 after each unit through the API as the agent did, and measures with tracemalloc what each poll
 allocates at its peak and what stays allocated as the job goes on.
@@ -51,20 +51,32 @@ KEYS += ["lsup", "agr", "agl", "rp", "rn", "fpk", "tq", "kcf", "kpd", "snp", "pl
 MB = 1e6
 
 
+CONFIGS = [
+    {"name": "vote", "settings": {"verifiervote": 2}},
+    {"name": "defaults", "settings": {}},
+]
+
+
 class Chip:
-    """A chip's protocol: the variant is set and read back; everything else is acknowledged."""
+    """A chip's protocol: one setting, listed, set and read back; everything else is
+    acknowledged."""
 
     def __init__(self) -> None:
-        self.variant = 0
+        self.vote = 0
 
     async def send_command(self, cmd: str) -> str:
         words = cmd.split()
-        if words[:2] == ["set", "plvariant"]:
-            self.variant = int(words[2])
+        if words[:2] == ["set", "verifiervote"]:
+            self.vote = int(words[2])
         if cmd == "restore_runtime_settings":
-            self.variant = 0
+            self.vote = 0
+        if cmd == "get verifiervote":
+            return f"verifiervote = {self.vote}  [tracker]"
+        if cmd == "json settings":
+            entry = {"name": "verifiervote", "value": self.vote, "type": "uint8"}
+            return json.dumps({"settings": [{**entry, "cat": "tracker", "min": 0, "max": 2}]})
         if cmd == "json info":
-            return json.dumps({"version": "b300", "plVariant": self.variant})
+            return json.dumps({"version": "b300"})
         return "{}"
 
     async def start_stream(self, mode: str) -> None:
@@ -154,6 +166,8 @@ async def box(
     monkeypatch.setattr(pattern_lock, "load_track_manifest", lambda d: {})
     monkeypatch.setattr(pattern_lock, "track_seconds", lambda t: 120.0)
     monkeypatch.setattr(pattern_lock, "_busy", free)
+    # _configure_device sends nothing here, so each set takes when ``applied`` sends it again
+    monkeypatch.setattr(pattern_lock, "SETTING_POLL_S", 0)
     monkeypatch.setattr(
         pattern_lock, "_gh", lambda *a: SimpleNamespace(returncode=0, stdout="", stderr="")
     )
@@ -178,12 +192,12 @@ async def test_polling_a_running_job_costs_the_same_at_every_unit(box: dict[str,
         "device_ids": CHIPS,
         "track_dir": "/fake",
         "track_names": TRACKS,
-        "variants": [0, 1],
+        "configs": CONFIGS,
         "runs": 2,
         "min_s": 90.0,
         "publish": True,
     }
-    units = len(TRACKS) * 2 * 2
+    units = len(TRACKS) * len(CONFIGS) * 2
     job = await durable.submit(pattern_lock.pattern_lock, req)  # type: ignore[arg-type]
     client: AsyncClient = box["client"]
     peaks: list[float] = []
@@ -245,7 +259,7 @@ async def test_a_unit_publishes_without_parsing_its_captures(
         "scores": {c[:12]: {"drums": {"lagMs": 230}, "who": c[:12]} for c in CHIPS},
         "audio_start": {"lag_ms": 230, "note": f"heard by {CHIPS[0][:12]}"},
     }
-    meta = {"job": "j1", "unit": {"track": "t", "variant": 1, "run": 2}, "device_ids": CHIPS}
+    meta = {"job": "j1", "unit": {"track": "t", "config": "vote", "run": 2}, "device_ids": CHIPS}
     names = pattern_lock._platforms(CHIPS)
     tracemalloc.start()
     try:
@@ -279,7 +293,7 @@ def test_a_capture_naming_a_chip_is_scrubbed_when_streamed(tmp_path: Path) -> No
         p = tmp_path / "c.json"
         p.write_text(json.dumps({"note": f"from {CHIPS[1]}", f"{CHIPS[0][:12]}": [1, 2]}))
         result = {"raw_capture_path": {CHIPS[0][:12]: str(p)}, "audio_start": None}
-        meta = {"job": "j", "unit": {"track": "t", "variant": 0, "run": 1}, "device_ids": CHIPS}
+        meta = {"job": "j", "unit": {"track": "t", "config": "vote", "run": 1}, "device_ids": CHIPS}
         pattern_lock.write_bundle(tmp_path / "u.gz", meta, result, names)
         written = json.loads(gzip.decompress((tmp_path / "u.gz").read_bytes()))
         assert written == pattern_lock.bundle(meta, result, names)
