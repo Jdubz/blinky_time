@@ -4,23 +4,22 @@ The owner, 2026-12-09: "the local test doesn't measure the true success of the a
 the real chip does that." The host harness screens; this job makes the deciding measurement.
 
 One durable job (``POST /api/test/pattern-lock``) plays each of the corpus's complete drum
-reviews (``drums_human/*.drums.json`` with ``complete: true``) under each variant of the signal
-(the firmware's runtime ``set plvariant N``: 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate) ``runs``
-times on every chip at once (one speaker: both chips hear each playback), and keeps each run's
-raw capture, which carries every music-stream "m" object (test_session.SessionData). Nothing is
-scored here: the box stays light. Each run's capture is published for blinky-firmware's C++
-scorer (its studies are C++ only since 2026-12-25; the Python scorer workflow was deleted).
+reviews (``drums_human/*.drums.json`` with ``complete: true``) under each config (a row of runtime
+settings, below) ``runs`` times on every chip at once (one speaker: both chips hear each
+playback), and keeps each run's raw capture, which carries every music-stream "m" object
+(test_session.SessionData). Nothing is scored here beyond each run's drum score: the box stays
+light. Each run's capture is published for blinky-firmware's C++ scorer (its studies are C++ only since 2026-12-25; the Python scorer workflow was deleted).
 
 **A run** plays one track from its manifest seek offset to the end of the track, at least
 MIN_SECONDS of it: where less than that is left after the seek, the start moves back to
 ``duration - MIN_SECONDS`` (or 0), and the run's capture records the seek it used. The fold
 needs about 13 s to fill and the lock 3 hits, so 35 s windows (the quality suite's) are too
 short. Each run is a unit: its own test session (the audio lock, ``restore_runtime_settings``
-then ``set plvariant N``, streaming, the chips lit), then ``restore_runtime_settings`` again,
-so the variant never outlives its run.
+then the config's sets, streaming, the chips lit), then ``restore_runtime_settings`` again,
+so a setting never outlives its run.
 
-**Order.** Pass-major: every (track, variant) once, then again for each further run, the
-variants' order rotated per track. A partial job is then a whole pass, or most of one.
+**Order.** Pass-major: every (track, config) once, then again for each further run, the
+configs' order rotated per track. A partial job is then a whole pass, or most of one.
 
 **The firmware.** Before each unit, every chip must run the build of ``sha`` (a staging commit
 whose staging build exists; or, with ``source: gh_dev_build``, a branch commit whose dev-build.yml
@@ -49,35 +48,21 @@ upload is logged and tried once more after the last unit; one that fails again i
 result (``publish``), never a failed job: the captures stay in the server's data dir
 (``test-raw/<job id>/``, kept a month).
 
-**The variant is checked.** After each session's setup the job reads ``plVariant`` from every
-chip's ``json info``; a chip that doesn't report the requested variant (firmware without the
-signal, or a refused command) ends the job with an error rather than measuring K four times.
-
-**Configs** (coupled rhythm plan part C: the full system and its leave-one-outs). Instead of
-``variants``, a job may give ``configs``: [{name, settings: {setting: value}}], one row each, the
-settings sent as ``set <name> <value>`` after the session's ``restore_runtime_settings``, as the
-variant is. Only the firmware's runtime settings of the audio pipeline are allowed: the request
-refuses a name that isn't a registry name, or that names the device, networking, the bootloader or
-flash (``refused_setting``), and each config unit first reads every chip's registry (``json
+**Configs** (the full system and its leave-one-outs, say). ``configs``: [{name, settings:
+{setting: value}}], one row each, the settings sent as ``set <name> <value>`` after the session's
+``restore_runtime_settings``; ``{}`` measures the firmware's defaults. Only
+the firmware's runtime settings of the audio pipeline are allowed: the request refuses a name that isn't a registry name, or that names the device, networking, the bootloader or
+flash (``refused_setting``), and each unit first reads every chip's registry (``json
 settings``, just after ``restore_runtime_settings``: its values are the defaults) and refuses a
 name the build doesn't know, one outside SETTING_CATEGORIES, a value of the wrong type or outside
 the setting's range (the firmware would clamp it silently). The job never sends ``save``: a
 ``set`` changes RAM only. After the setup every chip's ``get <name>`` must read back the value
 (sent again, then the unit fails), and after the run's ``restore_runtime_settings`` the default
-(sent again, then the job fails: a setting left over would change the next row). Each config
-row's entry carries its drum score (``drumF``) and detection latency per chip, and the result's
+(sent again, then the job fails: a setting left over would change the next row). Each
+unit's entry carries its drum score (``drumF``) and detection latency per chip, and the result's
 ``rows`` the same per config over its runs. The config's name is in the unit, the raw captures'
 file names (``<track>-<n>-<config>-<chip>.json``), the asset's (``NNN-<track>-<config>-rR``)
 and the bundle's meta (``config``, ``settings``).
-
-**The shadow record** (``shadow``: blinky-firmware's plan 5.3i, Part C's infrastructure). Each
-session also sends ``set plshadow 1`` (runtime only: the restore after the run clears it), and the
-check reads ``plShadow`` 1 beside the variant. The chips then stream, beside each cycle record
-(plr), its shadow (pls: every expert's prediction and the lock's target events), and the raw
-captures carry it as they carry every "m" field; blinky-firmware's ``chip_pl --shadow`` replays it.
-A firmware without the setting reports no plShadow and fails the unit. On config rows
-``plshadow: true`` joins each config's settings (``shadowed``), checked, read back and restored as
-they are.
 """
 
 from __future__ import annotations
@@ -105,22 +90,6 @@ from .workflows import _connected, _fleet, reserve, session, track_seconds, vali
 
 log = logging.getLogger(__name__)
 
-# PatternLockSignal::Variant
-VARIANTS = {
-    0: "K",
-    1: "K_freeze",
-    2: "K_hold",
-    3: "K_snare",
-    4: "K_soft",
-    5: "K_gate",
-    6: "K_mem",
-    7: "K_q",
-}
-# K_mem's certainty bias b (`set plmembias`, 0-16; the firmware's default 7): the variant that
-# reads it, and the biases a job may ask for.
-MEM_VARIANT = 6
-MEM_BIAS_DEFAULT = 7
-MEM_BIAS_MAX = 16
 MIN_SECONDS = 90.0  # a run's least length (the fold's ~13 s fill, then the lock's 3 hits)
 YIELD_POLL_S = 60.0  # how often a yielding job looks again
 DOWNLOAD_TRIES = 3  # goes at a build GitHub is up for but doesn't give, YIELD_POLL_S apart
@@ -264,59 +233,17 @@ def run_window(duration_s: float, seek_s: float, min_s: float = MIN_SECONDS) -> 
     return start, float(duration_s) - start
 
 
-def shadowed(configs: list[dict[str, Any]] | None, shadow: bool) -> list[dict[str, Any]] | None:
-    """The configs with ``plshadow: 1`` in each one's settings when the job asks for the shadow
-    record (a config's own plshadow kept): set, read back and restored like the rest."""
-    if not configs or not shadow:
-        return configs
-    return [
-        {**c, "settings": {**c["settings"], "plshadow": c["settings"].get("plshadow", True)}}
-        for c in configs
-    ]
-
-
-def rows(
-    variants: list[int],
-    mem_biases: list[int] | None = None,
-    configs: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """What one unit runs: {variant}, and for K_mem one row per bias ({variant, mem_bias}), in
-    the variants' order (K_mem's rows where K_mem is listed). No biases: K_mem at the default.
-    With ``configs`` (the variants then unused): one row per config, {config, settings}."""
-    if configs:
-        return [{"config": c["name"], "settings": dict(c["settings"])} for c in configs]
-    out: list[dict[str, Any]] = []
-    for v in variants:
-        if v == MEM_VARIANT:
-            out += [{"variant": v, "mem_bias": b} for b in (mem_biases or [MEM_BIAS_DEFAULT])]
-        else:
-            out.append({"variant": v})
-    return out
-
-
-def row_name(row: dict[str, Any]) -> str:
-    """A row's label: the variant's name, K_mem's with its bias (K_mem b7); a config's name."""
-    if "config" in row:
-        return str(row["config"])
-    name = VARIANTS.get(row["variant"], str(row["variant"]))
-    return f"{name} b{row['mem_bias']}" if "mem_bias" in row else name
-
-
-def unit_order(
-    tracks: list[str],
-    variants: list[int],
-    runs: int,
-    mem_biases: list[int] | None = None,
-    configs: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """Pass-major: every (track, row) once per run, the rows rotated per track (``rows``)."""
-    rs = rows(variants, mem_biases, configs)
+def unit_order(tracks: list[str], configs: list[dict[str, Any]], runs: int) -> list[dict[str, Any]]:
+    """Pass-major: every (track, config) once per run, the configs rotated per track:
+    {track, config, settings, run}."""
     out = []
     for run in range(1, runs + 1):
         for i, t in enumerate(tracks):
-            k = i % len(rs)
-            for r in rs[k:] + rs[:k]:
-                out.append({"track": t, **r, "run": run})
+            k = i % len(configs)
+            for c in configs[k:] + configs[:k]:
+                out.append(
+                    {"track": t, "config": c["name"], "settings": dict(c["settings"]), "run": run}
+                )
     return out
 
 
@@ -347,13 +274,7 @@ async def plan(req: dict[str, Any]) -> dict[str, Any]:
             "manifest_seek": manifest.get(name, {}).get("seekOffset", 0),
             "track_s": dur,
         }
-    units = unit_order(
-        names,
-        list(req.get("variants") or []),
-        int(req["runs"]),
-        req.get("mem_biases"),
-        shadowed(req.get("configs"), bool(req.get("shadow"))),
-    )
+    units = unit_order(names, req["configs"], int(req["runs"]))
     return {"devices": devices, "tracks": tracks, "units": units}
 
 
@@ -508,94 +429,6 @@ async def firmware(
     return {"version": res["version"], "deployed": True}
 
 
-# The firmware applies ``plvariant`` at its next cycle report (AudioTracker::signalsCycle), and
-# ``json info``'s plVariant is the variant applied: so a read right after the set can still show
-# the old one for up to a cycle (2 s at 4 beats of 120 BPM, longer on slower tracks). Job
-# ae3ab7068e88 stopped on its 26th unit when three reads within half a second all came before the
-# S3's next report. A chip off the variant is read for up to VARIANT_APPLY_S, every
-# VARIANT_POLL_S, and sent the set again at the start and halfway (a set the console lost).
-VARIANT_APPLY_S = 8.0
-VARIANT_POLL_S = 0.5
-VARIANT_RESENDS = 2
-
-
-@durable.step
-async def variant(
-    device_ids: list[str], want: int, bias: int | None = None, shadow: bool = False
-) -> dict[str, Any]:
-    """Every chip's ``plVariant`` from ``json info``: {chip: variant or None}, ``ok``, and
-    ``retries``: for each chip not on ``want`` at the first read, what it reported at each set
-    sent again (VARIANT_RESENDS, the first at once, the next halfway through VARIANT_APPLY_S). A
-    chip still off after VARIANT_APPLY_S of reads fails the unit. ``clip``: each chip's clipped
-    mic samples since boot, before the track (``clipped`` takes the growth). With ``bias`` (K_mem)
-    a chip's state is [plVariant, plMemBias], both wanted and both sent again (a firmware without
-    plmembias reports no plMemBias, and fails the unit). With ``shadow`` plShadow 1 joins the
-    state ([plVariant, plMemBias if bias, plShadow]), and ``set plshadow 1`` the sets sent again (a
-    firmware without the shadow record reports no plShadow, and fails the unit)."""
-    from ..device.protocol import json_object_from
-
-    clip: dict[str, int | None] = {}
-
-    async def read(d: Any) -> Any:
-        try:
-            info, _ = json_object_from(await d.protocol.send_command("json info"), "version")
-            clip[d.id[:12]] = info.get("clipSamples")
-            if bias is None and not shadow:
-                return info.get("plVariant")
-            state = [info.get("plVariant")]
-            if bias is not None:
-                state.append(info.get("plMemBias"))
-            if shadow:
-                state.append(info.get("plShadow"))
-            return state
-        except (ValueError, TimeoutError, ConnectionError) as e:
-            log.warning("pattern lock: json info on %s failed: %s", d.id[:12], e)
-            return None
-
-    goal: Any = (
-        want
-        if bias is None and not shadow
-        else [want, *([bias] if bias is not None else []), *([1] if shadow else [])]
-    )
-    sets = [
-        f"set plvariant {want}",
-        *([f"set plmembias {bias}"] if bias is not None else []),
-        *(["set plshadow 1"] if shadow else []),
-    ]
-
-    devices = await _connected(device_ids)
-    got: dict[str, Any] = {d.id[:12]: await read(d) for d in devices}
-    retries: dict[str, list[Any]] = {}
-    polls = int(VARIANT_APPLY_S / VARIANT_POLL_S)
-    resend_at = {round(k * polls / VARIANT_RESENDS) for k in range(VARIANT_RESENDS)}
-    for d in devices:
-        short = d.id[:12]
-        for i in range(polls):
-            if got[short] == goal:
-                break
-            if i in resend_at:
-                retries.setdefault(short, []).append(got[short])
-                log.warning(
-                    "pattern lock: %s reports %s, not %s: set again",
-                    short,
-                    got[short],
-                    goal,
-                )
-                try:
-                    for c in sets:
-                        await d.protocol.send_command(c)
-                except (TimeoutError, ConnectionError) as e:
-                    log.warning("pattern lock: %s on %s failed: %s", sets, short, e)
-            await asyncio.sleep(VARIANT_POLL_S)
-            got[short] = await read(d)
-    return {
-        "got": got,
-        "ok": bool(got) and all(v == goal for v in got.values()),
-        "retries": retries,
-        "clip": clip,
-    }
-
-
 def clipped(before: dict[str, int | None], after: dict[str, int | None]) -> dict[str, int | None]:
     """Each chip's mic samples clipped during the run (None: not known, a read failed or the chip
     rebooted). Any at all means the speaker was too loud for the mics (docs/TEST_BOX.md,
@@ -611,7 +444,7 @@ def clipped(before: dict[str, int | None], after: dict[str, int | None]) -> dict
 
 @durable.step
 async def restore(device_ids: list[str]) -> dict[str, int | None]:
-    """Runtime settings back to defaults after a run: the variant (runtime only) included.
+    """Runtime settings back to defaults after a run.
     Returns each chip's clipped mic samples since boot, read first."""
     from ..device.protocol import json_object_from
 
@@ -763,8 +596,6 @@ def config_summary(units: list[dict[str, Any]]) -> dict[str, Any]:
     latency (the median offset of the runs that count, detection_latency.summarize's rule)."""
     out: dict[str, Any] = {}
     for u in units:
-        if "config" not in u:
-            continue
         row = out.setdefault(u["config"], {"settings": u["settings"], "runs": 0, "chips": {}})
         row["runs"] += 1
         for short, sc in (u.get("scores") or {}).items():
@@ -827,10 +658,7 @@ def release_tag(job_id: str) -> str:
 
 def asset_name(n: int, unit: dict[str, Any]) -> str:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", unit["track"])
-    if "config" in unit:
-        return f"{n:03d}-{safe}-{unit['config']}-r{unit['run']}.json.gz"
-    b = f"b{unit['mem_bias']}" if "mem_bias" in unit else ""
-    return f"{n:03d}-{safe}-v{unit['variant']}{b}-r{unit['run']}.json.gz"
+    return f"{n:03d}-{safe}-{unit['config']}-r{unit['run']}.json.gz"
 
 
 def _gh(*args: str) -> subprocess.CompletedProcess[str]:
@@ -961,20 +789,13 @@ def _meta(
     req: dict[str, Any], p: dict[str, Any], unit: dict[str, Any], version: str | None
 ) -> dict[str, Any]:
     t = p["tracks"][unit["track"]]
-    if "config" in unit:
-        row: dict[str, Any] = {"config": unit["config"], "settings": unit["settings"]}
-    else:
-        row = {
-            "variant_name": VARIANTS.get(unit["variant"]),
-            **({"mem_bias": unit["mem_bias"]} if "mem_bias" in unit else {}),
-        }
     return {
         "job": str(DBOS.workflow_id),
         "sha": req["sha"],
         "version": version,
         "unit": unit,
-        **row,
-        **({"shadow": True} if req.get("shadow") else {}),
+        "config": unit["config"],
+        "settings": unit["settings"],
         "seek_s": t["seek"],
         "manifest_seek_s": t["manifest_seek"],
         "duration_ms": t["duration_ms"],
@@ -1001,11 +822,10 @@ async def held() -> bool:
 async def _unit(
     req: dict[str, Any], p: dict[str, Any], n: int, unit: dict[str, Any], version: str | None
 ) -> dict[str, Any]:
-    """One run of one track, variant and repeat: {version, result} (result None: the playback
+    """One run of one track, config and repeat: {version, result} (result None: the playback
     failed), {held} (the box went to dev after the turn: nothing ran), or {error}."""
     job_id = str(DBOS.workflow_id)
     devices = p["devices"]
-    result: dict[str, Any] | None = None
     async with reserve(devices):
         # Marked first, then checked: a switch to dev before the mark is seen here, one after it
         # waits in ``switching`` for this unit (box_mode._holding).
@@ -1016,53 +836,10 @@ async def _unit(
             fw = await firmware(req["sha"], devices, version, req.get("source", "staging"))
             if "error" in fw:
                 return {"error": fw["error"]}
-            version = fw["version"]
             track = p["tracks"][unit["track"]]
-            if "config" in unit:
-                return await _config_unit(req, devices, n, unit, track, version)
-            bias = unit.get("mem_bias")
-            shadow = bool(req.get("shadow"))
-            sets = [f"set plvariant {unit['variant']}"]
-            if bias is not None:
-                sets.append(f"set plmembias {bias}")
-            if shadow:
-                sets.append("set plshadow 1")
-            async with session(
-                devices, sets, reserved=True, purpose="the pattern lock measurement"
-            ):
-                v = await variant(devices, unit["variant"], bias, shadow)
-                if v["ok"]:
-                    # Run number n, the unit's (its asset's NNN): the raw capture's file name
-                    # (test-raw/<job>/<track>-<n>-<chip>.json) is then the unit's own, where
-                    # unit["run"] repeats across the variants and each would replace the last.
-                    result = await validation_run(
-                        devices, track, n, track["duration_ms"], 0.0, True
-                    )
-            # ``or``: steps recorded by a server from before the clip counts (a resumed job)
-            clip = clipped(v.get("clip") or {}, await restore(devices) or {})
+            return await _config_unit(req, devices, n, unit, track, fw["version"])
         finally:
             _recording.discard(job_id)
-    if not v["ok"]:
-        if shadow:
-            return {
-                "error": f"{v['got']} after {sets}: does {version} carry the pattern lock's "
-                "shadow record (plshadow)?"
-            }
-        if bias is not None:
-            return {
-                "error": f"[plVariant, plMemBias] {v['got']} after {sets}: does {version} "
-                "carry K_mem's plmembias setting?"
-            }
-        return {
-            "error": f"plVariant {v['got']} after set plvariant {unit['variant']}: "
-            f"does {version} carry the pattern lock signal (blinky-firmware#443)?"
-        }
-    return {
-        "version": version,
-        "result": result,
-        "variant_retries": v.get("retries", {}),
-        "clipped": clip,
-    }
 
 
 async def _config_unit(
@@ -1071,13 +848,12 @@ async def _config_unit(
     n: int,
     unit: dict[str, Any],
     track: dict[str, Any],
-    version: str | None,
+    version: str,
 ) -> dict[str, Any]:
-    """``_unit``'s body for a config row (inside its reserve, on the build of ``sha``): every
-    config checked against the chips' registry, the session with the row's sets, each read back
-    (and a ``plvariant`` in ``json info``, ``variant``), the run, then the defaults read back
-    after the restore. {version, result, ...} or {error}."""
-    chk = await check_settings(devices, shadowed(req["configs"], bool(req.get("shadow"))) or [])
+    """``_unit``'s run (inside its reserve, on the build of ``sha``): every config checked against
+    the chips' registry, the session with the row's sets, each read back, the run, then the
+    defaults read back after the restore. {version, result, ...} or {error}."""
+    chk = await check_settings(devices, req["configs"])
     if "error" in chk:
         return {"error": f"{chk['error']} (build {version})"}
     settings = unit["settings"]
@@ -1085,15 +861,10 @@ async def _config_unit(
     result: dict[str, Any] | None = None
     async with session(devices, sets, reserved=True, purpose="the pattern lock measurement"):
         a = await applied(devices, settings)
-        if a["ok"] and "plvariant" in settings:
-            # The registry holds the set at once; the signal applies it at its next cycle
-            # report: waited for in ``json info``, as for a variant row.
-            v = await variant(devices, int(settings["plvariant"]), settings.get("plmembias"))
-            if not v["ok"]:
-                a = {**a, "ok": False, "off": {"json info": v["got"]}}
         if a["ok"]:
             # The config's name in the raw capture's file name (test-raw/<job>/
-            # <track>-<n>-<config>-<chip>.json): n is the unit's, as for a variant row.
+            # <track>-<n>-<config>-<chip>.json); n is the unit's (its asset's NNN), so each run's
+            # file is its own, where unit["run"] repeats across the configs.
             result = await validation_run(
                 devices, track, n, track["duration_ms"], 0.0, True, unit["config"]
             )
@@ -1119,11 +890,9 @@ async def _config_unit(
 
 @durable.workflow("test.pattern-lock")
 async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
-    """req: sha, source (staging, the default, or gh_dev_build), device_ids, track_dir, track_names (None: every complete review), variants,
-    mem_biases (K_mem's biases, one row each; None: the default), or configs ([{name,
-    settings}], one row each, instead of the variants), runs, min_s, publish (True; False keeps
-    the captures on the box only), shadow (False; True: set plshadow 1, every capture carries the
-    shadow record)."""
+    """req: sha, source (staging, the default, or gh_dev_build), device_ids, track_dir,
+    track_names (None: every complete review), configs ([{name, settings}], one row each), runs,
+    min_s, publish (True; False keeps the captures on the box only)."""
     p = await plan(req)
     if "error" in p:
         return {"status": "error", "message": p["error"]}
@@ -1133,7 +902,7 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
     done: list[dict[str, Any]] = []
     unpublished: list[tuple[dict[str, Any], int, dict[str, Any], dict[str, Any] | None]] = []
     for n, unit in enumerate(units, 1):
-        label = f"{unit['track']} {row_name(unit)} run {unit['run']}"
+        label = f"{unit['track']} {unit['config']} run {unit['run']}"
         tries = downloads = 0
         while True:
             await turn(f"{n}/{len(units)} ({label})")
@@ -1150,18 +919,14 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
         if "error" in r:
             return {"status": "error", "message": r["error"], "units": done}
         version, result = r["version"], r["result"]
-        retried = r.get("variant_retries") or {}
         entry: dict[str, Any] = {
             **unit,
             "played": result is not None,
-            **({"variant_retries": retried} if retried else {}),
+            **({"setting_retries": r["setting_retries"]} if r.get("setting_retries") else {}),
             "clipped": r.get("clipped") or {},
             "raw": sorted(((result or {}).get("raw_capture_path") or {}).values()),
+            "scores": row_scores(result),
         }
-        if "config" in unit:
-            if r.get("setting_retries"):
-                entry["setting_retries"] = r["setting_retries"]
-            entry["scores"] = row_scores(result)
         if req.get("publish", True):
             meta = {**_meta(req, p, unit, version), "clipped": entry["clipped"]}
             entry["publish"] = await publish(job_id, n, meta, result)
@@ -1170,14 +935,12 @@ async def pattern_lock(req: dict[str, Any]) -> dict[str, Any]:
         done.append(entry)
     for entry, n, meta, result in unpublished:
         entry["publish"] = await publish(job_id, n, meta, result)
-    out: dict[str, Any] = {
+    jobs.report(100, "done")
+    return {
         "status": "ok",
         "sha": req["sha"],
         "version": version,
         "units": done,
+        "rows": config_summary(done),
         "release": f"{RELEASE_REPO} {release_tag(job_id)}" if req.get("publish", True) else None,
     }
-    if req.get("configs"):
-        out["rows"] = config_summary(done)
-    jobs.report(100, "done")
-    return out

@@ -245,10 +245,8 @@ def test_a_schema_bump_retires_unfinished_workflows_loudly(tmp_path: Path) -> No
         "hardware-checks",
         # The box's ESP32-S3 in the same run, judged like the nRF52840.
         "hardware-checks-s3",
-        # The box's pattern lock measurement: a run per unit, each published.
+        # The box's pattern lock measurement: a row per config, each set, read back and published.
         "pattern-lock",
-        # Its configs (coupled rhythm plan part C): a row per config, each set and read back.
-        "pattern-lock-configs",
         "capture-pcm",  # the chips' mics, a WAV per track and chip
     ],
 )
@@ -310,24 +308,15 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
                     (c["phase"], c["name"], c["device"], c["result"]) for c in res["checks"]
                 ],
             }
-        if workflow == "pattern-lock":  # each unit once, published; the job id differs
+        if workflow == "pattern-lock":  # each config row once, named everywhere
             assert res["status"] == "ok" and "scoring" not in res, res
-            # every unit's raw captures are its own files (the variants of one run don't share)
-            raw = [r for u in res["units"] for r in u["raw"]]
-            assert raw and len(set(raw)) == len(raw), raw
-            res = {
-                "version": res["version"],
-                "units": [
-                    (u["track"], u["variant"], u["run"], u["played"], u["publish"].get("asset"))
-                    for u in res["units"]
-                ],
-            }
-        if workflow == "pattern-lock-configs":  # each config row once, named everywhere
-            assert res["status"] == "ok", res
             units = res["units"]
+            # every unit's raw captures are its own files (the configs of one run don't share)
+            raw = [r for u in units for r in u["raw"]]
+            assert raw and len(set(raw)) == len(raw), raw
             assert {u["config"] for u in units} == {"full", "no-vv"}, units
             for u in units:
-                assert "variant" not in u and u["publish"]["asset"].count(u["config"]) == 1, u
+                assert u["publish"]["asset"].count(u["config"]) == 1, u
                 assert all(f"-{u['config']}-" in Path(r).name for r in u["raw"]), u["raw"]
                 assert set(u["scores"]) == {"dev-a", "dev-b"}, u
                 assert all(sc["drumF"] == 0.5 for sc in u["scores"].values()), u
@@ -377,7 +366,7 @@ def test_every_test_job_resumes_after_a_crash_mid_unit(tmp_path: Path, workflow:
     assert plays(cut) == expected
 
 
-@pytest.mark.parametrize("workflow", ["pattern-lock", "pattern-lock-configs", "capture-pcm"])
+@pytest.mark.parametrize("workflow", ["pattern-lock", "capture-pcm"])
 def test_a_job_resumed_without_the_speaker_waits_for_it(tmp_path: Path, workflow: str) -> None:
     """2026-12-26: a power cut mid-track, and the speaker didn't come back with the box. The job
     resumes inside that unit, waits while the speaker is missing, then plays the same unit and
