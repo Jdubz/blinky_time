@@ -383,6 +383,17 @@ def test_a_stable_scored_at_another_audio_path_doesnt_count() -> None:
     assert proposals.setup_key(explicit) == proposals.setup_key(legacy)
 
 
+def test_a_stable_heard_in_stereo_doesnt_count_against_a_mono_run() -> None:
+    cand = line(CAND_SHA, 0.6, run="c")
+    cand["playback"] = "mono"
+    old = line(STABLE_SHA, 0.5, run="s", release="b217")  # before 2026-12-30: stereo
+    p = make_plan([cand, old])
+    assert p.base == [] and p.need is not None and p.need["key"].startswith("base:b217")
+    same = line(STABLE_SHA, 0.5, run="s2", release="b217")
+    same["playback"] = "mono"
+    assert make_plan([cand, old, same]).base == [same]
+
+
 def test_a_platforms_own_audio_path_splits_only_the_lines_it_differs_in() -> None:
     """Each platform's chips are scored at its own path (audioPathMsByPlatform). A line whose
     chips all share the rig's path keeps the key it had without the field (the nRF52840's

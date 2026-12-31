@@ -4,14 +4,13 @@ The player (``alsa_play.py``) decodes exactly the segment asked for with ffmpeg 
 to ALSA, and it measures when the first sample reached the DAC from ALSA's own timestamps
 (that module has the method and its sources). ``audio_start_time_ms`` stays the moment the
 player was spawned; ``dac_start_ms`` is the measured start. If the speaker won't open (unplugged,
-no libasound), ``play_audio`` raises SpeakerError: ffplay would exit 0 with no sound card, and
-the run would record silence as music (2026-12-26: 70 runs, after a power cut left the USB
-speaker off the bus). Only a decode failure goes to ffplay, and the run then says the start
-wasn't measured (``start_measure["error"]``).
+no libasound), ``play_audio`` raises SpeakerError: otherwise the run would record silence as
+music (2026-12-26: 70 runs, after a power cut left the USB speaker off the bus). A file that
+doesn't decode raises DecodeError. There is one player.
 
-Why: the drum scorer needs the lag from the audio start to the detections. Spawning ffplay
-isn't sound: on the test box the detections came 235-360 ms after the spawn, varying run to
-run (blinky-corpus#10), and the scorer couldn't search the lag out of strictly periodic music.
+Why: the drum scorer needs the lag from the audio start to the detections. Timed from the
+player's spawn the detections came 235-360 ms later, varying run to run (blinky-corpus#10), and
+the scorer couldn't search the lag out of strictly periodic music.
 
 The singleton tracks the player subprocess globally. Only one audio playback can be active at
 a time. Starting a new playback kills the previous one. Server startup kills any orphan player
@@ -107,6 +106,17 @@ def audio_path_ms(platform: str | None = None) -> float | None:
     return float(raw)
 
 
+# Releases that stamp a hit with when the audio update ended, not with when its audio arrived
+# (before blinky-firmware#628): by how much later, measured (lagCheckMs - lagMs at 36 ms). Only
+# the stable is ever scored again (the proposals' baseline), so only it is here; an entry goes
+# once its release is no longer the stable.
+STAMP_LATE_MS: dict[str, float] = {"b321": 18.0}
+
+
+def stamp_late_ms(version: str | None) -> float:
+    return STAMP_LATE_MS.get((version or "").split("-")[0], 0.0)
+
+
 def speaker_missing(asoundrc: Path | None = None, proc: Path = Path("/proc/asound")) -> str | None:
     """The name of the default card ~/.asoundrc picks when the kernel doesn't have it (unplugged,
     or it didn't come back after a power cut), else None. None too without such a line: a host
@@ -124,6 +134,10 @@ class SpeakerError(RuntimeError):
     the firmware's."""
 
 
+class DecodeError(RuntimeError):
+    """The audio file gives no audio: nothing was played, so no run may go on."""
+
+
 @dataclass
 class PlaybackResult:
     success: bool
@@ -139,16 +153,20 @@ class PlaybackResult:
     # How it was measured: method, device, spread_ms, n, ..., or the error.
     start_measure: dict[str, Any] = field(default_factory=dict)
 
-    def measured_lag_ms(self, platform: str | None = None) -> float | None:
+    def measured_lag_ms(
+        self, platform: str | None = None, version: str | None = None
+    ) -> float | None:
         """The lag from ``audio_start_time_ms`` to the device hearing the first sample: the
-        measured DAC start plus the rig's calibrated fixed path for the device's platform.
-        None when either is missing."""
+        measured DAC start plus the rig's calibrated fixed path for the device's platform, and
+        what its firmware ``version`` stamps late (stamp_late_ms). None when either is missing."""
         path = audio_path_ms(platform)
         if self.dac_start_ms is None or path is None:
             return None
-        return self.dac_start_ms - self.audio_start_time_ms + path
+        return self.dac_start_ms - self.audio_start_time_ms + path + stamp_late_ms(version)
 
-    def audio_start(self, platform: str | None = None) -> dict[str, Any]:
+    def audio_start(
+        self, platform: str | None = None, version: str | None = None
+    ) -> dict[str, Any]:
         """What a run records about its audio start (raw captures, validation results), with
         the fixed path of ``platform`` (None: the rig's default, the nRF52840's)."""
         path = audio_path_ms(platform)
@@ -159,9 +177,13 @@ class PlaybackResult:
             if self.dac_start_ms is None
             else round(self.dac_start_ms - self.audio_start_time_ms, 2),
             "path_ms": path,
-            "lag_ms": None if (lag := self.measured_lag_ms(platform)) is None else round(lag, 2),
+            "lag_ms": None
+            if (lag := self.measured_lag_ms(platform, version)) is None
+            else round(lag, 2),
             **self.start_measure,
         }
+        if late := stamp_late_ms(version):
+            out["stamp_late_ms"] = late
         if self.dac_start_ms is not None and path is None:
             out.setdefault("note", "the rig's fixed path isn't calibrated: lag not measured")
         return out
@@ -189,7 +211,7 @@ def audio_seconds(audio_file: str) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Singleton audio player — guarantees at most one ffplay at a time
+# Singleton audio player — guarantees at most one at a time
 # ---------------------------------------------------------------------------
 
 _active_proc: asyncio.subprocess.Process | None = None
@@ -202,8 +224,7 @@ _cached_audio_env: dict[str, str] | None = None
 async def _get_audio_env() -> dict[str, str]:
     """Get environment for audio playback.
 
-    Does NOT set AUDIODEV — ffplay on Raspberry Pi works best with
-    the default ALSA routing. Setting AUDIODEV=hw:N,0 bypasses dmix
+    Does NOT set AUDIODEV: the player opens the default ALSA routing. Setting AUDIODEV=hw:N,0 bypasses dmix
     and fails with 'audio open failed' on most configurations.
     """
     global _cached_audio_env
@@ -211,7 +232,7 @@ async def _get_audio_env() -> dict[str, str]:
         return _cached_audio_env
 
     _cached_audio_env = dict(os.environ)
-    # Remove any inherited AUDIODEV to ensure ffplay uses system default
+    # Remove any inherited AUDIODEV so the player uses the system default
     _cached_audio_env.pop("AUDIODEV", None)
     return _cached_audio_env
 
@@ -239,9 +260,8 @@ async def play_audio(
 
     Kills any previously playing audio first. The subprocess is tracked
     globally so it can be killed on cancellation, server shutdown, or
-    when a new test starts. Raises SpeakerError when the speaker can't be opened. If the ALSA
-    player can't decode the file, ffplay plays it, unmeasured and flagged
-    (``start_measure["error"]``).
+    when a new test starts. Raises SpeakerError when the speaker can't be opened, DecodeError when
+    the file gives no audio.
     """
     # Kill any previous playback — only one audio at a time
     await stop_audio()
@@ -252,12 +272,7 @@ async def play_audio(
     if duration_ms is not None:
         cmd.extend(["--duration", f"{duration_ms / 1000:.3f}"])
     cmd.append(audio_file)
-    result = await _run_player(cmd, capture=True)
-    if result is None:  # no Python to run it with: can't happen, but never silently
-        fb = await _play_ffplay(audio_file, duration_ms, seek_sec)
-        fb.start_measure["error"] = f"alsa player: {cmd[0]} not found"
-        return fb
-    pb, out, code = result
+    pb, out, code = await _run_player(cmd)
     events = _events(out)
     start = events.get("start") or {}
     end = events.get("end")
@@ -267,10 +282,7 @@ async def play_audio(
         if (err or {}).get("stage") == "open":
             log.error("the speaker (%s) can't be opened: %s", PCM_DEVICE, reason)
             raise SpeakerError(f"the speaker ({PCM_DEVICE}) can't be opened: {reason}")
-        log.warning("[FALLBACK] audio player: %s; playing with ffplay, start not measured", reason)
-        fb = await _play_ffplay(audio_file, duration_ms, seek_sec)
-        fb.start_measure["error"] = f"alsa player: {reason}"
-        return fb
+        raise DecodeError(f"{audio_file}: {reason}")
     measure: dict[str, Any] = {"method": "alsa"}
     measure.update({k: start[k] for k in ("device", "spread_ms", "n", "clock") if k in start})
     if start.get("trigger_epoch_ms") is not None:
@@ -295,7 +307,7 @@ async def play_audio(
         pb.dac_start_ms = float(dac)
     else:
         measure["error"] = problem
-        log.warning("[FALLBACK] audio start not measured: %s", problem)
+        log.error("audio start not measured: %s", problem)
     pb.start_measure = measure
     return pb
 
@@ -316,11 +328,9 @@ def _events(out: str) -> dict[str, dict[str, Any]]:
     return events
 
 
-async def _run_player(
-    cmd: list[str], *, capture: bool
-) -> tuple[PlaybackResult, str, int | None] | None:
-    """Run a player subprocess to its end, tracked for stop_audio: the result, its stdout and
-    its exit status (None when it failed to run). None when the program isn't there."""
+async def _run_player(cmd: list[str]) -> tuple[PlaybackResult, str, int | None]:
+    """Run the player subprocess to its end, tracked for stop_audio: the result, its stdout and
+    its exit status (None when it failed to run)."""
     global _active_proc
     env = await _get_audio_env()
     log.info("Playing: %s", " ".join(cmd))
@@ -328,7 +338,7 @@ async def _run_player(
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            stdout=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             env=env,
         )
@@ -355,15 +365,11 @@ async def _run_player(
                 success=False,
                 audio_start_time_ms=audio_start_time_ms,
                 duration_ms=elapsed,
-                error=f"{Path(cmd[1] if cmd[0] == sys.executable else cmd[0]).name} exited "
-                f"with code {proc.returncode}",
+                error=f"{Path(cmd[1]).name} exited with code {proc.returncode}",
             ),
             text,
             proc.returncode,
         )
-    except FileNotFoundError:
-        _active_proc = None
-        return None
     except asyncio.CancelledError:
         # Kill the player when the task is cancelled (test failure, server shutdown)
         await stop_audio()
@@ -382,33 +388,8 @@ async def _run_player(
         )
 
 
-async def _play_ffplay(
-    audio_file: str, duration_ms: float | None, seek_sec: float | None
-) -> PlaybackResult:
-    """The fallback player: ffplay, as before. Its start isn't measured."""
-    cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"]
-    if seek_sec is not None:
-        cmd.extend(["-ss", f"{seek_sec:.3f}"])
-    if duration_ms is not None:
-        cmd.extend(["-t", f"{duration_ms / 1000:.3f}"])
-    cmd.append(audio_file)
-    result = await _run_player(cmd, capture=False)
-    if result is None:
-        t0 = time.time() * 1000
-        return PlaybackResult(
-            success=False,
-            audio_start_time_ms=t0,
-            duration_ms=0,
-            error="ffplay not found — install ffmpeg",
-            start_measure={"method": "ffplay", "error": "no player"},
-        )
-    pb, _, _ = result
-    pb.start_measure = {"method": "ffplay", "error": "not measured (ffplay)"}
-    return pb
-
-
 async def kill_orphan_audio() -> None:
-    """Kill any orphan players (alsa_play.py, ffplay) from previous server sessions.
+    """Kill any orphan players (alsa_play.py) from previous server sessions.
 
     Called at server startup. Uses SIGTERM then SIGKILL.
     Also clears the active process tracker.
@@ -424,7 +405,7 @@ async def kill_orphan_audio() -> None:
             "-u",
             str(os.getuid()),
             "-f",
-            r"ffplay|alsa_play\.py",
+            r"alsa_play\.py",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )

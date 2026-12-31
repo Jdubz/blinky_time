@@ -1,4 +1,4 @@
-"""The audio player: the measured DAC start, its checks, a missing speaker, the ffplay fallback."""
+"""The audio player: the measured DAC start, its checks, a missing speaker, mono playback."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -39,30 +40,11 @@ def _start(dac_offset_ms: float = 0.0, spread: float = 0.4, **kw: Any) -> dict[s
     }
 
 
-@pytest.fixture
-def ffplay_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
-    calls: list[tuple[Any, ...]] = []
-
-    async def fake_ffplay(*a: Any) -> PlaybackResult:
-        calls.append(a)
-        return PlaybackResult(
-            success=True,
-            audio_start_time_ms=1.0,
-            duration_ms=1.0,
-            start_measure={"method": "ffplay", "error": "not measured (ffplay)"},
-        )
-
-    monkeypatch.setattr(audio_player, "_play_ffplay", fake_ffplay)
-    return calls
-
-
-async def test_a_measured_start_is_kept(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffplay_calls: list[Any]
-) -> None:
+async def test_a_measured_start_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stub = _stub(tmp_path, [_start(500.0), {"event": "end", "frames": 10, "xruns": 0}])
     monkeypatch.setattr(audio_player, "_PLAYER", stub)
     pb = await audio_player.play_audio("x.mp3", duration_ms=1000, seek_sec=3)
-    assert pb.success and not ffplay_calls
+    assert pb.success
     assert pb.dac_start_ms is not None
     assert 300 < pb.dac_start_ms - pb.audio_start_time_ms < 600
     assert pb.start_measure["method"] == "alsa"
@@ -85,26 +67,24 @@ async def test_a_measured_start_is_kept(
 async def test_an_untrustworthy_start_is_flagged_not_used(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    ffplay_calls: list[Any],
     events: list[dict[str, Any]],
     why: str,
 ) -> None:
     monkeypatch.setattr(audio_player, "_PLAYER", _stub(tmp_path, events))
     pb = await audio_player.play_audio("x.mp3")
-    assert pb.success and not ffplay_calls  # the audio played; only the start is untrusted
+    assert pb.success  # the audio played; only the start is untrusted
     assert pb.dac_start_ms is None
     assert why in pb.start_measure["error"]
     assert pb.measured_lag_ms() is None
 
 
-async def test_a_speaker_that_wont_open_is_an_error_never_ffplay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffplay_calls: list[Any]
+async def test_a_speaker_that_wont_open_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     err = {"event": "error", "stage": "open", "error": "[Errno 19] open plughw: No such device"}
     monkeypatch.setattr(audio_player, "_PLAYER", _stub(tmp_path, [err], code=2))
     with pytest.raises(audio_player.SpeakerError, match="No such device"):
         await audio_player.play_audio("x.mp3")
-    assert not ffplay_calls
 
 
 async def test_a_hardware_check_reports_a_missing_speaker_as_not_played(
@@ -138,24 +118,22 @@ async def test_music_and_pace_ends_with_a_missing_speaker(monkeypatch: pytest.Mo
         await step([], {"audio_file": "x", "seek": 0.0}, {"music_seconds": 0, "pace_seconds": 0})
 
 
-async def test_an_undecodable_file_falls_back_to_ffplay_flagged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffplay_calls: list[Any]
+async def test_an_undecodable_file_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    stub = _stub(tmp_path, [{"event": "error", "stage": "decode", "error": "busy"}], code=2)
+    stub = _stub(tmp_path, [{"event": "error", "stage": "decode", "error": "no audio"}], code=2)
     monkeypatch.setattr(audio_player, "_PLAYER", stub)
-    pb = await audio_player.play_audio("x.mp3", duration_ms=1000, seek_sec=3)
-    assert ffplay_calls == [("x.mp3", 1000, 3)]
-    assert pb.success and pb.dac_start_ms is None
-    assert pb.start_measure == {"method": "ffplay", "error": "alsa player: busy"}
+    with pytest.raises(audio_player.DecodeError, match=r"x\.mp3: no audio"):
+        await audio_player.play_audio("x.mp3", duration_ms=1000, seek_sec=3)
 
 
-async def test_a_failure_mid_play_is_an_error_not_a_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffplay_calls: list[Any]
+async def test_a_failure_mid_play_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stub = _stub(tmp_path, [_start(), {"event": "error", "stage": "play", "error": "gone"}], 3)
     monkeypatch.setattr(audio_player, "_PLAYER", stub)
     pb = await audio_player.play_audio("x.mp3")
-    assert not pb.success and not ffplay_calls
+    assert not pb.success
     assert pb.error is not None and "gone" in pb.error
     assert pb.dac_start_ms is None and "error" in pb.start_measure
 
@@ -179,6 +157,23 @@ def test_the_measured_lag_needs_the_calibrated_path(monkeypatch: pytest.MonkeyPa
     assert pb.measured_lag_ms() == 260.0
     pb.dac_start_ms = None
     assert pb.measured_lag_ms() is None
+
+
+def test_an_older_release_is_scored_with_how_late_it_stamps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(audio_player, "AUDIO_PATH_MS", 20.0)
+    monkeypatch.delenv("BLINKY_AUDIO_PATH_MS", raising=False)
+    monkeypatch.setattr(audio_player, "STAMP_LATE_MS", {"b321": 18.0})
+    pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
+    pb.dac_start_ms = 1200.0
+    assert pb.measured_lag_ms("nrf52840", "b321-c0caaaea") == 238.0
+    late = pb.audio_start("nrf52840", "b321-c0caaaea")
+    # The path stays the rig's, so the line compares with other firmware's.
+    assert (late["lag_ms"], late["path_ms"], late["stamp_late_ms"]) == (238.0, 20.0, 18.0)
+    for version in ("b330-00c716af", "b211-dev-00c716af", None):
+        assert pb.measured_lag_ms("nrf52840", version) == 220.0
+        assert "stamp_late_ms" not in pb.audio_start("nrf52840", version)
 
 
 def test_the_fixed_path_is_per_platform(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -227,8 +222,32 @@ def test_the_decoder_cuts_the_exact_segment() -> None:
     # Input seek (decoded and discarded up to it), output duration, the speaker's format.
     assert cmd[cmd.index("-ss") + 1] == "17.000" and cmd.index("-ss") < cmd.index("-i")
     assert cmd[cmd.index("-t") + 1] == "35.000" and cmd.index("-t") > cmd.index("-i")
-    assert cmd[-7:] == ["-f", "s16le", "-ac", "2", "-ar", "48000", "-"]
+    assert cmd[-7:] == ["-f", "s16le", "-ac", "1", "-ar", "48000", "-"]
     assert "-ss" not in alsa_play.ffmpeg_cmd("a.mp3", 0, None)
+
+
+def test_both_speakers_play_the_same_mix_at_the_files_level(tmp_path: Path) -> None:
+    """A stereo file plays as (L + R) / 2 on both sides; a one-channel file as it is (ffmpeg's
+    own ``-ac 2`` turns it down by 3 dB)."""
+    import array
+    import subprocess
+    import wave
+
+    def played(channels: int, frame: list[int]) -> set[tuple[int, int]]:
+        path = tmp_path / f"{channels}.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setparams((channels, 2, alsa_play.RATE, 0, "NONE", ""))
+            w.writeframes(array.array("h", frame * 4800).tobytes())
+        mono = subprocess.run(
+            alsa_play.ffmpeg_cmd(str(path), None, None), capture_output=True, check=True
+        ).stdout
+        both = array.array("h", alsa_play.both_sides(mono))
+        assert len(both) == 2 * 4800
+        return set(zip(both[0::2], both[1::2], strict=True))
+
+    assert played(2, [8000, 2000]) == {(5000, 5000)}
+    assert played(2, [8000, -8000]) == {(0, 0)}
+    assert played(1, [8000]) == {(8000, 8000)}
 
 
 class _FakeLib:
@@ -384,6 +403,7 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
 ) -> None:
     from blinky_server.testing import workflows
 
+    nrf = SimpleNamespace(platform="nrf52840", version="b330-00c716af")
     seen: list[Any] = []
 
     def fake_score(
@@ -395,7 +415,7 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
         player: str | None,
     ) -> Any:
         seen.append((start, lag_ms, player))
-        if player not in ("alsa", "ffplay"):
+        if player != "alsa":
             raise ValueError(f"unknown audio player {player!r}")  # as the scorer refuses it
         return {"drums": {}}
 
@@ -404,7 +424,7 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
     monkeypatch.delenv("BLINKY_AUDIO_PATH_MS", raising=False)
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.dac_start_ms, pb.start_measure = 1180.0, {"method": "alsa", "spread_ms": 0.5}
-    out = workflows._score("data", pb, {}, 35000.0, "nrf52840")
+    out = workflows._score("data", pb, {}, 35000.0, nrf)
     assert seen[-1] == (1000.0, 250.0, "alsa")
     assert out["audioStart"] == {
         "player": "alsa",
@@ -415,22 +435,15 @@ def test_a_run_is_scored_at_the_measured_lag_or_says_why_not(
         "platform": "nrf52840",
         "error": None,
     }
-    pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
-    pb.start_measure = {"method": "ffplay", "error": "alsa player: busy"}
-    out = workflows._score("data", pb, {}, 35000.0, "nrf52840")
-    # The scorer searches, its tie-break prior ffplay's typical lag: ffplay played.
-    assert seen[-1] == (1000.0, None, "ffplay")
-    assert out["audioStart"]["measured"] is False and out["audioStart"]["player"] == "ffplay"
-    assert out["audioStart"]["error"] == "alsa player: busy"
-    # The ALSA player played but its timestamps weren't trusted: its own prior, not ffplay's.
+    # Its timestamps weren't trusted: the scorer searches, from the player's typical lag.
     pb = PlaybackResult(success=True, audio_start_time_ms=1000.0, duration_ms=1.0)
     pb.start_measure = {"method": "alsa", "spread_ms": 14.2, "error": "timestamp spread"}
-    out = workflows._score("data", pb, {}, 35000.0, "nrf52840")
+    out = workflows._score("data", pb, {}, 35000.0, nrf)
     assert seen[-1] == (1000.0, None, "alsa")
     assert out["audioStart"]["measured"] is False and out["audioStart"]["player"] == "alsa"
     # A playback that doesn't say which player ran can't pick a prior: it raises, never guesses.
     with pytest.raises(ValueError, match="unknown audio player"):
-        workflows._score("data", PlaybackResult(True, 1000.0, 1.0), {}, 35000.0, "nrf52840")
+        workflows._score("data", PlaybackResult(True, 1000.0, 1.0), {}, 35000.0, nrf)
 
 
 def test_the_raw_capture_carries_the_measured_start() -> None:

@@ -112,7 +112,7 @@ install_packages() {
   local pkgs=(
     git tmux curl jq htop rsync
     python3 python3-venv python3-dev python3-pip python3-serial build-essential
-    ffmpeg alsa-utils               # ffplay for validation playback; aplay/amixer for the USB speaker
+    ffmpeg alsa-utils               # ffmpeg decodes for the player; aplay/amixer for the USB speaker
     uhubctl udisks2                 # USB port power-cycling; UF2 drive mounting
     openocd                         # SWD recovery through the XIAO Debug Mate (swd_recover.sh)
     gh                              # release downloads (hosttools/firmware_release.py), staging.py

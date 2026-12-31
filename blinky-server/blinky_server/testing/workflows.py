@@ -235,7 +235,7 @@ def _raw_path(track: str, run: int, device: str, label: str | None = None) -> Pa
 
 
 def _score(
-    data: Any, playback: Any, track: dict[str, Any], duration_ms: float, platform: str | None
+    data: Any, playback: Any, track: dict[str, Any], duration_ms: float, device: Any
 ) -> dict[str, Any]:
     """A run's score summary, from the C++ scorer (``scorer.py``: blinky-corpus
     ``cpp/tools/blinky_score.cpp``, its ``run`` mode): the drum score, onset F1, the PLP, rhythm,
@@ -245,16 +245,18 @@ def _score(
     so the drum score says ``lagSource: measured`` and the scorer's search over the music becomes
     its cross-check (``lagCheckMs``, pinned to ``lagCheckWidthMs``). Without a measurement the
     scorer searches for the lag, its tie-break prior the typical lag of the player that ran
-    (blinky-corpus ``lag.h`` ``acoustic_search``: the ALSA player's ~220 ms, ffplay's ~270), and
-    the summary's ``audioStart`` says which player and why the start wasn't measured: never
-    silently. A playback that doesn't name its player is a bug and raises. ``platform``: the
-    device's, whose calibrated path the lag uses (``audio_player.AUDIO_PATH_MS_BY_PLATFORM``)."""
-    lag = playback.measured_lag_ms(platform)
+    (blinky-corpus ``lag.h`` ``acoustic_search``), and the summary's ``audioStart`` says which
+    player and why the start wasn't measured: never silently. A playback that doesn't name its
+    player is a bug and raises. The lag uses the calibrated path of ``device``'s platform and
+    how late its firmware stamps a hit (``audio_player.AUDIO_PATH_MS_BY_PLATFORM``,
+    ``STAMP_LATE_MS``)."""
+    platform = device.platform
+    lag = playback.measured_lag_ms(platform, device.version)
     player = playback.start_measure.get("method")
     summary: dict[str, Any] = scorer.score_run(
         data, playback.audio_start_time_ms, track, duration_ms, lag, player
     )
-    start = playback.audio_start(platform)
+    start = playback.audio_start(platform, device.version)
     summary["audioStart"] = {
         "player": player,
         "measured": lag is not None,
@@ -308,14 +310,14 @@ async def validation_run(
         # The summary carries the stable proposals' tempo (against the track's groundTruthBpm,
         # octave-tolerant) and repetition consistency (repS, label-free, at the drum row's lag):
         # blinky-corpus run_scoring.h.
-        scores[device.id[:12]] = _score(data, playback, track, duration_ms, device.platform)
+        scores[device.id[:12]] = _score(data, playback, track, duration_ms, device)
         if persist_raw:
             path = _raw_path(track["name"], run, device.id[:12], label)
             capture = _serialize_raw_capture(
                 data,
                 playback.audio_start_time_ms,
                 playback.clock.get(device.id),
-                playback.audio_start(device.platform),
+                playback.audio_start(device.platform, device.version),
             )
             await asyncio.to_thread(write_durable, path, json.dumps(capture))
             raw[device.id[:12]] = str(path)
@@ -405,7 +407,7 @@ async def sweep_run(
                 "run": run,
                 "device": device_id[:12],
                 "value": value,
-                "score": _score(data, playback, track, duration_ms, by_id[device_id].platform),
+                "score": _score(data, playback, track, duration_ms, by_id[device_id]),
             }
         )
     return entries
@@ -471,7 +473,7 @@ async def tune_run(
     if not data:
         return None
     data = _apply_settle_filter(data, settle_ms)
-    summary = _score(data, playback, track, duration_ms, device.platform)
+    summary = _score(data, playback, track, duration_ms, device)
     val = _extract_metric(summary, target_metric)
     if val is None:
         # A drum metric on a track with no drum labels, or a run with no lag estimate: leave

@@ -150,7 +150,7 @@ LEGACY_AUDIO_PATH_MS = 45.0
 def setup_key(rec: dict[str, Any]) -> str:
     """What makes two score lines comparable besides the corpus pin: the chips, the limits and
     the rig's calibrated audio path the drum scores were taken at (a recalibration moves every
-    lag, so the stable runs again under the new one).
+    lag, so the stable runs again under the new one), and mono or stereo playback.
 
     Each platform has its own path (blinky-server audio_player.AUDIO_PATH_MS_BY_PLATFORM): a
     line records the path of each scored chip's platform (``audioPathMsByPlatform``, since
@@ -167,6 +167,8 @@ def setup_key(rec: dict[str, Any]) -> str:
     own = {p: v for p, v in (rec.get("audioPathMsByPlatform") or {}).items() if v != path}
     if own:
         key["audioPathMsByPlatform"] = own
+    if rec.get("playback"):  # "mono" since 2026-12-30; a line without it: the track's stereo
+        key["playback"] = rec["playback"]
     return json.dumps(key, sort_keys=True)
 
 
