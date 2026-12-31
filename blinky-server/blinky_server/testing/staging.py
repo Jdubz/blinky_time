@@ -16,8 +16,8 @@ score the algorithm (the report comment and the score record; it never posts a f
      and repetition consistency: the C++ scorer, testing/scorer.py);
    - music and beat pace: the first track long enough to hold them goes on playing after its
      validation window: ``music_seconds`` of mean level and pulse-onset rate, then
-     ``pace_seconds`` of beats counted against the tempo integrated over wall-clock time
-     (release_gate.beat_pace).
+     ``pace_seconds`` of beats counted against the tempo integrated over wall-clock time,
+     where the tempo holds steady; its jumps are reported (release_gate.beat_pace).
 4. After: version unchanged, no reboot across the whole job (uptime against wall time since
    the deploy), the onset-path timing from ``json info`` when the firmware reports it, and no
    firmware [ASSERT] / [FALLBACK] line from the flash on (the server's alert record,
@@ -114,23 +114,52 @@ async def _info(device_id: str) -> dict[str, Any]:
     return await deploy_pipeline._json_info(d)
 
 
+# Beat pace: a tempo that moves more than this between two samples (a second apart) jumped; the
+# shortest stretch between jumps that is compared, and the least of them that says anything.
+PACE_JUMP = 0.03
+PACE_STRETCH_S = 10.0
+PACE_STEADY_S = 30.0
+
+
 def beat_pace(samples: list[tuple[float, float, int]]) -> dict[str, Any] | None:
     """tools/release_gate.beat_pace, the same arithmetic: beats counted (uint16, wraps) vs the
-    tempo integrated over wall-clock time, over [(wall_s, bpm, beatCount)]."""
-    if len(samples) < 2:
+    tempo integrated over wall-clock time, over [(wall_s, bpm, beatCount)], where the tempo holds.
+
+    The tempo jumps when it moves more than PACE_JUMP between two samples: the phase is placed
+    anew there, so beats and tempo part without the clock being wrong (owner, 2026-12-31). Only
+    stretches of at least PACE_STRETCH_S without a jump are compared, all together; the jumps
+    are counted and reported. With less than PACE_STEADY_S of them in all there is no count,
+    expectation or error: not measured. None: fewer than two samples, or no tempo at all."""
+    if len(samples) < 2 or not any(b > 0 for _, b, _ in samples):
         return None
-    counted, expected = 0, 0.0
-    for (t0, b0, c0), (t1, b1, c1) in itertools.pairwise(samples):
-        counted += (c1 - c0) % 65536
-        expected += (b0 + b1) / 2 / 60 * (t1 - t0)
-    if expected <= 0:
-        return None
-    return {
-        "counted": counted,
-        "expected": round(expected, 1),
-        "error": round(abs(counted - expected) / expected, 3),
+    stretches = [[samples[0]]]
+    for before, now in itertools.pairwise(samples):
+        b0, b1 = before[1], now[1]
+        if b0 <= 0 or b1 <= 0 or abs(b1 / b0 - 1) > PACE_JUMP:
+            stretches.append([])
+        stretches[-1].append(now)
+    counted, expected, steady = 0, 0.0, 0.0
+    for run in stretches:
+        if run[-1][0] - run[0][0] < PACE_STRETCH_S or run[0][1] <= 0:
+            continue
+        steady += run[-1][0] - run[0][0]
+        for (t0, b0, c0), (t1, b1, c1) in itertools.pairwise(run):
+            counted += (c1 - c0) % 65536
+            expected += (b0 + b1) / 2 / 60 * (t1 - t0)
+    tempos = [b for _, b, _ in samples if b > 0]
+    out: dict[str, Any] = {
         "seconds": round(samples[-1][0] - samples[0][0], 1),
+        "steady_s": round(steady, 1),
+        "jumps": len(stretches) - 1,
+        "bpm_range": [round(min(tempos), 1), round(max(tempos), 1)],
     }
+    if steady >= PACE_STEADY_S:
+        out |= {
+            "counted": counted,
+            "expected": round(expected, 1),
+            "error": round(abs(counted - expected) / expected, 3),
+        }
+    return out
 
 
 # -- steps -------------------------------------------------------------------------------------
