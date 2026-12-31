@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import json
 import os
@@ -135,6 +136,10 @@ def run(packed: Path, out: str, extra: tuple[str, ...] = ()) -> subprocess.Compl
                           env=env, capture_output=True, text=True, timeout=300, check=False)
 
 
+def scores(text: str) -> dict[str, float]:
+    return {k: float(v) for k, v in (line.rsplit(",", 1) for line in text.splitlines()[1:])}
+
+
 def test_it_learns_the_pattern_scores_every_place_and_resumes(packed):
     pytest.importorskip("torch")
     r = run(packed, "out")
@@ -152,6 +157,13 @@ def test_it_learns_the_pattern_scores_every_place_and_resumes(packed):
         yes, no = ([v for k, v in score.items() if heard[k] == h] for h in (True, False))
         assert np.mean(yes) > 0.6, m
         assert np.mean(no) < 0.35, m
+    # The finished models on the rows themselves: the job's own scores again.
+    assert N.cmd_score(argparse.Namespace(run=packed / "out", rows=packed / "rows", out=packed / "scored")) == 0
+    for m in ("sum-12-0", "net-4-0"):
+        text = (packed / "scored" / f"{m}.csv").read_text()
+        got, job = scores(text), scores(unzip(packed / "out" / f"{m}.csv.gz"))
+        assert text.startswith(f"# model={m[:3]} songs={m[4:-2]} seed=0\n") and set(job) < set(got)
+        assert max(abs(got[k] - v) for k, v in job.items()) < 1e-5
     # Preempted after the first run: only the missing ones are trained again, and the result is the same.
     want = unzip(packed / "out" / "net-12-0.csv.gz")
     before = (packed / "ckpt" / "sum-4-0.json").stat().st_mtime_ns

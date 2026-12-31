@@ -7,6 +7,7 @@
   submit OUTDIR [-- ARG...]            upload the shards and run nudge_train.py on the Spark (gpu_task)
   status                               the training jobs
   fetch  JOB DIR                       a finished job's scores (unpacked for nudge_judge), weights and summary
+  score  RUNDIR ROWSDIR OUTDIR         a fetched job's models on other rows of the same firmware (for nudge_sim)
 
 The rows between `labels` and `pack` are made by the firmware's C++ (tests/tracker/nudge_data.cpp), from each song after
 the measured microphone path (mic_path.cpp). Configuration: adtof_corpus_submit.py's. Ledger:
@@ -31,6 +32,8 @@ import numpy as np
 
 ML = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ML))
+
+import nudge_train as T
 
 from scripts import adtof_corpus_submit as S
 from scripts import song_labels as L
@@ -242,6 +245,46 @@ def cmd_fetch(a) -> int:
     return 0
 
 
+def infer(run: Path, F: np.ndarray, names: list[str]) -> np.ndarray:
+    """A training run's chance of a drum for each row of inputs (nudge_train.build's layers, on the CPU)."""
+    z = np.load(run)
+    if [str(v) for v in z["inputs"]] != names:
+        raise SystemExit(f"{run.name}: trained on other inputs")
+    x = (F - z["mean"]) / z["std"]
+    layers = sorted(k.removesuffix("weight") for k in z.files if k.endswith("weight"))  # "" or "0.", "2.", "4."
+    for k in layers:
+        x = (x if k == layers[0] else np.maximum(x, 0)) @ z[f"{k}weight"].T + z[f"{k}bias"]
+    return 1 / (1 + np.exp(-x[:, 0]))
+
+
+def cmd_score(a) -> int:
+    """The finished runs' scores on other rows of the same firmware (blinky-firmware tests/tracker/nudge_sim.cpp's)."""
+    rows, out = sorted(Path(a.rows).glob("*.csv")), Path(a.out)
+    out.mkdir(parents=True)
+    made, xs, names = "", [], []
+    for f in rows:
+        m, h, x = read_rows(f, f.stem)
+        if made and (m != made or h != names):
+            raise SystemExit(f"{f}: made by another firmware or settings")
+        made, names = m, h
+        xs.append(x)
+    d = {"x": np.concatenate(xs), "names": names, "song": np.repeat(np.arange(len(xs)), [len(x) for x in xs])}
+    F, inputs = T.features(d)
+    col = {n: i for i, n in enumerate(names)}
+    keys = [f"{rows[s].stem},{int(x[col['cycle']])},{int(x[col['place']])}" for s, x in zip(d["song"], d["x"])]
+    runs = sorted(Path(a.run).glob("*.npz"))
+    for r in runs:
+        made_by = str(np.load(r)["made"])
+        if made_by.split()[0] != made.split()[0]:
+            raise SystemExit(f"{r.name} was trained on {made_by}, these rows are {made}")
+        model, songs, seed = r.stem.split("-")
+        with (out / f"{r.stem}.csv").open("w") as f:
+            f.write(f"# model={model} songs={songs} seed={seed}\n")
+            f.writelines(f"{k},{v:.6g}\n" for k, v in zip(keys, infer(r, F, inputs)))
+    print(json.dumps({"files": len(rows), "rows": len(keys), "runs": len(runs)}))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -262,9 +305,13 @@ def main() -> int:
     p = sub.add_parser("fetch")
     p.add_argument("job")
     p.add_argument("dir")
+    p = sub.add_parser("score")
+    p.add_argument("run")
+    p.add_argument("rows")
+    p.add_argument("out")
     a = ap.parse_args()
     return {"songs": cmd_songs, "labels": cmd_labels, "pack": cmd_pack, "submit": cmd_submit, "status": cmd_status,
-            "fetch": cmd_fetch}[a.cmd](a)
+            "fetch": cmd_fetch, "score": cmd_score}[a.cmd](a)
 
 
 if __name__ == "__main__":
