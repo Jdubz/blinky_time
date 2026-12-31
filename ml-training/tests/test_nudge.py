@@ -113,21 +113,21 @@ def test_the_header_holds_the_network_bit_for_bit_in_the_order_the_firmware_fill
     w = {"mean": rng.random(n), "std": 1 + rng.random(n), "0.weight": rng.normal(size=(h, n)).astype(np.float32), "0.bias": np.zeros(h),
          "2.weight": rng.normal(size=(h, h)) * 1e-9, "2.bias": np.ones(h), "4.weight": rng.normal(size=(1, h)), "4.bias": np.array([-3.0])}
     np.savez(tmp_path / "net-9-0.npz", inputs=np.array(names), made=MADE, **w)
-    export = ["x", "export", str(tmp_path), "net-9-0", "--say=0.6,-1.8,-0.7,16", str(tmp_path / "m.h")]
+    export = ["x", "export", str(tmp_path), "net-9-0", "--say=0.6,-1.8,-0.7,16", str(tmp_path)]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(sys, "argv", export)
         assert N.main() == 0
-    text = (tmp_path / "m.h").read_text()
-    assert "return {0.6, -1.8, -0.7, 16.0};" in text and MADE in text
+    head, text = ((tmp_path / f"hit_nudge_model_data.{e}").read_text() for e in ("h", "cpp"))
+    assert "return {0.6, -1.8, -0.7, 16.0};" in head and MADE in head and "V[]" not in head
     for k, f in (("mean", "mean"), ("std", "spread"), ("0.weight", "w1"), ("2.weight", "w2"), ("4.weight", "w3"), ("4.bias", "b3")):
         body = text.split(f"HitNudgeModel::{f}() {{")[1].split("{")[1].split("}")[0]
         assert all(v.strip().endswith("f") and set(v) & set(".e") for v in body.split(","))
         np.testing.assert_array_equal(np.array([float(v.strip()[:-1]) for v in body.split(",")], np.float32), w[k].astype(np.float32).ravel())
     with pytest.raises(SystemExit, match="between the priors"):
-        N.header(tmp_path / "net-9-0.npz", [0.6, -1.8, -2.0, 16])
+        N.source(tmp_path / "net-9-0.npz", [0.6, -1.8, -2.0, 16])
     np.savez(tmp_path / "net-9-1.npz", inputs=np.array(names[::-1]), made=MADE, **w)
     with pytest.raises(SystemExit, match="its inputs"):
-        N.header(tmp_path / "net-9-1.npz", [0.6, -1.8, -0.7, 16])
+        N.source(tmp_path / "net-9-1.npz", [0.6, -1.8, -0.7, 16])
 
 
 def test_the_learning_curve_ends_at_every_song():
