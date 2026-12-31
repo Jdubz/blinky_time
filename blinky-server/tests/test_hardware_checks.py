@@ -218,6 +218,7 @@ def test_a_render_that_doesnt_respond_to_hits_still_fails() -> None:
         ({"rp": float("inf")}, "repPred not finite"),
         ({"rp": None}, "repPred never measured in the groove"),
         ({"lp": 41.0}, "the lock at 1.3 beats, not a family multiple"),
+        ({"lp": 187.5}, "the lock at 6 beats, not a family multiple"),
     ],
 )
 def test_rhythm_signals_fail_when_missing_out_of_range_or_unmeasured(
@@ -233,7 +234,8 @@ def test_rhythm_signals_allow_null_until_measured_and_a_lock_at_two_beats() -> N
     """Null before the lock (the synthetic chip measures from 5 s into the groove) is fine; so is
     a lock at a family multiple of the beat (two beats here)."""
     assert _verdicts(hw_synth.response())["rhythm signals"] == hc.YES
-    assert _verdicts(hw_synth.response(rs={"lp": 62.5}))["rhythm signals"] == hc.YES
+    for lp in (62.5, 250.01):  # 2 beats; 8, the firmware's longest family multiple
+        assert _verdicts(hw_synth.response(rs={"lp": lp}))["rhythm signals"] == hc.YES
 
 
 def test_the_removed_table_and_choice_fields_are_not_checked() -> None:
