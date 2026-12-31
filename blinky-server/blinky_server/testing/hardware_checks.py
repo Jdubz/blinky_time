@@ -40,7 +40,7 @@ run's own reads: while the host read, never the boot log dropped while the port 
 the flash.
 
 **A rig error is not a firmware failure.** The camera or its region map unusable, the speaker
-or ffplay failing, the build service or a package download failing: the job ends with
+or the player failing, the build service or a package download failing: the job ends with
 ``rig_error`` set and no verdict on the firmware, and the runner tries again later. A preflight
 checks the camera and the speaker before anything is flashed. A chip that stops answering is
 judged a firmware failure (a crash is the likely cause; ``--retest`` covers a USB flake).
@@ -76,7 +76,7 @@ from ..firmware import deploy_pipeline
 from ..paths import data_dir, firmware_dir
 from ..work import durable, jobs
 from . import box_config, leds, stimulus, strict_rules
-from .audio_player import SpeakerError, kill_orphan_audio, play_audio, stop_audio
+from .audio_player import DecodeError, SpeakerError, kill_orphan_audio, play_audio, stop_audio
 from .test_runner import _configure_device, _start_streaming, _stop_streaming, _sync_clock
 from .workflows import _connected, _fleet, lit, reserve
 
@@ -305,19 +305,19 @@ def _chip(d: Any) -> Iterator[None]:
         raise
 
 
-def ffplay() -> str | None:
-    return shutil.which("ffplay")
+def ffmpeg() -> str | None:
+    return shutil.which("ffmpeg")
 
 
 @durable.step
 async def preflight(regions: list[str], need_audio: bool) -> dict[str, Any]:
-    """The rig, before anything is flashed: each region map opens on the camera, ffplay is
+    """The rig, before anything is flashed: each region map opens on the camera, ffmpeg is
     there, the stimuli are written. {"error": None | "..."}."""
     t0 = time.monotonic()
     try:
         if need_audio:
-            if ffplay() is None:
-                raise RigError("speaker: ffplay not found (install ffmpeg)")
+            if ffmpeg() is None:
+                raise RigError("speaker: ffmpeg not found")
             for kind in ("noise", "response"):
                 await asyncio.to_thread(stimulus.ensure, kind, data_dir() / "stimuli")
         for path in regions:
@@ -823,7 +823,7 @@ async def capture(devices: list[Any], wav: str | None, seconds: float) -> dict[s
         else:
             try:
                 pb = await play_audio(wav)
-            except SpeakerError as e:  # a rig error (the callers'), not the firmware's
+            except (SpeakerError, DecodeError) as e:  # a rig error, not the firmware's
                 result["played"] = False
                 result["play_error"] = str(e)
             else:

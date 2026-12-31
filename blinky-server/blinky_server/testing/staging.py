@@ -272,7 +272,7 @@ def choose_pace_track(
     seconds: Callable[[dict[str, Any]], float],
 ) -> int | None:
     """The first track with room, after its validation window, for the music and beat-pace
-    checks (plus ffplay's start-up), so they continue that track instead of replaying one.
+    checks (plus the player's start-up), so they continue that track instead of replaying one.
     None when no track is long enough."""
     need = limits["validation_ms"] / 1000 + limits["music_seconds"] + limits["pace_seconds"] + 5
     for i, t in enumerate(tracks):
@@ -446,6 +446,7 @@ def score_record(report: dict[str, Any]) -> dict[str, Any]:
         # compared (scripts/testbox/proposals.py, setup_key, which adds a platform only where
         # it differs from audioPathMs, so lines whose chips share it keep their key).
         "audioPathMs": audio_player.audio_path_ms(),
+        "playback": "mono",  # since 2026-12-30 (alsa_play.both_sides); before: the track's stereo
         "audioPathMsByPlatform": paths,
         "at": round(time.time(), 1),
         "tracks": rows,

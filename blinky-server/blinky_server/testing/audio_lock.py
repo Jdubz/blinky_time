@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 LOCK_PATH = "/tmp/blinky-audio.lock"
 _lock_held = False
 # The players audio_player runs (kill_orphan_audio names them the same way).
-_PLAYER = re.compile(r"ffplay|alsa_play\.py")
+_PLAYER = re.compile(r"alsa_play\.py")
 # An unreadable lock this young may be one being written (O_EXCL create, then write): held.
 UNREADABLE_GRACE_S = 5.0
 

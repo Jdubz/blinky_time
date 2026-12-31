@@ -2,10 +2,10 @@
 """Play an audio file through ALSA and measure when its first sample reached the DAC.
 
 Run as a subprocess by ``audio_player.play_audio`` (standalone: standard library only, so a
-fault in the ctypes calls can't take the server down, and the server kills it like it killed
-ffplay). ffmpeg decodes exactly ``[seek, seek + duration)`` of the file to 16-bit PCM
-(an input ``-ss`` decodes and discards up to the position: sample-accurate), and this writes
-it to the PCM with ``snd_pcm_writei`` through libasound, which ffplay used too.
+fault in the ctypes calls can't take the server down, and the server can kill it). ffmpeg
+decodes exactly ``[seek, seek + duration)`` of the file to 16-bit PCM, one channel (an input
+``-ss`` decodes and discards up to the position: sample-accurate), and this writes it to both
+sides of the PCM with ``snd_pcm_writei`` through libasound.
 
 The measurement (ALSA's timestamping, kernel ``Documentation/sound/designs/timestamping.rst``;
 alsa-lib ``snd_pcm_delay``: "the overall latency from the write call to the final DAC"): each
@@ -25,13 +25,13 @@ Output, JSON lines on stdout:
     (dac_start_epoch_ms is None, with "error", when no estimate could be made)
   {"event": "end", "frames", "xruns"}
   {"event": "error", "stage", "error"}
-Exit status: 0 played; 2 nothing was played (the caller may fall back to another player);
-3 failed after audio started.
+Exit status: 0 played; 2 nothing was played; 3 failed after audio started.
 """
 
 from __future__ import annotations
 
 import argparse
+import array
 import contextlib
 import ctypes
 import ctypes.util
@@ -52,7 +52,7 @@ BUFFER_US = 200_000  # ALSA buffer: room for this process to be late without an 
 CHUNK_FRAMES = 2400  # 50 ms per write
 MEASURE_N = 40  # estimates (one per write) summarised: the first ~2 s
 MIN_ESTIMATES = 5
-EXIT_NOTHING_PLAYED = 2  # stage "open": no speaker; "decode": the caller may play it another way
+EXIT_NOTHING_PLAYED = 2  # stage "open": no speaker; "decode": no audio in the file
 EXIT_FAILED_PLAYING = 3
 
 # alsa/pcm.h
@@ -170,6 +170,18 @@ def read_up_to(f: IO[bytes], n: int) -> bytes:
             break
         buf += b
     return buf
+
+
+def both_sides(mono: bytes) -> bytes:
+    """Each 16-bit sample to the left and the right speaker, unchanged. The box plays mono (owner,
+    2026-12-30): its chips sit on different sides, so of a stereo track each would hear another
+    mix, and neither what the host harness and the training songs hear, (L + R) / 2. Done here,
+    not by ffmpeg's ``-ac 2``, which turns a one-channel file down by 3 dB."""
+    m = array.array("h", mono)
+    out = array.array("h", bytes(2 * len(mono)))
+    out[0::2] = m
+    out[1::2] = m
+    return out.tobytes()
 
 
 class Meter:
@@ -297,13 +309,14 @@ def configure(alsa: Alsa, pcm: ctypes.c_void_p) -> tuple[int, int, str | None]:
 
 
 def ffmpeg_cmd(path: str, seek: float | None, duration: float | None) -> list[str]:
+    """One channel, the mix (L + R) / 2: both speakers play it (``both_sides``)."""
     cmd = ["ffmpeg", "-nostdin", "-v", "error"]
     if seek:
         cmd += ["-ss", f"{seek:.3f}"]
     cmd += ["-i", path]
     if duration is not None:
         cmd += ["-t", f"{duration:.3f}"]
-    return [*cmd, "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
+    return [*cmd, "-f", "s16le", "-ac", "1", "-ar", str(RATE), "-"]
 
 
 def play(args: argparse.Namespace, out: IO[str]) -> int:
@@ -340,7 +353,7 @@ def _play(
 ) -> int:
     assert dec.stdout is not None
     # Decode the first buffer's worth before opening the device: the stream starts full.
-    pending = read_up_to(dec.stdout, RATE * BUFFER_US // 1_000_000 * BYTES_PER_FRAME)
+    pending = both_sides(read_up_to(dec.stdout, RATE * BUFFER_US // 1_000_000 * 2))
     if len(pending) < BYTES_PER_FRAME:
         dec.wait()
         err = errors()
@@ -370,7 +383,7 @@ def _play(
         eof = False
         while True:
             if len(pending) < CHUNK_FRAMES * BYTES_PER_FRAME and not eof:
-                more = read_up_to(dec.stdout, CHUNK_FRAMES * BYTES_PER_FRAME)
+                more = both_sides(read_up_to(dec.stdout, CHUNK_FRAMES * 2))
                 eof = not more
                 pending += more
             frames = len(pending) // BYTES_PER_FRAME

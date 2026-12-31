@@ -124,6 +124,7 @@ devices = {
         unsubscribe_stream=lambda q: None,
         device_type="testbox_grid",
         platform="nrf52840",  # each drum score uses its device's calibrated path
+        version="b999-test",  # and what its firmware stamps late (audio_player.STAMP_LATE_MS)
         hardware_sn=None,
         ble_address="",
     )
@@ -513,7 +514,7 @@ async def hw_info(device: Any) -> dict[str, Any]:
 hardware_checks.Camera = FakeCamera  # type: ignore[misc,assignment]
 hardware_checks.capture = fake_capture
 hardware_checks._info = hw_info
-hardware_checks.ffplay = lambda: "/usr/bin/ffplay"
+hardware_checks.ffmpeg = lambda: "/usr/bin/ffmpeg"
 hardware_checks.host_bluetooth = lambda: None
 
 
