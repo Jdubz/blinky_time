@@ -304,7 +304,7 @@ def test_frame_zero_is_dated_from_each_snapshot() -> None:
 
 def test_the_device_is_opened_without_waiting_for_it() -> None:
     """A blocking open of a busy device waits for it; non-blocking, it's EBUSY at once (and the
-    caller falls back to ffplay). Writes go back to blocking."""
+    caller raises SpeakerError). Writes go back to blocking."""
     calls: list[tuple[Any, ...]] = []
 
     class Lib:

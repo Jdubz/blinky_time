@@ -124,6 +124,7 @@ devices = {
         unsubscribe_stream=lambda q: None,
         device_type="testbox_grid",
         platform="nrf52840",  # each drum score uses its device's calibrated path
+        version="b999-test",  # and what its firmware stamps late (audio_player.STAMP_LATE_MS)
         hardware_sn=None,
         ble_address="",
     )
