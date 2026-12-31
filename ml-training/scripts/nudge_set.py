@@ -287,11 +287,24 @@ def cmd_score(a) -> int:
     return 0
 
 
+def lines(t: list[str]) -> str:
+    return ",\n".join("    " + ", ".join(t[i:i + 10]) for i in range(0, len(t), 10))
+
+
 def c_floats(v: np.ndarray) -> str:
     """float32 values a compiler reads back bit for bit."""
     t = [f"{x:.9g}" for x in np.asarray(v, np.float32).ravel()]
-    t = [(x if any(c in x for c in ".en") else x + ".0") + "f" for x in t]
-    return ",\n".join("    " + ", ".join(t[i:i + 10]) for i in range(0, len(t), 10))
+    return lines([(x if any(c in x for c in ".en") else x + ".0") + "f" for x in t])
+
+
+WIDE = ("0.weight", "2.weight")  # 16 bits a weight: half the memory to read, and the same decisions (nudge_parity.cpp)
+
+
+def rounded(w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A matrix in 16 bits, a scale for each row."""
+    most = np.abs(w).max(axis=1).astype(np.float64)
+    scale = np.where(most > 0, most / 32767, 1.0).astype(np.float32)
+    return np.clip(np.round(w / scale[:, None].astype(np.float64)), -32767, 32767).astype(np.int16), scale
 
 
 def source(run: Path, say: list[float]) -> tuple[str, str]:
@@ -314,12 +327,22 @@ def source(run: Path, say: list[float]) -> tuple[str, str]:
            f"// Run {run.stem}, trained on the rows of {z['made']}.", "#include \"HitNudgeRule.h\"", "", "struct HitNudgeModel {",
            f"    static constexpr int IN = {n}, HIDDEN = {h};", f"    static constexpr const char* ID = \"{sha}\";   // of the weights",
            f"    static hitnudge::Say say() {{ return {{{yes!r}, {no!r}, {cut!r}, {half!r}}}; }}",
-           *(f"    static const float* {f}();" for f in names.values()), "};"]
+           "    // the big matrices, a scale a row: weight = q * scale",
+           *(f"    static const int16_t* {names[k]}();\n    static const float* {names[k]}Scale();" for k in WIDE),
+           *(f"    static const float* {f}();" for k, f in names.items() if k not in WIDE), "};"]
     out = ["// The weights of hit_nudge_model_data.h's network. Generated with it. Don't edit.", '#include "../hal/Platform.h"',
            "#ifdef BLINKY_PLATFORM_ESP32S3", '#include "hit_nudge_model_data.h"', ""]
+    def add(kind: str, f: str, body: str, count: int) -> None:
+        out.extend([f"const {kind}* HitNudgeModel::{f}() {{", f"    static const {kind} V[] = {{\n{body}}};",
+                    f"    static_assert(sizeof V / sizeof V[0] == {count}, \"{f} is cut short\");", "    return V;", "}"])
+
     for k, f in names.items():
-        out += [f"const float* HitNudgeModel::{f}() {{", f"    static const float V[] = {{\n{c_floats(z[k])}}};",
-                f"    static_assert(sizeof V / sizeof V[0] == {int(np.prod(shapes[k]))}, \"{f} is cut short\");", "    return V;", "}"]
+        if k in WIDE:
+            q, scale = rounded(z[k])
+            add("int16_t", f, lines([str(v) for v in q.ravel()]), q.size)
+            add("float", f"{f}Scale", c_floats(scale), len(scale))
+        else:
+            add("float", f, c_floats(z[k]), int(np.prod(shapes[k])))
     return "\n".join(head) + "\n", "\n".join([*out, "#endif"]) + "\n"
 
 

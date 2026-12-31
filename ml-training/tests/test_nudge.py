@@ -106,7 +106,7 @@ def test_the_inputs_say_what_is_unknown_and_never_read_the_answer(packed):
         T.features(d)
 
 
-def test_the_header_holds_the_network_bit_for_bit_in_the_order_the_firmware_fills(tmp_path, packed):
+def test_the_header_holds_the_network_in_the_order_the_firmware_fills(tmp_path, packed):
     _, names = T.features(T.load(sorted((packed / "set").glob("*.npz"))))
     assert names == T.input_names() and len(names) == 208
     n, h, rng = len(names), T.HIDDEN, np.random.default_rng(3)
@@ -119,10 +119,18 @@ def test_the_header_holds_the_network_bit_for_bit_in_the_order_the_firmware_fill
         assert N.main() == 0
     head, text = ((tmp_path / f"hit_nudge_model_data.{e}").read_text() for e in ("h", "cpp"))
     assert "return {0.6, -1.8, -0.7, 16.0};" in head and MADE in head and "V[]" not in head
-    for k, f in (("mean", "mean"), ("std", "spread"), ("0.weight", "w1"), ("2.weight", "w2"), ("4.weight", "w3"), ("4.bias", "b3")):
-        body = text.split(f"HitNudgeModel::{f}() {{")[1].split("{")[1].split("}")[0]
-        assert all(v.strip().endswith("f") and set(v) & set(".e") for v in body.split(","))
-        np.testing.assert_array_equal(np.array([float(v.strip()[:-1]) for v in body.split(",")], np.float32), w[k].astype(np.float32).ravel())
+    def held(f: str) -> list[str]:
+        return [v.strip() for v in text.split(f"HitNudgeModel::{f}() {{")[1].split("{")[1].split("}")[0].split(",")]
+
+    def floats(f: str) -> np.ndarray:
+        assert all(v.endswith("f") and set(v) & set(".e") for v in held(f))
+        return np.array([float(v[:-1]) for v in held(f)], np.float32)
+
+    for k, f in (("mean", "mean"), ("std", "spread"), ("4.weight", "w3"), ("4.bias", "b3")):
+        np.testing.assert_array_equal(floats(f), w[k].astype(np.float32).ravel())
+    for k, f in (("0.weight", "w1"), ("2.weight", "w2")):  # 16 bits: within half a step of the row's scale
+        q, scale = np.array([int(v) for v in held(f)]).reshape(w[k].shape), floats(f + "Scale")[:, None]
+        assert (np.abs(q).max(axis=1) == 32767).all() and (np.abs(q * scale - w[k]) <= 0.51 * scale).all()
     with pytest.raises(SystemExit, match="between the priors"):
         N.source(tmp_path / "net-9-0.npz", [0.6, -1.8, -2.0, 16])
     np.savez(tmp_path / "net-9-1.npz", inputs=np.array(names[::-1]), made=MADE, **w)
