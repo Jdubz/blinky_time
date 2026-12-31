@@ -53,6 +53,10 @@ MAX_SPREAD_MS = 10.0
 # device's mic buffering and detection, up to the moment the firmware stamps the onset (its
 # TRANSIENT line's timestampMs: when it was heard; since blinky-firmware#615 a hit the firmware
 # confirms later is stamped back by that delay, its heldMs). Calibrated on the test box against the music.
+# - 2026-12-30: 20 ms. blinky-firmware#652: the nRF52840's mic hands over the block it has just
+#   finished; the core's driver gave the one before, a block (16 ms) late. lagCheckMs - lagMs fell
+#   by 16.3 ms (18 tracks, sd 1.7; 47 plays before, 54 after; the ESP32-S3's by 0.3). 36 - 16.3,
+#   rounded.
 # - 2026-12-28: 36 ms. blinky-firmware#628 stamps an onset with the moment its audio arrived, on
 #   the mic's sample count, not with the moment the update ran, so the update's compute is out of
 #   the path again: lagCheckMs - lagMs at 55 ms read a median of -18.7 ms (17 staging tracks,
@@ -72,7 +76,7 @@ MAX_SPREAD_MS = 10.0
 # +-100 ms around the measured lag). Each score line records the value it was scored with
 # (``audioPathMs``), and stable proposals compare only lines scored with the same one. None
 # scores every run with the lag searched for. Override: BLINKY_AUDIO_PATH_MS (a number, or none).
-AUDIO_PATH_MS: float | None = 36.0
+AUDIO_PATH_MS: float | None = 20.0
 # Score lines from before 2026-11-30 don't record it; they were all scored at this value.
 LEGACY_AUDIO_PATH_MS = 45.0
 # Per platform, where a chip's own path differs from the calibration above (which is the
