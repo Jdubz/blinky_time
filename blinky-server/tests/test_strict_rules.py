@@ -250,16 +250,21 @@ def test_fps_overruns_and_music_rules() -> None:
     rebooted = [win(T0, over=9), win(T0 + 4, over=0, ms=1000), win(T0 + 8, over=0, ms=5000)]
     assert rows(rebooted)["overrun_growth"]["worst"] == 0.0
     music = {"level_mean": 0.3, "onsets_per_s": 0.8}
-    pace = {"counted": 113, "expected": 115.0, "error": 0.017}
+    tempo = {"seconds": 60.0, "steady_s": 58.0, "jumps": 1, "bpm_range": [38.0, 116.0]}
+    pace = {"counted": 113, "expected": 115.0, "error": 0.017, **tempo}
     got = rows(ws, music=music, pace=pace)
     assert got["music_level"]["status"] == "pass" and got["music_onsets"]["status"] == "warn"
     assert got["beat_pace"]["status"] == "pass"
+    said = "steady 58.0 of 60.0 s, 1 tempo jumps, 38 to 116 BPM"
+    assert got["beat_pace"]["where"] == f"113 counted, 115.0 expected; {said}"
     # Two beats either way is sampling at the window's ends, even past 3 %.
-    short = {"counted": 48, "expected": 50.0, "error": 0.04}
+    short = {"counted": 48, "expected": 50.0, "error": 0.04, **tempo}
     assert rows(ws, pace=short)["beat_pace"]["status"] == "pass"
-    assert rows(ws, pace={"counted": 40, "expected": 50.0, "error": 0.2})["beat_pace"][
-        "status"
-    ] == ("warn")
+    slow = {"counted": 40, "expected": 50.0, "error": 0.2, **tempo}
+    assert rows(ws, pace=slow)["beat_pace"]["status"] == "warn"
+    # A tempo that never held: nothing to compare, and the row says what it did.
+    wild = rows(ws, pace={**tempo, "steady_s": 0.0, "jumps": 30})["beat_pace"]
+    assert wild["status"] == strict_rules.NO_DATA and "30 tempo jumps" in wild["where"]
     assert rows(ws)["beat_pace"]["status"] == strict_rules.NO_DATA
 
 

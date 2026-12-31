@@ -13,7 +13,7 @@ from blinky_server.testing.tracks import discover_tracks, load_track_manifest
 
 EDM = Path(__file__).resolve().parents[2] / "corpus" / "edm"
 
-LIMITS = {**staging.DEFAULTS}  # 35 s validation + 15 s music + 60 s pace + 5 s = 115 s
+LIMITS = {**staging.DEFAULTS}  # 15 s music + 60 s pace + 5 s = 80 s
 
 
 def tracks(*specs: tuple[str, float, float]) -> tuple[list[dict[str, Any]], Any]:
@@ -23,34 +23,28 @@ def tracks(*specs: tuple[str, float, float]) -> tuple[list[dict[str, Any]], Any]
     return ts, lambda t: lengths[t["name"]]
 
 
-def test_the_first_long_enough_track_is_chosen() -> None:
-    ts, secs = tracks(("a", 120.0, 0.0), ("b", 200.0, 0.0))
-    assert staging.choose_pace_track(ts, LIMITS, secs) == 0
+def test_the_named_track_is_chosen() -> None:
+    ts, secs = tracks(("a", 200.0, 0.0), ("b", 80.0, 0.0))
+    assert staging.choose_pace_track(ts, "b", LIMITS, secs) == 1
 
 
-def test_a_short_first_track_is_skipped() -> None:
-    ts, secs = tracks(("short", 91.0, 0.0), ("long", 200.0, 0.0))
-    assert staging.choose_pace_track(ts, LIMITS, secs) == 1
+def test_no_other_track_stands_in() -> None:
+    # 90 s long, but played from 20 s: 70 s left, short of 80 s.
+    ts, secs = tracks(("seeked", 90.0, 20.0), ("long", 200.0, 0.0))
+    assert staging.choose_pace_track(ts, "seeked", LIMITS, secs) is None
+    assert staging.choose_pace_track(ts, "absent", LIMITS, secs) is None
 
 
-def test_the_seek_counts_against_the_room() -> None:
-    # 130 s long, but played from 20 s: 110 s left, short of 115 s.
-    ts, secs = tracks(("seeked", 130.0, 20.0), ("next", 116.0, 0.0))
-    assert staging.choose_pace_track(ts, LIMITS, secs) == 1
-
-
-def test_no_track_long_enough_leaves_music_and_pace_unmeasured_and_says_so() -> None:
-    ts, secs = tracks(("a", 91.0, 0.0), ("b", 100.0, 0.0))
-    assert staging.choose_pace_track(ts, LIMITS, secs) is None
-    music = staging.no_pace_track(["dev-a"])
-    assert "no track long enough" in music["dev-a"]["music"]["detail"]
+def test_without_its_track_music_and_pace_are_unmeasured_and_say_so() -> None:
+    music = staging.no_pace_track(["dev-a"], "x")
+    assert "x isn't among the tracks" in music["dev-a"]["beatpace"]["detail"]
     # Judged by the strict rules: nothing measured is "no data", never a pass.
     rows = strict_rules.report({}, music)["rules"]
     got = {r["rule"]: r["status"] for r in rows}
     assert got["music_level"] == got["music_onsets"] == got["beat_pace"] == strict_rules.NO_DATA
 
 
-def test_the_real_corpus_has_a_track_for_the_music_check() -> None:
+def test_the_real_corpus_has_the_pace_track() -> None:
     """The staging suite's own choice over edm/, with real lengths and seeks. The check #370
     shipped without: its labels have no durationMs, so every track read as 0 s and every suite
     failed music and beat-pace. CI installs ffmpeg so this runs there, as on the box."""
@@ -59,7 +53,8 @@ def test_the_real_corpus_has_a_track_for_the_music_check() -> None:
     manifest = load_track_manifest(str(EDM))
     for t in ts:
         t["seek"] = manifest.get(t["name"], {}).get("seekOffset", 0)
-    assert staging.choose_pace_track(ts, staging.DEFAULTS, workflows.track_seconds) is not None
+    i = staging.choose_pace_track(ts, staging.PACE_TRACK, LIMITS, workflows.track_seconds)
+    assert i is not None and ts[i]["name"] == staging.PACE_TRACK
 
 
 def test_track_seconds_is_the_audio_length() -> None:

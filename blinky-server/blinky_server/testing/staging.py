@@ -14,10 +14,9 @@ score the algorithm (the report comment and the score record; it never posts a f
    played once:
    - validation: every edm/ track, scored like /api/test/validate (drum metrics, tempo,
      and repetition consistency: the C++ scorer, testing/scorer.py);
-   - music and beat pace: the first track long enough to hold them goes on playing after its
-     validation window: ``music_seconds`` of mean level and pulse-onset rate, then
-     ``pace_seconds`` of beats counted against the tempo integrated over wall-clock time
-     (release_gate.beat_pace).
+   - music and beat pace: PACE_TRACK plays once more after its validation:
+     ``music_seconds`` of mean level and pulse-onset rate, then ``pace_seconds`` of beats counted against the tempo integrated over wall-clock time,
+     where the tempo holds steady; its jumps are reported (release_gate.beat_pace).
 4. After: version unchanged, no reboot across the whole job (uptime against wall time since
    the deploy), the onset-path timing from ``json info`` when the firmware reports it, and no
    firmware [ASSERT] / [FALLBACK] line from the flash on (the server's alert record,
@@ -114,23 +113,57 @@ async def _info(device_id: str) -> dict[str, Any]:
     return await deploy_pipeline._json_info(d)
 
 
+# The track the music and beat-pace checks play, from its seek. The rule tests the beat clock, so
+# it needs a tempo that holds: this one held for the whole minute in all 12 chip runs looked at
+# (2026-12-31, both chips). The first track with room, afrobeat-feelgood-groove, was judged
+# until then; its tempo jumps about 30 times a minute since blinky-firmware#653.
+PACE_TRACK = "techno-minimal-emotion"
+# Beat pace: a tempo that moves more than this between two samples (a second apart) jumped; the
+# shortest stretch between jumps that is compared, and the least of them that says anything.
+PACE_JUMP = 0.03
+PACE_STRETCH_S = 10.0
+PACE_STEADY_S = 30.0
+
+
 def beat_pace(samples: list[tuple[float, float, int]]) -> dict[str, Any] | None:
     """tools/release_gate.beat_pace, the same arithmetic: beats counted (uint16, wraps) vs the
-    tempo integrated over wall-clock time, over [(wall_s, bpm, beatCount)]."""
-    if len(samples) < 2:
+    tempo integrated over wall-clock time, over [(wall_s, bpm, beatCount)], where the tempo holds.
+
+    The tempo jumps when it moves more than PACE_JUMP between two samples: the phase is placed
+    anew there, so beats and tempo part without the clock being wrong (owner, 2026-12-31). Only
+    stretches of at least PACE_STRETCH_S without a jump are compared, all together; the jumps
+    are counted and reported. With less than PACE_STEADY_S of them in all there is no count,
+    expectation or error: not measured. None: fewer than two samples, or no tempo at all."""
+    if len(samples) < 2 or not any(b > 0 for _, b, _ in samples):
         return None
-    counted, expected = 0, 0.0
-    for (t0, b0, c0), (t1, b1, c1) in itertools.pairwise(samples):
-        counted += (c1 - c0) % 65536
-        expected += (b0 + b1) / 2 / 60 * (t1 - t0)
-    if expected <= 0:
-        return None
-    return {
-        "counted": counted,
-        "expected": round(expected, 1),
-        "error": round(abs(counted - expected) / expected, 3),
+    stretches = [[samples[0]]]
+    for before, now in itertools.pairwise(samples):
+        b0, b1 = before[1], now[1]
+        if b0 <= 0 or b1 <= 0 or abs(b1 / b0 - 1) > PACE_JUMP:
+            stretches.append([])
+        stretches[-1].append(now)
+    counted, expected, steady = 0, 0.0, 0.0
+    for run in stretches:
+        if run[-1][0] - run[0][0] < PACE_STRETCH_S or run[0][1] <= 0:
+            continue
+        steady += run[-1][0] - run[0][0]
+        for (t0, b0, c0), (t1, b1, c1) in itertools.pairwise(run):
+            counted += (c1 - c0) % 65536
+            expected += (b0 + b1) / 2 / 60 * (t1 - t0)
+    tempos = [b for _, b, _ in samples if b > 0]
+    out: dict[str, Any] = {
         "seconds": round(samples[-1][0] - samples[0][0], 1),
+        "steady_s": round(steady, 1),
+        "jumps": len(stretches) - 1,
+        "bpm_range": [round(min(tempos), 1), round(max(tempos), 1)],
     }
+    if steady >= PACE_STEADY_S:
+        out |= {
+            "counted": counted,
+            "expected": round(expected, 1),
+            "error": round(abs(counted - expected) / expected, 3),
+        }
+    return out
 
 
 # -- steps -------------------------------------------------------------------------------------
@@ -268,36 +301,34 @@ async def music_and_pace(
 
 def choose_pace_track(
     tracks: list[dict[str, Any]],
+    name: str,
     limits: dict[str, float],
     seconds: Callable[[dict[str, Any]], float],
 ) -> int | None:
-    """The first track with room, after its validation window, for the music and beat-pace
-    checks (plus the player's start-up), so they continue that track instead of replaying one.
-    None when no track is long enough."""
-    need = limits["validation_ms"] / 1000 + limits["music_seconds"] + limits["pace_seconds"] + 5
+    """Where ``name`` is among the run's tracks, with room from its seek for the music and
+    beat-pace checks (plus the player's start-up). None when it isn't there or is too short: no
+    other track stands in for it."""
+    need = limits["music_seconds"] + limits["pace_seconds"] + 5
     for i, t in enumerate(tracks):
-        if seconds(t) - float(t["seek"]) >= need:
-            return i
+        if t["name"] == name:
+            return i if seconds(t) - float(t["seek"]) >= need else None
     return None
 
 
-def no_pace_track(device_ids: list[str]) -> dict[str, Any]:
-    """The music section when no track is long enough: nothing measured (the strict rules show
-    no data), with the reason."""
-    return {
-        d: {
-            "music": {"detail": "no track long enough for the music check"},
-            "beatpace": {"detail": "no track long enough"},
-        }
-        for d in device_ids
-    }
+def no_pace_track(device_ids: list[str], name: str) -> dict[str, Any]:
+    """The music section without the pace track: nothing measured (the strict rules show no
+    data), with the reason."""
+    why = {"detail": f"{name} isn't among the tracks, or is too short"}
+    return {d: {"music": dict(why), "beatpace": dict(why)} for d in device_ids}
 
 
 @durable.step
-async def pace_track(tracks: list[dict[str, Any]], limits: dict[str, float]) -> int | None:
+async def pace_track(
+    tracks: list[dict[str, Any]], name: str, limits: dict[str, float]
+) -> int | None:
     """choose_pace_track over the tracks' audio lengths. A step: it probes the audio files,
     in a worker thread so ffprobe never blocks the event loop the devices share."""
-    return await asyncio.to_thread(choose_pace_track, tracks, limits, track_seconds)
+    return await asyncio.to_thread(choose_pace_track, tracks, name, limits, track_seconds)
 
 
 @durable.step
@@ -666,9 +697,9 @@ async def _measure(
     if "error" in p:
         report["validation"] = {"pass": False, "detail": p["error"]}
     else:
-        pace_i = await pace_track(p["tracks"], limits)
+        pace_i = await pace_track(p["tracks"], PACE_TRACK, limits)
         if pace_i is None:
-            report["music"] = no_pace_track(p["devices"])
+            report["music"] = no_pace_track(p["devices"], PACE_TRACK)
         async with session(p["devices"], reserved=True):
             results = []
             for n, track in enumerate(p["tracks"], 1):
@@ -681,12 +712,10 @@ async def _measure(
                 for i, w in (await loop_reads(p["devices"], f"after {track['name']}")).items():
                     loops.setdefault(i, []).append(w)
                 if n - 1 == pace_i:
-                    # The same track goes on from where its validation window ended.
                     jobs.report(
                         30 + 65 * n // len(p["tracks"]), f"music and beat pace: {track['name']}"
                     )
-                    rest = {**track, "seek": float(track["seek"]) + limits["validation_ms"] / 1000}
-                    report["music"] = await music_and_pace(p["devices"], rest, limits)
+                    report["music"] = await music_and_pace(p["devices"], track, limits)
         played = [r for r in results if not r.get("failed")]
         report["validation"] = {
             "pass": len(played) == len(p["tracks"]),

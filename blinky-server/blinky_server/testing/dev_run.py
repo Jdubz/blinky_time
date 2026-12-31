@@ -10,8 +10,8 @@ the staging suite's own functions (testing/staging.py, testing/workflows.py):
   onsetUs, maxFrameMs, heapPeak, ...);
 - ``health`` (``minutes``): the suite's health step, its limits;
 - ``validate`` (``tracks``): one validation run per track, scored (drum metrics);
-- ``pace`` (``tracks`` optional): the suite's music and beat-pace check on the first track long
-  enough to hold it;
+- ``pace`` (``tracks`` optional): the suite's music and beat-pace check on its track
+  (staging.PACE_TRACK), or on the first one given;
 - ``commands`` (``commands``): each line sent to each chip in order, the replies reported. A
   ``set`` here holds for the checks after it (runtime settings, never saved).
 
@@ -241,10 +241,11 @@ async def _check(
             "results": results,
             "loop": loop,
         }
-    # pace: from the track's start (seek), not after a validation window.
-    i = await staging.pace_track(p["tracks"], {**limits, "validation_ms": 0.0})
+    # pace: the suite's track, or the first one asked for.
+    name = check["tracks"][0] if check.get("tracks") else staging.PACE_TRACK
+    i = await staging.pace_track(p["tracks"], name, limits)
     if i is None:
-        return {"kind": kind, "detail": "no track long enough for the music and pace checks"}
+        return {"kind": kind, "detail": f"{name} isn't among the tracks, or is too short"}
     track = p["tracks"][i]
     jobs.report(None, f"music and beat pace: {track['name']}")
     async with _streaming(p["devices"]):

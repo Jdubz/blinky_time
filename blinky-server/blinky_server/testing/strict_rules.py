@@ -118,7 +118,16 @@ RULES: tuple[Rule, ...] = (
     # Blocking since 2026-11-29 (owner), with stream_dropped above: each passed 5 builds in a
     # row (readiness issues #464, #466, #467, #468). Measured only by the quality suite and
     # dev.py test pace, so they fail dev runs, not a commit status (docs/DEV_LOOP.md 5.1).
-    Rule("beat_pace", "beats counted vs the tempo over 60 s of music", 0.03, "", "max", (), BLOCK),
+    # Only where the tempo holds steady since 2026-12-31 (owner): its jumps are reported beside.
+    Rule(
+        "beat_pace",
+        "beats counted vs the tempo, where it holds steady in 60 s of music",
+        0.03,
+        "",
+        "max",
+        (),
+        BLOCK,
+    ),
     Rule("music_level", "mean mic level with music playing", 0.05, "", "min", (), BLOCK),
     Rule("music_onsets", "pulse onsets with music playing", 1.0, "/s", "min", (), BLOCK),
     # The spectral frame's time end to end (json info frameUs: the mic read through processFrame, wall time), the mean
@@ -741,8 +750,14 @@ def _music(music: dict[str, Any] | None, pace: dict[str, Any] | None) -> list[di
     out.append(_row(r, onsets, None if onsets is None else _within(r, float(onsets))))
     r = BY_NAME["beat_pace"]
     p = pace or {}
+    tempo = (
+        f"steady {p['steady_s']} of {p['seconds']} s, {p['jumps']} tempo jumps, "
+        f"{p['bpm_range'][0]:g} to {p['bpm_range'][1]:g} BPM"
+        if "steady_s" in p
+        else p.get("detail")
+    )
     if p.get("error") is None:
-        out.append(_row(r, None, None))
+        out.append(_row(r, None, None, where=tempo))
     else:
         err = float(p["error"])
         slack = abs(float(p["counted"]) - float(p["expected"])) <= PACE_SLACK_BEATS
@@ -751,7 +766,7 @@ def _music(music: dict[str, Any] | None, pace: dict[str, Any] | None) -> list[di
                 r,
                 err,
                 _within(r, err) or slack,
-                where=f"{p.get('counted')} counted, {p.get('expected')} expected",
+                where=f"{p['counted']} counted, {p['expected']} expected; {tempo}",
             )
         )
     return out
