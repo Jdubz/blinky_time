@@ -1393,7 +1393,8 @@ def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     """RhythmSignals on the chip (its plan's L6): every streamed line carries the eight fields (plus the
     kick evidence's, KE_KEYS, and the pattern lock signal's, PL_KEYS, on firmware that streams them);
     every value is in its range; in the groove's last seconds each is measured (not null) on most
-    lines, and the lock period is within PERIOD_TOL of x1/2, 1, 2 or 4 beats of the groove's tempo."""
+    lines, and the lock period is within PERIOD_TOL of x1/2, 1, 2, 4 or 8 beats of the groove's tempo (the
+    firmware's lock takes x1 to x8 as one family: RhythmSignals::FAMILY_MAX)."""
     rows = ctx["rows"]
     if not rows:
         return False, "no stream lines", {}
@@ -1428,7 +1429,7 @@ def _rhythm_signals(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     lp = _median([float(v) for v in late["lp"] if v is not None])
     beat_f = 60 * FRAME_HZ / stimulus.BPM
     lp_ok = lp is not None and any(
-        abs(lp / (beat_f * m) - 1.0) <= PERIOD_TOL for m in (0.5, 1.0, 2.0, 4.0)
+        abs(lp / (beat_f * m) - 1.0) <= PERIOD_TOL for m in (0.5, 1.0, 2.0, 4.0, 8.0)
     )
     ok = present >= RS_PRESENT and not bad and not unmeasured and lp_ok
     ev = (
