@@ -1184,7 +1184,7 @@ def _with_records(
             r["sf"] = f
         if k % every == 0 and k > 0:
             n += 1
-            rec = [n, 0, f - 1, 32768, 2048000, 1, 31, "01010101", 33, "0100000000", 1]
+            rec = [n, 0, f - 1, 32768, 2048000, 1, 31, "01010101"]
             if edit is not None:
                 rec = edit(n, rec)
             if rec is not None:  # None: the line carrying it dropped
@@ -1195,9 +1195,7 @@ def _with_records(
 def test_cycle_records_pass_when_well_formed() -> None:
     v = _verdicts(_with_records(hw_synth.response()))
     assert v["rhythm signals"] == hc.YES
-    row = hc._row(
-        {"m": {"ts": 1000, "sf": 12, "plr": [1, 0, 11, 0, 65536, 0, 1, "00", 0, "", 0]}}, 0.0
-    )
+    row = hc._row({"m": {"ts": 1000, "sf": 12, "plr": [1, 0, 11, 0, 65536, 0, 1, "00"]}}, 0.0)
     assert row is not None and row["sf"] == 12 and row["plr"][0] == 1
 
 
@@ -1216,16 +1214,17 @@ def _set(i: int, j: int, val: Any) -> Any:
     [
         (_set(5, 7, "010101"), "a mask shorter than its bins"),
         (_set(5, 7, "01010180"), "a bin past the signal's 31"),
-        (_set(5, 9, "01zz000000"), "a fold mask that isn't hex"),
-        (_set(5, 8, 265), "a fold longer than MAX_BINS"),
+        (_set(5, 7, "01zz0101"), "a mask that isn't hex"),
+        (_set(5, 6, 265), "a pattern longer than MAX_BINS"),
         (_set(5, 1, max(hc._PL_PREDICTORS) + 1), "a predictor past the firmware's last"),
         (_set(5, 4, 0), "a period of 0"),
-        (_set(5, 10, 2), "a fold lock other than 0 or 1"),
+        (_set(5, 5, 2), "a lock other than 0 or 1"),
         (_set(5, 0, 7), "records out of order (cycle 5 reads 7, then 6)"),
         (_set(5, 2, 10), "a frame before the previous record's"),
         (_set(5, 2, 10**6), "a record from after its line's frame"),
-        (lambda n, rec: rec[:10], "a record of 10 fields"),
-        (lambda n, rec: [*rec[:8], 33, "0000000000", 0], "the fold never predicting"),
+        (lambda n, rec: rec[:7], "a record of 7 fields"),
+        (lambda n, rec: [*rec, 33, "0100000000", 1], "the 11 fields of before the one pattern"),
+        (lambda n, rec: [*rec[:7], "00000000"], "the lock never predicting"),
     ],
 )
 def test_cycle_records_fail_when_wrong(edit: Any, why: str) -> None:

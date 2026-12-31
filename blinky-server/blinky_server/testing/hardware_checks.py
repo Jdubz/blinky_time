@@ -735,8 +735,8 @@ PL_KEYS = ("plk", "plc", "pln", "plm")
 FIELDS.update({k: ("m", k) for k in PL_KEYS})
 # The pattern lock's cycle record (blinky-firmware's plan 4.27, reported only): the frame pln counts from
 # on every line (sf, the chip's frame clock), checked like KE_KEYS; and on the first line after each
-# cycle report the record itself (plr: [cycle, predictor, frame, backQ, pQ, lock, len, "mask", foldLen,
-# "fold", foldLock], PatternLockSignal::writeRecord), checked by _pl_records on firmware that streams it.
+# cycle report the record itself (plr: [cycle, predictor, frame, backQ, pQ, lock, len, "mask"],
+# PatternLockSignal::writeRecord), checked by _pl_records on firmware that streams it.
 SF_KEYS = ("sf",)
 FIELDS.update({k: ("m", k) for k in SF_KEYS})
 FIELDS["plr"] = ("m", "plr")
@@ -1328,13 +1328,12 @@ _PL_PREDICTORS = frozenset(range(8))
 
 
 def _plr_ok(v: Any) -> bool:
-    """One cycle record: 11 fields, integers where integers go, a predictor of the firmware's
-    (_PL_PREDICTORS), locks 0/1, a period
-    above 0, the signal's 1-264 bins and the fold's 0-264, each mask well formed (_hex_mask)."""
-    if not isinstance(v, list) or len(v) != 11:
+    """One cycle record: 8 fields, integers where integers go, a predictor of the firmware's
+    (_PL_PREDICTORS), a lock of 0/1, a period above 0, 1-264 bins, the mask well formed (_hex_mask)."""
+    if not isinstance(v, list) or len(v) != 8:
         return False
-    cyc, pred, frame, bq, pq, lock, n, mask, fn, fold, flock = v
-    ints = (cyc, pred, frame, bq, pq, lock, n, fn, flock)
+    cyc, pred, frame, bq, pq, lock, n, mask = v
+    ints = (cyc, pred, frame, bq, pq, lock, n)
     if not all(isinstance(x, int) and not isinstance(x, bool) for x in ints):
         return False
     return (
@@ -1343,10 +1342,8 @@ def _plr_ok(v: Any) -> bool:
         and 0 <= frame <= 4294967295
         and pq > 0
         and lock in (0, 1)
-        and flock in (0, 1)
         and n >= 1
         and _hex_mask(mask, n) is not None
-        and _hex_mask(fold, fn) is not None
     )
 
 
@@ -1355,7 +1352,7 @@ def _pl_records(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     record's cycle and frame past the previous one's); lost records (cycle gaps: their lines dropped)
     at most PLR_LOST_MAX of the span; none from after its line's frame (sf, + 2 for the other core's
     report between the two reads on the ESP32-S3); in the groove's last LATE_S seconds at least
-    PLR_LATE_MIN records, the fold predicting on at least half of them."""
+    PLR_LATE_MIN records, the lock predicting a hit on at least half of them."""
     recs = [(r.get("sf"), r["plr"]) for r in ctx["rows"] if r.get("plr") is not None]
     bad = [v for _, v in recs if not _plr_ok(v)]
     good = [(sf, v) for sf, v in recs if _plr_ok(v)]
@@ -1365,24 +1362,24 @@ def _pl_records(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     span = good[-1][1][0] - good[0][1][0] + 1 if good else 0
     ahead = sum(1 for sf, v in good if isinstance(sf, int) and v[2] > sf + 2)
     late = [v for v in _groove_late_all(ctx, "plr") if v is not None and _plr_ok(v)]
-    fold_on = sum(1 for v in late if _hex_mask(v[9], v[8]))
+    predicting = sum(1 for v in late if _hex_mask(v[7], v[6]))
     ok = (
         not bad
         and not disorder
         and lost <= PLR_LOST_MAX * span
         and not ahead
         and len(late) >= PLR_LATE_MIN
-        and 2 * fold_on >= len(late)
+        and 2 * predicting >= len(late)
     )
     ev = (
         f"{len(recs)} cycle records, {len(bad)} malformed, {disorder} out of order, {lost} lost of "
         f"{span}, {ahead} "
-        f"ahead of their line; {len(late)} in the groove's last {LATE_S:g} s, the fold predicting "
-        f"on {fold_on}"
+        f"ahead of their line; {len(late)} in the groove's last {LATE_S:g} s, the lock predicting "
+        f"on {predicting}"
     )
     return ok, ev, {"records": len(recs), "malformed": bad[:4], "disorder": disorder, "lost": lost,
                     "ahead": ahead,
-                    "late": len(late), "fold_on": fold_on}  # fmt: skip
+                    "late": len(late), "predicting": predicting}  # fmt: skip
 
 
 RS_PRESENT = 0.95  # share of the capture's lines carrying every key (null or a value)

@@ -6,7 +6,7 @@ job plays or measures the chips meanwhile), the chips' runtime settings restored
 start, and the LEDs lit from the start to the end however it ends (testing/leds.py). They are
 the staging suite's own functions (testing/staging.py, testing/workflows.py):
 
-- ``info``: one ``json info`` per chip, its timers (acfUs, acfSliceUs, acfStageUs, plpUs,
+- ``info``: one ``json info`` per chip, its timers (acfUs, acfSliceUs, acfStageUs,
   onsetUs, maxFrameMs, heapPeak, ...);
 - ``health`` (``minutes``): the suite's health step, its limits;
 - ``validate`` (``tracks``): one validation run per track, scored (drum metrics);

@@ -109,7 +109,7 @@ MODE_WAIT_S = 45 * 60
 RESET_RETRY_MAX_S = 65  # the server's 60 s rule between resets: wait it out once
 TERMINAL = ("complete", "error", "cancelled")  # server job states (work/jobs.py)
 # The info timers the report prints first, in this order; the rest follow.
-TIMERS = ("acfUs", "acfSliceUs", "acfStageUs", "plpUs", "onsetUs", "maxFrameMs", "heapPeak")
+TIMERS = ("acfUs", "acfSliceUs", "acfStageUs", "onsetUs", "maxFrameMs", "heapPeak")
 
 Server = Callable[..., Any]
 
