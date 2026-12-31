@@ -8,6 +8,8 @@
   status                               the training jobs
   fetch  JOB DIR                       a finished job's scores (unpacked for nudge_judge), weights and summary
   score  RUNDIR ROWSDIR OUTDIR         a fetched job's models on other rows of the same firmware (for nudge_sim)
+  export RUNDIR RUN --say=SAY OUT.h    a network as the firmware's header (blinky-things/audio/hit_nudge_model_data.h);
+                                       SAY: yes,no,cut,half, as `nudge_sim constants` prints them
 
 The rows between `labels` and `pack` are made by the firmware's C++ (tests/tracker/nudge_data.cpp), from each song after
 the measured microphone path (mic_path.cpp). Configuration: adtof_corpus_submit.py's. Ledger:
@@ -285,6 +287,47 @@ def cmd_score(a) -> int:
     return 0
 
 
+def c_floats(v: np.ndarray) -> str:
+    """float32 values a compiler reads back bit for bit."""
+    t = [f"{x:.9g}" for x in np.asarray(v, np.float32).ravel()]
+    t = [(x if any(c in x for c in ".en") else x + ".0") + "f" for x in t]
+    return ",\n".join("    " + ", ".join(t[i:i + 10]) for i in range(0, len(t), 10))
+
+
+def header(run: Path, say: list[float]) -> str:
+    """The network's weights and the say's constants as HitNudge.h's Model. Only the shape and order the firmware computes."""
+    z = np.load(run)
+    if [str(v) for v in z["inputs"]] != T.input_names():
+        raise SystemExit(f"{run.name}: its inputs aren't nudge_train.features()'s")
+    n, h = len(z["inputs"]), T.HIDDEN
+    shapes = {"mean": (n,), "std": (n,), "0.weight": (h, n), "0.bias": (h,), "2.weight": (h, h), "2.bias": (h,), "4.weight": (1, h), "4.bias": (1,)}
+    for k, want in shapes.items():
+        if k not in z.files or z[k].shape != want or not np.isfinite(z[k]).all():
+            raise SystemExit(f"{run.name}: {k} isn't {want} finite numbers")
+    yes, no, cut, half = say
+    if not (no < cut <= yes and half > 0):
+        raise SystemExit("the cut isn't between the priors, or no half")
+    names = {"mean": "mean", "std": "spread", "0.weight": "w1", "0.bias": "b1", "2.weight": "w2", "2.bias": "b2", "4.weight": "w3", "4.bias": "b3"}
+    sha = hashlib.sha256(b"".join(np.asarray(z[k], np.float32).tobytes() for k in shapes)).hexdigest()[:12]
+    out = ["#pragma once", "// The hit nudge's network (HitNudge.h). Generated: blinky_time ml-training/scripts/nudge_set.py export. Don't edit.",
+           f"// Run {run.stem}, trained on the rows of {z['made']}.", "#include \"HitNudgeRule.h\"", "", "struct HitNudgeModel {",
+           f"    static constexpr int IN = {n}, HIDDEN = {h};", f"    static constexpr const char* ID = \"{sha}\";   // of the weights",
+           f"    static hitnudge::Say say() {{ return {{{yes!r}, {no!r}, {cut!r}, {half!r}}}; }}",
+           *(f"    static const float* {f}();" for f in names.values()), "};", ""]
+    for k, f in names.items():
+        out += [f"inline const float* HitNudgeModel::{f}() {{", f"    static const float V[] = {{\n{c_floats(z[k])}}};",
+                f"    static_assert(sizeof V / sizeof V[0] == {int(np.prod(shapes[k]))}, \"{f} is cut short\");", "    return V;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def cmd_export(a) -> int:
+    say = [float(v) for v in a.say.split(",")]
+    if len(say) != 4:
+        raise SystemExit("SAY is yes,no,cut,half")
+    Path(a.out).write_text(header(Path(a.run) / f"{a.name}.npz", say))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -309,9 +352,14 @@ def main() -> int:
     p.add_argument("run")
     p.add_argument("rows")
     p.add_argument("out")
+    p = sub.add_parser("export")
+    p.add_argument("run")
+    p.add_argument("name", metavar="RUN")
+    p.add_argument("--say", required=True, metavar="YES,NO,CUT,HALF")
+    p.add_argument("out")
     a = ap.parse_args()
     return {"songs": cmd_songs, "labels": cmd_labels, "pack": cmd_pack, "submit": cmd_submit, "status": cmd_status,
-            "fetch": cmd_fetch, "score": cmd_score}[a.cmd](a)
+            "fetch": cmd_fetch, "score": cmd_score, "export": cmd_export}[a.cmd](a)
 
 
 if __name__ == "__main__":

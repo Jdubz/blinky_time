@@ -69,6 +69,13 @@ def load(files: list[Path]) -> dict:
             "parts": np.array(parts), "ranks": np.array(ranks)}
 
 
+def input_names() -> list[str]:
+    """features()'s names, in order: the firmware fills its network's inputs in this order (HitNudge.h)."""
+    near = [f"{c}@{by:+d}" for by in range(-NEAR, NEAR + 1) for c in ("estimate", *(f"p{k}" for k in range(1, BARS + 1)))]
+    return [*CYCLE, *(n for c in SIGNALS for n in (f"{c}?", c)), "predicted",
+            *(f"{c}{k}" for k in range(1, BARS + 1) for c in ("off", "low", "str")), *(n for c in near for n in (f"{c}?", c))]
+
+
 def features(d: dict) -> tuple[np.ndarray, list[str]]:
     """The model's inputs: the place's own history, the lock's estimate and hits at the places near it, and the cycle's
     signals. What isn't known is 0 with its own flag beside it, so it can't be read as a measured 0."""
