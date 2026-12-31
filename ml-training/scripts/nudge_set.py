@@ -8,7 +8,7 @@
   status                               the training jobs
   fetch  JOB DIR                       a finished job's scores (unpacked for nudge_judge), weights and summary
   score  RUNDIR ROWSDIR OUTDIR         a fetched job's models on other rows of the same firmware (for nudge_sim)
-  export RUNDIR RUN --say=SAY OUT.h    a network as the firmware's header (blinky-things/audio/hit_nudge_model_data.h);
+  export RUNDIR RUN --say=SAY OUTDIR   a network as the firmware's hit_nudge_model_data.h and .cpp (blinky-things/audio/);
                                        SAY: yes,no,cut,half, as `nudge_sim constants` prints them
 
 The rows between `labels` and `pack` are made by the firmware's C++ (tests/tracker/nudge_data.cpp), from each song after
@@ -294,8 +294,9 @@ def c_floats(v: np.ndarray) -> str:
     return ",\n".join("    " + ", ".join(t[i:i + 10]) for i in range(0, len(t), 10))
 
 
-def header(run: Path, say: list[float]) -> str:
-    """The network's weights and the say's constants as HitNudge.h's Model. Only the shape and order the firmware computes."""
+def source(run: Path, say: list[float]) -> tuple[str, str]:
+    """The network and the say's constants as HitNudge.h's Model, its header and its weights: apart, so the many files
+    that include the header don't each compile and check 29,000 numbers. Only the shape and order the firmware computes."""
     z = np.load(run)
     if [str(v) for v in z["inputs"]] != T.input_names():
         raise SystemExit(f"{run.name}: its inputs aren't nudge_train.features()'s")
@@ -309,22 +310,26 @@ def header(run: Path, say: list[float]) -> str:
         raise SystemExit("the cut isn't between the priors, or no half")
     names = {"mean": "mean", "std": "spread", "0.weight": "w1", "0.bias": "b1", "2.weight": "w2", "2.bias": "b2", "4.weight": "w3", "4.bias": "b3"}
     sha = hashlib.sha256(b"".join(np.asarray(z[k], np.float32).tobytes() for k in shapes)).hexdigest()[:12]
-    out = ["#pragma once", "// The hit nudge's network (HitNudge.h). Generated: blinky_time ml-training/scripts/nudge_set.py export. Don't edit.",
+    head = ["#pragma once", "// The hit nudge's network (HitNudge.h). Generated: blinky_time ml-training/scripts/nudge_set.py export. Don't edit.",
            f"// Run {run.stem}, trained on the rows of {z['made']}.", "#include \"HitNudgeRule.h\"", "", "struct HitNudgeModel {",
            f"    static constexpr int IN = {n}, HIDDEN = {h};", f"    static constexpr const char* ID = \"{sha}\";   // of the weights",
            f"    static hitnudge::Say say() {{ return {{{yes!r}, {no!r}, {cut!r}, {half!r}}}; }}",
-           *(f"    static const float* {f}();" for f in names.values()), "};", ""]
+           *(f"    static const float* {f}();" for f in names.values()), "};"]
+    out = ["// The weights of hit_nudge_model_data.h's network. Generated with it. Don't edit.", '#include "../hal/Platform.h"',
+           "#ifdef BLINKY_PLATFORM_ESP32S3", '#include "hit_nudge_model_data.h"', ""]
     for k, f in names.items():
-        out += [f"inline const float* HitNudgeModel::{f}() {{", f"    static const float V[] = {{\n{c_floats(z[k])}}};",
+        out += [f"const float* HitNudgeModel::{f}() {{", f"    static const float V[] = {{\n{c_floats(z[k])}}};",
                 f"    static_assert(sizeof V / sizeof V[0] == {int(np.prod(shapes[k]))}, \"{f} is cut short\");", "    return V;", "}"]
-    return "\n".join(out) + "\n"
+    return "\n".join(head) + "\n", "\n".join([*out, "#endif"]) + "\n"
 
 
 def cmd_export(a) -> int:
     say = [float(v) for v in a.say.split(",")]
     if len(say) != 4:
         raise SystemExit("SAY is yes,no,cut,half")
-    Path(a.out).write_text(header(Path(a.run) / f"{a.name}.npz", say))
+    head, weights = source(Path(a.run) / f"{a.name}.npz", say)
+    (Path(a.out) / "hit_nudge_model_data.h").write_text(head)
+    (Path(a.out) / "hit_nudge_model_data.cpp").write_text(weights)
     return 0
 
 
