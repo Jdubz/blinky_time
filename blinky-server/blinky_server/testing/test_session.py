@@ -45,7 +45,7 @@ class SessionData(TestData):
     its time in the coordinates of ``music_states`` (firmware ``ts`` + the clock offset when both
     are there, else the server's receive time; epoch ms). blinky-corpus's MusicState keeps a few
     fields; this keeps the rest (the coupled-rhythm signals: the pattern lock's ``plk``/``plc``/
-    ``pln``/``plm``, ``lp``, ``lsup``, ``agr``, ``tq``, ...), so a measurement that needs a field
+    ``pln``/``plm``, ``lp``, ``lsup``, ``agr``, ``rp``, ...), so a measurement that needs a field
     no scorer reads yet gets it from the raw capture (test_runner._serialize_raw_capture) without
     another hand-picked list here. The firmware's own ``ts`` stays inside each object."""
 

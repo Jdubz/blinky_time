@@ -49,8 +49,6 @@ LOOP_FIELDS = (
     "onsetMaxUs",
     "acfUs",
     "acfMaxUs",
-    "plpUs",
-    "plpMaxUs",
 )
 
 

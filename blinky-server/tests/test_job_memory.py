@@ -47,7 +47,7 @@ FRAMES = 1500
 # The "m" object's keys (a b301-era stream): every one lands in the capture's music columns.
 KEYS = ["ts", "a", "bpm", "ph", "pp", "str", "q", "e", "p", "od", "nn", "per", "flat", "rflat"]
 KEYS += ["rflux", "cent", "crest", "roll", "hfc", "conf", "plpc", "aph", "src", "nna", "rel", "lp"]
-KEYS += ["lsup", "agr", "agl", "rp", "rn", "fpk", "tq", "kcf", "kpd", "snp", "plk", "pln", "plm"]
+KEYS += ["lsup", "agr", "agl", "rp", "rn", "kcf", "kpd", "snp", "plk", "pln", "plm"]
 MB = 1e6
 
 

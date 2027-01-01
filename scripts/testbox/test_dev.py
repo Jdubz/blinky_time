@@ -435,7 +435,7 @@ RUN_REPORT = {
             "devices": {
                 DEV: {
                     "version": "b220-dev-abcdef01",
-                    "timers": {"heapPeak": 9, "acfUs": 7185, "plpUs": 589},
+                    "timers": {"heapPeak": 9, "acfUs": 7185, "onsetUs": 589},
                 }
             },
         },
@@ -545,7 +545,7 @@ def test_try_enters_dev_mode_builds_flashes_tests_and_reports(
     report = out.split("== dev.py try ", 1)[1]
     assert "b220-dev-abcdef01" in report and "flash: ok" in report
     assert "off-chip gate: pass in 61 s" in report
-    assert "acfUs=7185, plpUs=589, heapPeak=9" in report  # the named timers first
+    assert "acfUs=7185, onsetUs=589, heapPeak=9" in report  # the named timers first
     assert "drumF=0.71" in report and "verdict (health + asserts): PASSED" in report
     # Each validated track's detection latency, and the run's median (detection_latency).
     assert "techno 0123456789AB: drumF=0.71, kickR50=0.9, latency +1.2 ms" in report

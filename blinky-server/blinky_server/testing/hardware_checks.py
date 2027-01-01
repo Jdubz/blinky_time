@@ -714,9 +714,9 @@ FIELDS: dict[str, tuple[str, str]] = {
 }
 # The coupled-rhythm signals (blinky-firmware RhythmSignals, reported only; its plan's L6): S1's lock
 # period and support, S2's agreement (the period in force / the lock), S3's predictability and
-# evidence, fold peakiness and the trust Q, in "m", each null until measured. A row keeps them
+# evidence, in "m", each null until measured. A row keeps them
 # even when null, so a line without the key (firmware that stopped streaming it) is told apart.
-RS_KEYS = ("lp", "lsup", "agr", "agl", "rp", "rn", "fpk", "tq")
+RS_KEYS = ("lp", "lsup", "agr", "agl", "rp", "rn")
 FIELDS.update({k: ("m", k) for k in RS_KEYS})
 # The pattern-sequence table's (rps, rpc, psk; plan 4.18) and the cycle choice's (ccm, ccf, cc1; plan 4.24)
 # fields were checked here until blinky-firmware removed both structures (2026-12-08, #402); nothing reads
@@ -735,8 +735,8 @@ PL_KEYS = ("plk", "plc", "pln", "plm")
 FIELDS.update({k: ("m", k) for k in PL_KEYS})
 # The pattern lock's cycle record (blinky-firmware's plan 4.27, reported only): the frame pln counts from
 # on every line (sf, the chip's frame clock), checked like KE_KEYS; and on the first line after each
-# cycle report the record itself (plr: [cycle, predictor, frame, backQ, pQ, lock, len, "mask", foldLen,
-# "fold", foldLock], PatternLockSignal::writeRecord), checked by _pl_records on firmware that streams it.
+# cycle report the record itself (plr: [cycle, predictor, frame, backQ, pQ, lock, len, "mask"],
+# PatternLockSignal::writeRecord), checked by _pl_records on firmware that streams it.
 SF_KEYS = ("sf",)
 FIELDS.update({k: ("m", k) for k in SF_KEYS})
 FIELDS["plr"] = ("m", "plr")
@@ -1249,10 +1249,9 @@ def _plp_pulse(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
 
 
 # RhythmSignals' fields (RS_KEYS): each one's range by construction whenever it is measured.
-# lp is a period in spectral frames (the ACF's 20-160 and its multiples up to 4 beats); lsup, agr,
-# agl and tq are shares or probabilities; rp = 1 - IC/IC0 is at most 1 and unbounded below (a
-# surprise), so only finite; rn is a mean count per bin, capped at 200 (S3's count ceiling); fpk =
-# (max - mean)/max of the fold, in [0, 1).
+# lp is a period in spectral frames (the ACF's 20-160 and its multiples up to 4 beats); lsup, agr
+# and agl are shares; rp = 1 - IC/IC0 is at most 1 and unbounded below (a
+# surprise), so only finite; rn is a mean count per bin, capped at 200 (S3's count ceiling).
 RS_RANGES: dict[str, tuple[float, float]] = {
     "lp": (1.0, 700.0),
     "lsup": (0.0, 1.0),
@@ -1260,8 +1259,6 @@ RS_RANGES: dict[str, tuple[float, float]] = {
     "agl": (0.0, 1.0),
     "rp": (-math.inf, 1.0),
     "rn": (0.0, 200.0),
-    "fpk": (0.0, 1.0),
-    "tq": (0.0, 1.0),
     # KE_KEYS: kcf is a share; kpd is a difference of two levels clamped to +-127 dB, so within +-254 dB
     "kcf": (0.0, 1.0),
     "kpd": (-254.0, 254.0),
@@ -1328,13 +1325,12 @@ _PL_PREDICTORS = frozenset(range(8))
 
 
 def _plr_ok(v: Any) -> bool:
-    """One cycle record: 11 fields, integers where integers go, a predictor of the firmware's
-    (_PL_PREDICTORS), locks 0/1, a period
-    above 0, the signal's 1-264 bins and the fold's 0-264, each mask well formed (_hex_mask)."""
-    if not isinstance(v, list) or len(v) != 11:
+    """One cycle record: 8 fields, integers where integers go, a predictor of the firmware's
+    (_PL_PREDICTORS), a lock of 0/1, a period above 0, 1-264 bins, the mask well formed (_hex_mask)."""
+    if not isinstance(v, list) or len(v) != 8:
         return False
-    cyc, pred, frame, bq, pq, lock, n, mask, fn, fold, flock = v
-    ints = (cyc, pred, frame, bq, pq, lock, n, fn, flock)
+    cyc, pred, frame, bq, pq, lock, n, mask = v
+    ints = (cyc, pred, frame, bq, pq, lock, n)
     if not all(isinstance(x, int) and not isinstance(x, bool) for x in ints):
         return False
     return (
@@ -1343,10 +1339,8 @@ def _plr_ok(v: Any) -> bool:
         and 0 <= frame <= 4294967295
         and pq > 0
         and lock in (0, 1)
-        and flock in (0, 1)
         and n >= 1
         and _hex_mask(mask, n) is not None
-        and _hex_mask(fold, fn) is not None
     )
 
 
@@ -1355,7 +1349,7 @@ def _pl_records(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     record's cycle and frame past the previous one's); lost records (cycle gaps: their lines dropped)
     at most PLR_LOST_MAX of the span; none from after its line's frame (sf, + 2 for the other core's
     report between the two reads on the ESP32-S3); in the groove's last LATE_S seconds at least
-    PLR_LATE_MIN records, the fold predicting on at least half of them."""
+    PLR_LATE_MIN records, the lock predicting a hit on at least half of them."""
     recs = [(r.get("sf"), r["plr"]) for r in ctx["rows"] if r.get("plr") is not None]
     bad = [v for _, v in recs if not _plr_ok(v)]
     good = [(sf, v) for sf, v in recs if _plr_ok(v)]
@@ -1365,24 +1359,24 @@ def _pl_records(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
     span = good[-1][1][0] - good[0][1][0] + 1 if good else 0
     ahead = sum(1 for sf, v in good if isinstance(sf, int) and v[2] > sf + 2)
     late = [v for v in _groove_late_all(ctx, "plr") if v is not None and _plr_ok(v)]
-    fold_on = sum(1 for v in late if _hex_mask(v[9], v[8]))
+    predicting = sum(1 for v in late if _hex_mask(v[7], v[6]))
     ok = (
         not bad
         and not disorder
         and lost <= PLR_LOST_MAX * span
         and not ahead
         and len(late) >= PLR_LATE_MIN
-        and 2 * fold_on >= len(late)
+        and 2 * predicting >= len(late)
     )
     ev = (
         f"{len(recs)} cycle records, {len(bad)} malformed, {disorder} out of order, {lost} lost of "
         f"{span}, {ahead} "
-        f"ahead of their line; {len(late)} in the groove's last {LATE_S:g} s, the fold predicting "
-        f"on {fold_on}"
+        f"ahead of their line; {len(late)} in the groove's last {LATE_S:g} s, the lock predicting "
+        f"on {predicting}"
     )
     return ok, ev, {"records": len(recs), "malformed": bad[:4], "disorder": disorder, "lost": lost,
                     "ahead": ahead,
-                    "late": len(late), "fold_on": fold_on}  # fmt: skip
+                    "late": len(late), "predicting": predicting}  # fmt: skip
 
 
 RS_PRESENT = 0.95  # share of the capture's lines carrying every key (null or a value)
@@ -1617,7 +1611,7 @@ FEATURES: tuple[Feature, ...] = (
     ),
     Feature(
         "rhythm signals",
-        "m.lp, lsup, agr, agl, rp, rn, fpk, tq (and kcf, kpd; plk, plc, pln, plm; sf and the plr "
+        "m.lp, lsup, agr, agl, rp, rn (and kcf, kpd; plk, plc, pln, plm; sf and the plr "
         "cycle records, when streamed)",
         f"every line carries them (>= {RS_PRESENT:.0%}), each value in range, each measured on "
         f">= {RS_MEASURED:.0%} of the groove's late lines, the lock a multiple of its beat",

@@ -256,7 +256,7 @@ def test_music_stream_keeps_every_m_object_whole() -> None:
     session = TestSession()
     session.set_clock_offset(1_700_000_000_000.0)
     session.start_recording()
-    m = {"ts": 5000, "a": 1, "plk": 1, "plc": [3, 4], "pln": 7.5, "plm": 2, "lp": None, "tq": 0.4}
+    m = {"ts": 5000, "a": 1, "plk": 1, "plc": [3, 4], "pln": 7.5, "plm": 2, "lp": None, "rp": 0.4}
     session.ingest("audio", {"a": {"l": 0.5}, "m": m})
     session.ingest("audio", {"a": {"l": 0.5}})  # no "m": nothing kept
     result = session.stop_recording()
