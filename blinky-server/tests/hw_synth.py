@@ -52,9 +52,9 @@ def _rs_fields(s: float, bpm: float, deaf: bool) -> dict[str, Any]:
     lock at the beat (in frames), full support and agreement, high predictability."""
     groove = next(x for x in stimulus.RESPONSE_SECTIONS if x.kind == "groove")
     if deaf or s < groove.start + 5.0:
-        return {k: None for k in ("lp", "lsup", "agr", "agl", "rp", "rn", "fpk", "tq")}
+        return {k: None for k in ("lp", "lsup", "agr", "agl", "rp", "rn")}
     return {"lp": round(60 * 62.5 / bpm, 2), "lsup": 1.0, "agr": 1.0, "agl": 1.0, "rp": 0.9,
-            "rn": 20.0, "fpk": 0.9, "tq": 0.8}  # fmt: skip
+            "rn": 20.0}  # fmt: skip
 
 
 def response(

@@ -714,9 +714,9 @@ FIELDS: dict[str, tuple[str, str]] = {
 }
 # The coupled-rhythm signals (blinky-firmware RhythmSignals, reported only; its plan's L6): S1's lock
 # period and support, S2's agreement (the period in force / the lock), S3's predictability and
-# evidence, fold peakiness and the trust Q, in "m", each null until measured. A row keeps them
+# evidence, in "m", each null until measured. A row keeps them
 # even when null, so a line without the key (firmware that stopped streaming it) is told apart.
-RS_KEYS = ("lp", "lsup", "agr", "agl", "rp", "rn", "fpk", "tq")
+RS_KEYS = ("lp", "lsup", "agr", "agl", "rp", "rn")
 FIELDS.update({k: ("m", k) for k in RS_KEYS})
 # The pattern-sequence table's (rps, rpc, psk; plan 4.18) and the cycle choice's (ccm, ccf, cc1; plan 4.24)
 # fields were checked here until blinky-firmware removed both structures (2026-12-08, #402); nothing reads
@@ -1249,10 +1249,9 @@ def _plp_pulse(ctx: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
 
 
 # RhythmSignals' fields (RS_KEYS): each one's range by construction whenever it is measured.
-# lp is a period in spectral frames (the ACF's 20-160 and its multiples up to 4 beats); lsup, agr,
-# agl and tq are shares or probabilities; rp = 1 - IC/IC0 is at most 1 and unbounded below (a
-# surprise), so only finite; rn is a mean count per bin, capped at 200 (S3's count ceiling); fpk =
-# (max - mean)/max of the fold, in [0, 1).
+# lp is a period in spectral frames (the ACF's 20-160 and its multiples up to 4 beats); lsup, agr
+# and agl are shares; rp = 1 - IC/IC0 is at most 1 and unbounded below (a
+# surprise), so only finite; rn is a mean count per bin, capped at 200 (S3's count ceiling).
 RS_RANGES: dict[str, tuple[float, float]] = {
     "lp": (1.0, 700.0),
     "lsup": (0.0, 1.0),
@@ -1260,8 +1259,6 @@ RS_RANGES: dict[str, tuple[float, float]] = {
     "agl": (0.0, 1.0),
     "rp": (-math.inf, 1.0),
     "rn": (0.0, 200.0),
-    "fpk": (0.0, 1.0),
-    "tq": (0.0, 1.0),
     # KE_KEYS: kcf is a share; kpd is a difference of two levels clamped to +-127 dB, so within +-254 dB
     "kcf": (0.0, 1.0),
     "kpd": (-254.0, 254.0),
@@ -1614,7 +1611,7 @@ FEATURES: tuple[Feature, ...] = (
     ),
     Feature(
         "rhythm signals",
-        "m.lp, lsup, agr, agl, rp, rn, fpk, tq (and kcf, kpd; plk, plc, pln, plm; sf and the plr "
+        "m.lp, lsup, agr, agl, rp, rn (and kcf, kpd; plk, plc, pln, plm; sf and the plr "
         "cycle records, when streamed)",
         f"every line carries them (>= {RS_PRESENT:.0%}), each value in range, each measured on "
         f">= {RS_MEASURED:.0%} of the groove's late lines, the lock a multiple of its beat",
